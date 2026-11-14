@@ -1,5 +1,6 @@
 #include "pqSHYXAIChatView.h"
 
+#include <QColor>
 #include <QCursor>
 #include <QDialog>
 #include <QFont>
@@ -16,6 +17,8 @@
 #include <QScreen>
 #include <QSizePolicy>
 #include <QTextDocument>
+#include <QTextFrame>
+#include <QTextTable>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -40,7 +43,96 @@ QString fencedCodeHtml(const QString& code)
     .arg(code.toHtmlEscaped().replace(QLatin1Char('\n'), QStringLiteral("<br/>")));
 }
 
-QString markdownToHtml(const QString& md)
+// Same rule as Memory. The table frame is not drawn: top and bottom use the previous
+// outer thickness, left and right are omitted, and the inner grid is thinner.
+// Each shared edge is drawn once. Collapsed borders stay off so the cell edges paint.
+constexpr qreal kMarkdownOuterBorder = 1.0;
+constexpr qreal kMarkdownInnerBorder = 0.5;
+
+void setMarkdownCellEdge(QTextTableCellFormat& cell, int edge, qreal width, const QBrush& gray)
+{
+  const auto style =
+    width > 0 ? QTextFrameFormat::BorderStyle_Solid : QTextFrameFormat::BorderStyle_None;
+  switch (edge)
+  {
+    case 0:
+      cell.setTopBorder(width);
+      cell.setTopBorderBrush(gray);
+      cell.setTopBorderStyle(style);
+      break;
+    case 1:
+      cell.setBottomBorder(width);
+      cell.setBottomBorderBrush(gray);
+      cell.setBottomBorderStyle(style);
+      break;
+    case 2:
+      cell.setLeftBorder(width);
+      cell.setLeftBorderBrush(gray);
+      cell.setLeftBorderStyle(style);
+      break;
+    default:
+      cell.setRightBorder(width);
+      cell.setRightBorderBrush(gray);
+      cell.setRightBorderStyle(style);
+      break;
+  }
+}
+
+void styleMarkdownTables(QTextFrame* frame, const QColor& ink)
+{
+  Q_UNUSED(ink);
+  if (!frame)
+  {
+    return;
+  }
+  const QBrush gray(QColor(168, 168, 168));
+  for (QTextFrame::iterator it = frame->begin(); !it.atEnd(); ++it)
+  {
+    QTextFrame* child = it.currentFrame();
+    if (!child)
+    {
+      continue;
+    }
+    if (QTextTable* table = qobject_cast<QTextTable*>(child))
+    {
+      QTextTableFormat fmt = table->format();
+      fmt.setBorder(0);
+      fmt.setBorderStyle(QTextFrameFormat::BorderStyle_None);
+      fmt.setBorderCollapse(false);
+      fmt.setCellPadding(4);
+      fmt.setCellSpacing(0);
+      fmt.setTopMargin(6);
+      fmt.setBottomMargin(6);
+      table->setFormat(fmt);
+
+      const int rows = table->rows();
+      const int columns = table->columns();
+      for (int r = 0; r < rows; ++r)
+      {
+        for (int c = 0; c < columns; ++c)
+        {
+          QTextTableCell cell = table->cellAt(r, c);
+          if (!cell.isValid() || cell.row() != r || cell.column() != c)
+          {
+            continue;
+          }
+          QTextTableCellFormat cellFmt = cell.format().toTableCellFormat();
+          const bool firstRow = cell.row() == 0;
+          const bool lastRow = cell.row() + cell.rowSpan() >= rows;
+          const bool lastCol = cell.column() + cell.columnSpan() >= columns;
+          setMarkdownCellEdge(cellFmt, 0, firstRow ? kMarkdownOuterBorder : 0, gray);
+          setMarkdownCellEdge(cellFmt, 1, lastRow ? kMarkdownOuterBorder : kMarkdownInnerBorder, gray);
+          setMarkdownCellEdge(cellFmt, 2, 0, gray);
+          setMarkdownCellEdge(cellFmt, 3, lastCol ? 0 : kMarkdownInnerBorder, gray);
+          cell.setFormat(cellFmt);
+        }
+      }
+    }
+    styleMarkdownTables(child, ink);
+  }
+}
+
+QString markdownToHtml(const QString& md, const QColor& ink)
 {
   static const QRegularExpression fence(QStringLiteral("```[\\w.+-]*\\r?\\n([\\s\\S]*?)```"));
   QStringList codeBlocks;
@@ -59,6 +151,7 @@ QString markdownToHtml(const QString& md)
 
   QTextDocument doc;
   doc.setMarkdown(stripped);
+  styleMarkdownTables(doc.rootFrame(), ink);
   QString html = doc.toHtml();
   const int bodyOpen = html.indexOf(QLatin1String("<body"));
   const int bodyGt = html.indexOf(QLatin1Char('>'), bodyOpen);
@@ -67,7 +160,10 @@ QString markdownToHtml(const QString& md)
   {
     html = html.mid(bodyGt + 1, bodyClose - bodyGt - 1).trimmed();
   }
-  html.replace(QRegularExpression(QStringLiteral("\\s*color\\s*:[^;\"']+;?")), QString());
+  // Drop Qt's default text color so the bubble foreground wins. Do not touch
+  // border-color / background-color, or the table grid written above disappears.
+  html.replace(
+    QRegularExpression(QStringLiteral("(?<![\\w-])\\s*color\\s*:[^;\"']+;?")), QString());
   html.replace(QRegularExpression(QStringLiteral("<h[1-6][^>]*>")),
     QStringLiteral("<p style='font-weight:600;margin:8px 0 4px 0;'>"));
   html.replace(QRegularExpression(QStringLiteral("</h[1-6]>")), QStringLiteral("</p>"));
@@ -115,7 +211,7 @@ QLabel* makeBodyLabel(
   }
   if (markdown)
   {
-    lab->setText(QStringLiteral("<div style='color:%1;'>%2</div>").arg(fg, markdownToHtml(text)));
+    lab->setText(QStringLiteral("<div style='color:%1;'>%2</div>").arg(fg, markdownToHtml(text, QColor(fg))));
   }
   else
   {

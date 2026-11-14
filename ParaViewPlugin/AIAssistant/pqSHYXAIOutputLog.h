@@ -26,6 +26,8 @@ public:
   QString recentErrors(int maxChars = 16000) const;
   int lineCount() const;
   QString linesFrom(int startIndex, int maxChars = 16000) const;
+  /** Entries since startIndex, with the log's "[MSG] " tag removed so script prints stay intact. */
+  QString scriptTextFrom(int startIndex) const;
 
 private:
   pqSHYXAIOutputLog();

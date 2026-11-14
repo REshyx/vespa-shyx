@@ -22,6 +22,7 @@
 #include "vtkNew.h"
 #include "vtkPVDataInformation.h"
 #include "vtkPolyData.h"
+#include "vtkSMIntVectorProperty.h"
 #include "vtkSMNewWidgetRepresentationProxy.h"
 #include "vtkSMParaViewPipelineController.h"
 #include "vtkSMPropertyHelper.h"
@@ -37,6 +38,7 @@
 #include <QLabel>
 #include <QRegularExpression>
 #include <QShowEvent>
+#include <QSignalBlocker>
 #include <QSortFilterProxyModel>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -111,9 +113,16 @@ pqSHYXEndClipperPlaneHandlesWidget::pqSHYXEndClipperPlaneHandlesWidget(
     this->UseInteractiveCheckbox = new QCheckBox(tr("Show interactive cut planes"), this);
     vbox->addWidget(this->UseInteractiveCheckbox);
 
-    this->addPropertyLink(this->UseInteractiveCheckbox, "UseInteractiveCutPlanes");
+    // Not a property link: pqPropertyLinks emits changeAvailable and lights Apply.
+    // SetUseInteractiveCutPlanes does not call Modified(); this is view visibility only.
+    this->syncUseInteractiveCheckboxFromProperty();
     QObject::connect(this->UseInteractiveCheckbox, &QCheckBox::toggled, this,
         &pqSHYXEndClipperPlaneHandlesWidget::onUseInteractiveToggled);
+    if (vtkSMProperty* showProp = proxy->GetProperty("UseInteractiveCutPlanes"))
+    {
+        pqCoreUtilities::connect(showProp, vtkCommand::ModifiedEvent, this,
+            SLOT(onUseInteractivePropertyModified()));
+    }
 
     if (auto* smm = pqApplicationCore::instance()->getServerManagerModel())
     {
@@ -181,21 +190,101 @@ void pqSHYXEndClipperPlaneHandlesWidget::setView(pqView* view)
                 this->updatePlaneWidgetsVisibility();
             }));
     }
+    if (!this->UseInteractiveCheckbox || !this->UseInteractiveCheckbox->isChecked())
+    {
+        // Still on the previous view here. One teardown, then switch. A second
+        // detach after the proxies leave the view crashes inside UpdateVTKObjects.
+        this->tearDownPlaneWidgets();
+        this->Superclass::setView(view);
+        return;
+    }
     this->detachPlaneWidgetsFromView();
     this->Superclass::setView(view);
     this->rebuildPlaneWidgetsIfNeeded();
 }
 
 //-----------------------------------------------------------------------------
-void pqSHYXEndClipperPlaneHandlesWidget::onUseInteractiveToggled(bool /*on*/)
+void pqSHYXEndClipperPlaneHandlesWidget::onUseInteractiveToggled(bool on)
 {
+    this->pushUseInteractiveCutPlanes(on);
     this->rebuildPlaneWidgetsIfNeeded();
+}
+
+//-----------------------------------------------------------------------------
+void pqSHYXEndClipperPlaneHandlesWidget::onUseInteractivePropertyModified()
+{
+    if (this->PushingUseInteractive)
+    {
+        return;
+    }
+    const bool was = this->UseInteractiveCheckbox && this->UseInteractiveCheckbox->isChecked();
+    this->syncUseInteractiveCheckboxFromProperty();
+    const bool now = this->UseInteractiveCheckbox && this->UseInteractiveCheckbox->isChecked();
+    if (was != now)
+    {
+        this->rebuildPlaneWidgetsIfNeeded();
+    }
+}
+
+//-----------------------------------------------------------------------------
+void pqSHYXEndClipperPlaneHandlesWidget::syncUseInteractiveCheckboxFromProperty()
+{
+    if (!this->UseInteractiveCheckbox)
+    {
+        return;
+    }
+    vtkSMProxy* proxy = this->proxy();
+    auto* prop = proxy
+        ? vtkSMIntVectorProperty::SafeDownCast(proxy->GetProperty("UseInteractiveCutPlanes"))
+        : nullptr;
+    const bool on = prop && prop->GetNumberOfElements() > 0 && prop->GetElement(0) != 0;
+    if (this->UseInteractiveCheckbox->isChecked() == on)
+    {
+        return;
+    }
+    QSignalBlocker block(this->UseInteractiveCheckbox);
+    this->UseInteractiveCheckbox->setChecked(on);
+}
+
+//-----------------------------------------------------------------------------
+void pqSHYXEndClipperPlaneHandlesWidget::pushUseInteractiveCutPlanes(bool on)
+{
+    vtkSMProxy* proxy = this->proxy();
+    auto* prop = proxy
+        ? vtkSMIntVectorProperty::SafeDownCast(proxy->GetProperty("UseInteractiveCutPlanes"))
+        : nullptr;
+    if (!prop)
+    {
+        return;
+    }
+    const int value = on ? 1 : 0;
+    if (prop->GetNumberOfElements() == 1 && prop->GetElement(0) == value)
+    {
+        prop->ClearUncheckedElements();
+        return;
+    }
+    const pqProxy::ModifiedState prev =
+        this->PipelineSource ? this->PipelineSource->modifiedState() : pqProxy::UNMODIFIED;
+    this->PushingUseInteractive = true;
+    prop->SetElement(0, value);
+    proxy->UpdateProperty("UseInteractiveCutPlanes");
+    this->PushingUseInteractive = false;
+    if (this->PipelineSource && prev != pqProxy::MODIFIED)
+    {
+        this->PipelineSource->setModifiedState(prev);
+    }
 }
 
 //-----------------------------------------------------------------------------
 void pqSHYXEndClipperPlaneHandlesWidget::onPipelineDataUpdated()
 {
-    this->rebuildPlaneWidgetsIfNeeded();
+    // Apply is already inside a view update. Hidden plane proxies were removed from the
+    // view when the checkbox turned off; touching them again here crashes (typical path:
+    // drag a plane, hide it, uncheck an endpoint, Apply).
+    if (this->UseInteractiveCheckbox && this->UseInteractiveCheckbox->isChecked())
+    {
+        this->rebuildPlaneWidgetsIfNeeded();
+    }
     // Apply pulls EndpointInfo after UpdateDataEvent; defer so the copy sees it.
     QTimer::singleShot(0, this, [this]() { this->syncEndpointStatusPropertyFromInfo(); });
 }
@@ -253,6 +342,11 @@ void pqSHYXEndClipperPlaneHandlesWidget::syncEndpointStatusPropertyFromInfo()
 //-----------------------------------------------------------------------------
 void pqSHYXEndClipperPlaneHandlesWidget::onPlaneInteraction()
 {
+    if (this->TearingDownPlanes || !this->UseInteractiveCheckbox ||
+        !this->UseInteractiveCheckbox->isChecked())
+    {
+        return;
+    }
     for (const auto& wdg : this->PlaneWidgets)
     {
         if (wdg)
@@ -272,6 +366,11 @@ void pqSHYXEndClipperPlaneHandlesWidget::onPlaneInteraction()
 //-----------------------------------------------------------------------------
 void pqSHYXEndClipperPlaneHandlesWidget::onPlaneEndInteraction()
 {
+    if (this->TearingDownPlanes || !this->UseInteractiveCheckbox ||
+        !this->UseInteractiveCheckbox->isChecked())
+    {
+        return;
+    }
     for (const auto& wdg : this->PlaneWidgets)
     {
         if (wdg)
@@ -292,7 +391,14 @@ void pqSHYXEndClipperPlaneHandlesWidget::onPlaneEndInteraction()
 //-----------------------------------------------------------------------------
 void pqSHYXEndClipperPlaneHandlesWidget::tearDownPlaneWidgets()
 {
-    this->detachPlaneWidgetsFromView();
+    if (this->TearingDownPlanes)
+    {
+        return;
+    }
+    this->TearingDownPlanes = true;
+    // Drop interaction observers before disabling the representations. A disable
+    // can still emit EndInteraction; that used to rewrite InteractiveCutPacked
+    // from a half-dead widget and light Apply.
     for (size_t i = 0; i < this->PlaneWidgets.size(); ++i)
     {
         vtkSMNewWidgetRepresentationProxy* w = this->PlaneWidgets[i].GetPointer();
@@ -303,16 +409,20 @@ void pqSHYXEndClipperPlaneHandlesWidget::tearDownPlaneWidgets()
         if (i < this->PlaneEndInteractionTags.size() && this->PlaneEndInteractionTags[i] != 0)
         {
             w->RemoveObserver(this->PlaneEndInteractionTags[i]);
+            this->PlaneEndInteractionTags[i] = 0;
         }
         if (i < this->PlaneInteractionTags.size() && this->PlaneInteractionTags[i] != 0)
         {
             w->RemoveObserver(this->PlaneInteractionTags[i]);
+            this->PlaneInteractionTags[i] = 0;
         }
     }
+    this->detachPlaneWidgetsFromView();
     this->PlaneWidgets.clear();
     this->PlaneEndInteractionTags.clear();
     this->PlaneInteractionTags.clear();
     this->LastPlaneHostRenderView.clear();
+    this->TearingDownPlanes = false;
 }
 
 //-----------------------------------------------------------------------------
@@ -328,6 +438,10 @@ void pqSHYXEndClipperPlaneHandlesWidget::detachPlaneWidgetsFromView()
         return;
     }
     vtkSMRenderViewProxy* rvpx = rv->getRenderViewProxy();
+    if (!rvpx)
+    {
+        return;
+    }
     for (const auto& wdg : this->PlaneWidgets)
     {
         if (wdg)
@@ -401,6 +515,10 @@ void pqSHYXEndClipperPlaneHandlesWidget::attachPlaneWidgetsToView()
     }
     this->LastPlaneHostRenderView = rv;
     vtkSMRenderViewProxy* rvpx = rv->getRenderViewProxy();
+    if (!rvpx)
+    {
+        return;
+    }
     for (const auto& wdg : this->PlaneWidgets)
     {
         if (wdg)
@@ -415,6 +533,12 @@ void pqSHYXEndClipperPlaneHandlesWidget::attachPlaneWidgetsToView()
 void pqSHYXEndClipperPlaneHandlesWidget::updatePlaneWidgetsVisibility()
 {
     const bool use = this->UseInteractiveCheckbox && this->UseInteractiveCheckbox->isChecked();
+    if (!use || this->TearingDownPlanes)
+    {
+        // Checkbox off means the proxies are already destroyed. Updating or
+        // rendering them from a port-eye toggle re-enters the view and crashes.
+        return;
+    }
     bool base =
         use && this->isSelected() && qobject_cast<pqRenderView*>(this->view()) != nullptr;
     if (base && this->view() && !this->isClipPreviewPort1VisibleInView(this->view()))
@@ -717,6 +841,12 @@ void pqSHYXEndClipperPlaneHandlesWidget::syncWidgetsFromFilterState()
 //-----------------------------------------------------------------------------
 void pqSHYXEndClipperPlaneHandlesWidget::pushPackedFromWidgetsToFilter()
 {
+    if (this->TearingDownPlanes || this->PlaneWidgets.empty() || !this->UseInteractiveCheckbox ||
+        !this->UseInteractiveCheckbox->isChecked())
+    {
+        // An empty widget list must not wipe a packed string the user already dragged.
+        return;
+    }
     auto* src = vtkSMSourceProxy::SafeDownCast(this->proxy());
     if (!src)
     {
@@ -794,21 +924,24 @@ void pqSHYXEndClipperPlaneHandlesWidget::rebuildPlaneWidgetsIfNeeded()
 {
     if (!this->UseInteractiveCheckbox || !this->UseInteractiveCheckbox->isChecked())
     {
-        // Hide widgets only; keep proxies and InteractiveCutPacked so Apply still clips with the
-        // last edited planes (server no longer gates on UseInteractiveCutPlanes).
+        // Destroy the proxies. InteractiveCutPacked is already stored on the filter,
+        // so the next show rebuilds the same planes. Detach-and-keep left the
+        // representations removed from the view but still updated on the next Apply.
         this->ActiveRowEndpointIndex = -1;
         this->disconnectEndpointListSelection();
-        if (!this->PlaneWidgets.empty())
+        const bool had = !this->PlaneWidgets.empty();
+        QPointer<pqRenderView> host = this->LastPlaneHostRenderView;
+        this->tearDownPlaneWidgets();
+        if (had)
         {
-            this->detachPlaneWidgetsFromView();
-        }
-        if (pqView* v = this->view())
-        {
-            v->render();
-        }
-        if (this->LastPlaneHostRenderView)
-        {
-            this->LastPlaneHostRenderView->render();
+            if (pqView* v = this->view())
+            {
+                v->render();
+            }
+            if (host && host != qobject_cast<pqRenderView*>(this->view()))
+            {
+                host->render();
+            }
         }
         return;
     }

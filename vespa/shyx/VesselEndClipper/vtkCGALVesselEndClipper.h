@@ -14,8 +14,11 @@
  * MinBranchLength can leave short centerline branches (leaf to nearest junction)
  * unchecked by default when endpoints are first discovered.
  *
- * Tangent depth is per endpoint: EndpointTangentDepths stores (endpoint id, depth)
- * pairs. An id with no pair uses TangentDepth (the previous single value, default 1).
+ * Tangent depth and clip offset are per endpoint. EndpointTangentDepths stores
+ * (endpoint id, depth) pairs; EndpointClipOffsets stores (endpoint id, offset)
+ * pairs. An id with no pair uses TangentDepth (default 1) or ClipOffset (default 0).
+ * A valid InteractiveCutPacked string replaces every endpoint's plane, so those
+ * per-endpoint values are not used while it matches the endpoint count.
  *
  * Output polydata (port 0) carries cell-data array \c EndpointIndex when
  * CapEndpoints is on: each triangle introduced by CGAL hole filling at
@@ -57,9 +60,23 @@ public:
      * tangent direction. Positive values move the plane outward (further
      * from the vessel body), negative values move it inward.
      * Default is 0.0.
+     * Used for an endpoint that has no entry in EndpointClipOffsets.
+     * Ignored for every endpoint when InteractiveCutPacked matches the
+     * endpoint count.
      */
     vtkGetMacro(ClipOffset, double);
     vtkSetMacro(ClipOffset, double);
+    ///@}
+
+    ///@{
+    /**
+     * Per-endpoint clip offset, one (endpointId, offset) pair per tuple.
+     * endpointId is the 1-based index shown as "Endpoint NNNNN".
+     * Missing ids use ClipOffset.
+     */
+    void SetNumberOfEndpointClipOffsets(int n);
+    void SetEndpointClipOffset(int index, double endpointId, double offset);
+    int GetNumberOfEndpointClipOffsets() const;
     ///@}
 
     ///@{
@@ -173,6 +190,22 @@ public:
      */
     vtkGetStringMacro(OutputMessage);
 
+    /**
+     * Scan tangent depth for every checked endpoint. Each checked endpoint
+     * runs on its own thread and clips only that opening; the plane origin
+     * stays on the leaf. Depth runs from 1 through min(10, the edge count to
+     * the first skeleton node whose degree is not 2). The kept depth is the
+     * smallest one whose opening area is within 0.5% of that endpoint's
+     * minimum. When the area is still falling at that bound, the bound is
+     * kept and the result marks the endpoint stuck.
+     *
+     * TangentDepthScanResult is a whitespace list of (id, depth, stuck)
+     * triples, or one of "nodata", "packed", "none". This does not write
+     * EndpointTangentDepths and does not call Modified().
+     */
+    void ScanCheckedTangentDepths();
+    vtkGetStringMacro(TangentDepthScanResult);
+
 protected:
     vtkCGALVesselEndClipper();
     ~vtkCGALVesselEndClipper() override;
@@ -184,13 +217,21 @@ protected:
     /** Updates OutputMessage without calling Modified() (avoids update loops). */
     void SetOutputMessageNoModified(const char* msg);
 
+    /** Updates TangentDepthScanResult without calling Modified(). */
+    void SetTangentDepthScanResultNoModified(const char* msg);
+
     /** Depth in [1, 10] for a 1-based endpoint id, or TangentDepth when unset. */
     int TangentDepthForEndpoint(int endpointId) const;
+
+    /** Clip offset for a 1-based endpoint id, or ClipOffset when unset. */
+    double ClipOffsetForEndpoint(int endpointId) const;
 
     void LogUpdateReasonAtRequestData(
         vtkPolyData* vesselMesh, vtkPolyData* centerline, vtkPolyData* existingOutput);
 
     double ClipOffset       = 0.0;
+    /** Packed (endpointId, offset) pairs. Empty means every endpoint uses ClipOffset. */
+    std::vector<double> EndpointClipOffsetPacked;
     double MinBranchLength  = 0.0;
     int    TangentDepth = 1;
     /** Packed (endpointId, depth) pairs. Empty means every endpoint uses TangentDepth. */
@@ -213,6 +254,7 @@ protected:
     vtkMTimeType AbsorbedSelectionMTime = 0;
 
     char* OutputMessage = nullptr;
+    char* TangentDepthScanResult = nullptr;
 
     vtkIdType UpdateCount = 0;
     vtkMTimeType LastLoggedInput0MTime = 0;

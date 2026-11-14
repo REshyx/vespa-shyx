@@ -17,6 +17,7 @@
 #include <vtkDoubleArray.h>
 #include <vtkInformation.h>
 #include <vtkInformationVector.h>
+#include <vtkIdList.h>
 #include <vtkIntArray.h>
 #include <vtkNew.h>
 #include <vtkObjectFactory.h>
@@ -29,16 +30,20 @@
 #include <vtkTriangleFilter.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <exception>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 vtkStandardNewMacro(vtkCGALVesselEndClipper);
@@ -82,6 +87,7 @@ vtkCGALVesselEndClipper::~vtkCGALVesselEndClipper()
 {
     this->SetInteractiveCutPackedString(nullptr);
     this->SetOutputMessageNoModified(nullptr);
+    this->SetTangentDepthScanResultNoModified(nullptr);
 }
 
 //------------------------------------------------------------------------------
@@ -99,6 +105,22 @@ int vtkCGALVesselEndClipper::FillOutputPortInformation(int port, vtkInformation*
 void vtkCGALVesselEndClipper::PrintSelf(ostream& os, vtkIndent indent)
 {
     os << indent << "ClipOffset: " << this->ClipOffset << std::endl;
+    os << indent << "EndpointClipOffsets:";
+    const int nOffsets = this->GetNumberOfEndpointClipOffsets();
+    if (nOffsets == 0)
+    {
+        os << " (none)" << std::endl;
+    }
+    else
+    {
+        os << std::endl;
+        for (int i = 0; i < nOffsets; ++i)
+        {
+            os << indent << "  Endpoint "
+               << this->EndpointClipOffsetPacked[static_cast<std::size_t>(2 * i)] << " -> "
+               << this->EndpointClipOffsetPacked[static_cast<std::size_t>(2 * i + 1)] << std::endl;
+        }
+    }
     os << indent << "MinBranchLength: " << this->MinBranchLength << std::endl;
     os << indent << "TangentDepth: " << this->TangentDepth << std::endl;
     os << indent << "EndpointTangentDepths:";
@@ -142,6 +164,24 @@ void vtkCGALVesselEndClipper::SetOutputMessageNoModified(const char* msg)
         const size_t n = std::strlen(msg) + 1;
         this->OutputMessage = new char[n];
         std::memcpy(this->OutputMessage, msg, n);
+    }
+}
+
+//------------------------------------------------------------------------------
+void vtkCGALVesselEndClipper::SetTangentDepthScanResultNoModified(const char* msg)
+{
+    if ((this->TangentDepthScanResult == nullptr && (msg == nullptr || msg[0] == '\0')) ||
+        (this->TangentDepthScanResult && msg && std::strcmp(this->TangentDepthScanResult, msg) == 0))
+    {
+        return;
+    }
+    delete[] this->TangentDepthScanResult;
+    this->TangentDepthScanResult = nullptr;
+    if (msg && msg[0] != '\0')
+    {
+        const size_t n = std::strlen(msg) + 1;
+        this->TangentDepthScanResult = new char[n];
+        std::memcpy(this->TangentDepthScanResult, msg, n);
     }
 }
 
@@ -194,9 +234,9 @@ void vtkCGALVesselEndClipper::LogUpdateReasonAtRequestData(
         }
         if (filterMTime > this->LastLoggedFilterParamsMTime)
         {
-            appendReason("filter parameter MTime increased (ClipOffset/MinBranchLength/TangentDepth/"
-                        "EndpointTangentDepths/CapEndpoints/FairingContinuity/InteractiveCut/"
-                        "UpdateAttributes)");
+            appendReason("filter parameter MTime increased (ClipOffset/EndpointClipOffsets/"
+                        "MinBranchLength/TangentDepth/EndpointTangentDepths/CapEndpoints/"
+                        "FairingContinuity/InteractiveCut/UpdateAttributes)");
         }
         if (epSelMTimeEffective > this->LastLoggedEndpointSelectionMTime)
         {
@@ -332,6 +372,71 @@ int vtkCGALVesselEndClipper::TangentDepthForEndpoint(int endpointId) const
         }
     }
     return ClampTangentDepth(this->TangentDepth);
+}
+
+//------------------------------------------------------------------------------
+void vtkCGALVesselEndClipper::SetNumberOfEndpointClipOffsets(int n)
+{
+    if (n < 0)
+    {
+        n = 0;
+    }
+    const std::size_t want = static_cast<std::size_t>(n) * 2;
+    if (this->EndpointClipOffsetPacked.size() == want)
+    {
+        return;
+    }
+    this->EndpointClipOffsetPacked.resize(want, 0.0);
+    this->Modified();
+}
+
+//------------------------------------------------------------------------------
+void vtkCGALVesselEndClipper::SetEndpointClipOffset(int index, double endpointId, double offset)
+{
+    if (index < 0 || !std::isfinite(endpointId) || !std::isfinite(offset))
+    {
+        return;
+    }
+    const int id = static_cast<int>(std::lround(endpointId));
+    if (id < 1)
+    {
+        return;
+    }
+    if (index >= this->GetNumberOfEndpointClipOffsets())
+    {
+        this->SetNumberOfEndpointClipOffsets(index + 1);
+    }
+    const std::size_t base = static_cast<std::size_t>(index) * 2;
+    if (this->EndpointClipOffsetPacked[base] == static_cast<double>(id) &&
+        this->EndpointClipOffsetPacked[base + 1] == offset)
+    {
+        return;
+    }
+    this->EndpointClipOffsetPacked[base]     = static_cast<double>(id);
+    this->EndpointClipOffsetPacked[base + 1] = offset;
+    this->Modified();
+}
+
+//------------------------------------------------------------------------------
+int vtkCGALVesselEndClipper::GetNumberOfEndpointClipOffsets() const
+{
+    return static_cast<int>(this->EndpointClipOffsetPacked.size() / 2);
+}
+
+//------------------------------------------------------------------------------
+double vtkCGALVesselEndClipper::ClipOffsetForEndpoint(int endpointId) const
+{
+    const int n = this->GetNumberOfEndpointClipOffsets();
+    for (int i = n - 1; i >= 0; --i)
+    {
+        const int id = static_cast<int>(std::lround(
+            this->EndpointClipOffsetPacked[static_cast<std::size_t>(2 * i)]));
+        if (id == endpointId)
+        {
+            return this->EndpointClipOffsetPacked[static_cast<std::size_t>(2 * i + 1)];
+        }
+    }
+    return this->ClipOffset;
 }
 
 //------------------------------------------------------------------------------
@@ -528,6 +633,257 @@ static vtkSmartPointer<vtkPolyData> removeClosestComponent(
 }
 
 //------------------------------------------------------------------------------
+struct OneTipClip
+{
+    vtkSmartPointer<vtkPolyData> mesh;
+    vtkIdType tipPoints = 0;
+    bool clipped = false;
+};
+
+// Remove only the connected tip nearest |endPt|. Other fragments on the tip
+// side of the infinite plane are merged back. Does not cap.
+static OneTipClip clipAwayLocalTip(
+    vtkPolyData* mesh, const double origin[3], const double normal[3], const double endPt[3])
+{
+    OneTipClip result;
+    if (!mesh)
+    {
+        return result;
+    }
+
+    vtkNew<vtkPlane> plane;
+    plane->SetOrigin(origin[0], origin[1], origin[2]);
+    plane->SetNormal(normal[0], normal[1], normal[2]);
+
+    vtkSmartPointer<vtkPolyData> sidePos = clipOneSide(mesh, plane, true);
+    vtkSmartPointer<vtkPolyData> sideNeg = clipOneSide(mesh, plane, false);
+    if ((!sidePos || sidePos->GetNumberOfPoints() == 0) &&
+        (!sideNeg || sideNeg->GetNumberOfPoints() == 0))
+    {
+        return result;
+    }
+
+    vtkSmartPointer<vtkPolyData> closestPos = extractClosestComponent(sidePos, endPt);
+    vtkSmartPointer<vtkPolyData> closestNeg = extractClosestComponent(sideNeg, endPt);
+    const vtkIdType nClosestPos = closestPos ? closestPos->GetNumberOfPoints() : 0;
+    const vtkIdType nClosestNeg = closestNeg ? closestNeg->GetNumberOfPoints() : 0;
+    if (nClosestPos == 0 && nClosestNeg == 0)
+    {
+        return result;
+    }
+
+    bool tipOnPositive;
+    if (nClosestPos == 0)
+    {
+        tipOnPositive = false;
+    }
+    else if (nClosestNeg == 0)
+    {
+        tipOnPositive = true;
+    }
+    else
+    {
+        tipOnPositive = (nClosestPos <= nClosestNeg);
+    }
+
+    vtkPolyData* tipSide = tipOnPositive ? sidePos.GetPointer() : sideNeg.GetPointer();
+    vtkPolyData* bodySide = tipOnPositive ? sideNeg.GetPointer() : sidePos.GetPointer();
+    result.tipPoints = tipOnPositive ? nClosestPos : nClosestNeg;
+
+    vtkSmartPointer<vtkPolyData> keptFromTipSide = removeClosestComponent(tipSide, endPt);
+    const bool hasKept = (keptFromTipSide && keptFromTipSide->GetNumberOfCells() > 0);
+
+    result.mesh = vtkSmartPointer<vtkPolyData>::New();
+    if (!hasKept)
+    {
+        if (bodySide)
+        {
+            result.mesh->DeepCopy(bodySide);
+        }
+    }
+    else
+    {
+        vtkNew<vtkAppendPolyData> merger;
+        merger->AddInputData(bodySide);
+        merger->AddInputData(keptFromTipSide);
+        merger->Update();
+
+        vtkNew<vtkCleanPolyData> cleaner;
+        cleaner->SetInputData(merger->GetOutput());
+        cleaner->Update();
+        result.mesh->DeepCopy(cleaner->GetOutput());
+    }
+    result.clipped = true;
+    return result;
+}
+
+//------------------------------------------------------------------------------
+// Area of the boundary loop whose centroid is nearest |endPt|.
+// A watertight input gains one opening when a single tip is removed.
+static double nearestBoundaryLoopArea(vtkPolyData* pd, const double endPt[3])
+{
+    if (!pd || pd->GetNumberOfPoints() == 0 || pd->GetNumberOfCells() == 0)
+    {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+
+    pd->BuildLinks();
+    std::map<vtkIdType, vtkIdType> nextPoint;
+    vtkNew<vtkIdList> cellPts;
+    vtkNew<vtkIdList> neighbors;
+    const vtkIdType nCells = pd->GetNumberOfCells();
+    for (vtkIdType cellId = 0; cellId < nCells; ++cellId)
+    {
+        pd->GetCellPoints(cellId, cellPts);
+        const vtkIdType npts = cellPts->GetNumberOfIds();
+        if (npts < 2)
+        {
+            continue;
+        }
+        for (vtkIdType i = 0; i < npts; ++i)
+        {
+            const vtkIdType a = cellPts->GetId(i);
+            const vtkIdType b = cellPts->GetId((i + 1) % npts);
+            neighbors->Reset();
+            pd->GetCellEdgeNeighbors(cellId, a, b, neighbors);
+            if (neighbors->GetNumberOfIds() == 0)
+            {
+                nextPoint[a] = b;
+            }
+        }
+    }
+    if (nextPoint.empty())
+    {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+
+    std::set<vtkIdType> unused;
+    for (const auto& edge : nextPoint)
+    {
+        unused.insert(edge.first);
+    }
+
+    double bestDist2 = std::numeric_limits<double>::infinity();
+    double bestArea = std::numeric_limits<double>::quiet_NaN();
+    const int guardLimit = static_cast<int>(nextPoint.size()) + 2;
+    while (!unused.empty())
+    {
+        const vtkIdType start = *unused.begin();
+        std::vector<vtkIdType> loop;
+        vtkIdType current = start;
+        for (int guard = 0; guard < guardLimit; ++guard)
+        {
+            if (unused.find(current) == unused.end() && current != start)
+            {
+                break;
+            }
+            loop.push_back(current);
+            unused.erase(current);
+            const auto next = nextPoint.find(current);
+            if (next == nextPoint.end())
+            {
+                break;
+            }
+            current = next->second;
+            if (current == start)
+            {
+                break;
+            }
+        }
+        if (loop.size() < 3)
+        {
+            continue;
+        }
+
+        double nx = 0.0;
+        double ny = 0.0;
+        double nz = 0.0;
+        double cx = 0.0;
+        double cy = 0.0;
+        double cz = 0.0;
+        for (size_t i = 0; i < loop.size(); ++i)
+        {
+            double p[3];
+            double q[3];
+            pd->GetPoint(loop[i], p);
+            pd->GetPoint(loop[(i + 1) % loop.size()], q);
+            nx += (p[1] - q[1]) * (p[2] + q[2]);
+            ny += (p[2] - q[2]) * (p[0] + q[0]);
+            nz += (p[0] - q[0]) * (p[1] + q[1]);
+            cx += p[0];
+            cy += p[1];
+            cz += p[2];
+        }
+        const double area = 0.5 * std::sqrt(nx * nx + ny * ny + nz * nz);
+        if (!(area > 0.0))
+        {
+            continue;
+        }
+        const double inv = 1.0 / static_cast<double>(loop.size());
+        cx *= inv;
+        cy *= inv;
+        cz *= inv;
+        const double dx = cx - endPt[0];
+        const double dy = cy - endPt[1];
+        const double dz = cz - endPt[2];
+        const double dist2 = dx * dx + dy * dy + dz * dz;
+        if (dist2 < bestDist2)
+        {
+            bestDist2 = dist2;
+            bestArea = area;
+        }
+    }
+    return bestArea;
+}
+
+//------------------------------------------------------------------------------
+static bool ChoosePlateauDepth(const std::vector<double>& areas, int* depthOut, int* stuckOut)
+{
+    double amin = std::numeric_limits<double>::infinity();
+    for (double area : areas)
+    {
+        if (std::isfinite(area) && area > 0.0)
+        {
+            amin = std::min(amin, area);
+        }
+    }
+    if (!std::isfinite(amin))
+    {
+        return false;
+    }
+
+    const double limit = 1.005 * amin;
+    int best = -1;
+    for (int i = 0; i < static_cast<int>(areas.size()); ++i)
+    {
+        const double area = areas[static_cast<size_t>(i)];
+        if (std::isfinite(area) && area > 0.0 && area <= limit)
+        {
+            best = i;
+            break;
+        }
+    }
+    if (best < 0)
+    {
+        return false;
+    }
+
+    int stuck = 0;
+    if (best == static_cast<int>(areas.size()) - 1 && best > 0)
+    {
+        const double previous = areas[static_cast<size_t>(best - 1)];
+        const double last = areas[static_cast<size_t>(best)];
+        if (std::isfinite(previous) && std::isfinite(last) && last < previous)
+        {
+            stuck = 1;
+        }
+    }
+    *depthOut = best + 1;
+    *stuckOut = stuck;
+    return true;
+}
+
+//------------------------------------------------------------------------------
 static void EnsureCellEndpointIndexArray(vtkPolyData* pd, int fillValue = -1)
 {
     if (!pd)
@@ -666,6 +1022,7 @@ int vtkCGALVesselEndClipper::RequestData(
         // Id matches "Endpoint NNNNN" assigned below, including when a degenerate
         // leaf is skipped and does not consume an id.
         const int tangentDepth = this->TangentDepthForEndpoint(nextEndpointId);
+        const double clipOffset = this->ClipOffsetForEndpoint(nextEndpointId);
 
         double leafPt[3];
         centerline->GetPoint(i, leafPt);
@@ -705,9 +1062,9 @@ int vtkCGALVesselEndClipper::RequestData(
         tz /= len;
 
         ClipInfo ci;
-        ci.origin[0] = leafPt[0] + this->ClipOffset * tx;
-        ci.origin[1] = leafPt[1] + this->ClipOffset * ty;
-        ci.origin[2] = leafPt[2] + this->ClipOffset * tz;
+        ci.origin[0] = leafPt[0] + clipOffset * tx;
+        ci.origin[1] = leafPt[1] + clipOffset * ty;
+        ci.origin[2] = leafPt[2] + clipOffset * tz;
         ci.normal[0] = tx;
         ci.normal[1] = ty;
         ci.normal[2] = tz;
@@ -928,87 +1285,23 @@ int vtkCGALVesselEndClipper::RequestData(
         if (!this->EndpointSelection->ArrayIsEnabled(clips[i].name.c_str()))
             continue;
 
-        vtkSmartPointer<vtkPlane> plane = vtkSmartPointer<vtkPlane>::New();
-        plane->SetOrigin(clips[i].origin);
-        plane->SetNormal(clips[i].normal);
-
-        // Split the mesh into two halves along the infinite plane
-        vtkSmartPointer<vtkPolyData> sidePos = clipOneSide(currentMesh, plane, true);
-        vtkSmartPointer<vtkPolyData> sideNeg = clipOneSide(currentMesh, plane, false);
-
-        if ((!sidePos || sidePos->GetNumberOfPoints() == 0) &&
-            (!sideNeg || sideNeg->GetNumberOfPoints() == 0))
+        OneTipClip clipped =
+            clipAwayLocalTip(currentMesh, clips[i].origin, clips[i].normal, clips[i].endPt);
+        if (!clipped.clipped || !clipped.mesh)
         {
             ++skippedCount;
             continue;
         }
-
-        // On each side, find the connected component closest to
-        // the skeleton endpoint.  The SMALLER of the two is the tip.
-        vtkSmartPointer<vtkPolyData> closestPos =
-            extractClosestComponent(sidePos, clips[i].endPt);
-        vtkSmartPointer<vtkPolyData> closestNeg =
-            extractClosestComponent(sideNeg, clips[i].endPt);
-
-        vtkIdType nClosestPos = closestPos ? closestPos->GetNumberOfPoints() : 0;
-        vtkIdType nClosestNeg = closestNeg ? closestNeg->GetNumberOfPoints() : 0;
-
-        if (nClosestPos == 0 && nClosestNeg == 0)
-        {
-            ++skippedCount;
-            continue;
-        }
-
-        bool tipOnPositive;
-        if (nClosestPos == 0)
-            tipOnPositive = false;
-        else if (nClosestNeg == 0)
-            tipOnPositive = true;
-        else
-            tipOnPositive = (nClosestPos <= nClosestNeg);
-
-        vtkPolyData* tipSide  = tipOnPositive ? sidePos  : sideNeg;
-        vtkPolyData* bodySide = tipOnPositive ? sideNeg  : sidePos;
-        vtkIdType    tipPts   = tipOnPositive ? nClosestPos : nClosestNeg;
 
         // Informational warning for large tips (but still proceed)
-        if (tipPts > currentMesh->GetNumberOfPoints() / 5)
+        if (clipped.tipPoints > currentMesh->GetNumberOfPoints() / 5)
         {
             vtkWarningMacro("Tip at endpoint " << (i + 1) << " is large ("
-                << tipPts << " / " << currentMesh->GetNumberOfPoints()
+                << clipped.tipPoints << " / " << currentMesh->GetNumberOfPoints()
                 << " pts). Uncheck this endpoint if the result is wrong.");
         }
 
-        // Remove ONLY the tip component from its side;
-        // any other components on the same side (distant parts
-        // accidentally cut by the infinite plane) are kept and
-        // merged back with the body side.
-        vtkSmartPointer<vtkPolyData> keptFromTipSide =
-            removeClosestComponent(tipSide, clips[i].endPt);
-
-        bool hasKept = (keptFromTipSide && keptFromTipSide->GetNumberOfCells() > 0);
-
-        if (!hasKept)
-        {
-            // Tip side was entirely one component (the tip) → body side is the result
-            currentMesh->DeepCopy(bodySide);
-        }
-        else
-        {
-            // Merge body side + non-tip fragments from the tip side
-            vtkSmartPointer<vtkAppendPolyData> merger =
-                vtkSmartPointer<vtkAppendPolyData>::New();
-            merger->AddInputData(bodySide);
-            merger->AddInputData(keptFromTipSide);
-            merger->Update();
-
-            vtkSmartPointer<vtkCleanPolyData> cleaner =
-                vtkSmartPointer<vtkCleanPolyData>::New();
-            cleaner->SetInputData(merger->GetOutput());
-            cleaner->Update();
-
-            currentMesh->DeepCopy(cleaner->GetOutput());
-        }
+        currentMesh->DeepCopy(clipped.mesh);
 
         if (this->CapEndpoints)
         {
@@ -1123,4 +1416,245 @@ int vtkCGALVesselEndClipper::RequestData(
     }
 
     return 1;
+}
+
+//------------------------------------------------------------------------------
+void vtkCGALVesselEndClipper::ScanCheckedTangentDepths()
+{
+    auto setResult = [this](const std::string& text) {
+        this->SetTangentDepthScanResultNoModified(text.c_str());
+    };
+
+    vtkAlgorithm* meshSource = this->GetInputAlgorithm(0, 0);
+    vtkAlgorithm* centerlineSource = this->GetInputAlgorithm(1, 0);
+    if (!meshSource || !centerlineSource)
+    {
+        setResult("nodata");
+        return;
+    }
+    meshSource->Update();
+    centerlineSource->Update();
+
+    vtkPolyData* vesselMesh = vtkPolyData::SafeDownCast(this->GetInputDataObject(0, 0));
+    vtkPolyData* centerline = vtkPolyData::SafeDownCast(this->GetInputDataObject(1, 0));
+    if (!vesselMesh || vesselMesh->GetNumberOfCells() == 0 || !centerline ||
+        centerline->GetNumberOfLines() == 0 || !centerline->GetLines())
+    {
+        setResult("nodata");
+        return;
+    }
+
+    const vtkIdType nPts = centerline->GetNumberOfPoints();
+    std::vector<std::vector<vtkIdType>> adjacency(static_cast<size_t>(nPts));
+    vtkCellArray* lines = centerline->GetLines();
+    lines->InitTraversal();
+    vtkIdType nCellPts = 0;
+    const vtkIdType* cellPts = nullptr;
+    while (lines->GetNextCell(nCellPts, cellPts))
+    {
+        if (nCellPts == 2)
+        {
+            adjacency[static_cast<size_t>(cellPts[0])].push_back(cellPts[1]);
+            adjacency[static_cast<size_t>(cellPts[1])].push_back(cellPts[0]);
+        }
+    }
+
+    struct LeafScan
+    {
+        int id = 0;
+        double leaf[3] = { 0.0, 0.0, 0.0 };
+        std::string name;
+        std::vector<std::array<double, 3>> inward;
+    };
+
+    std::vector<LeafScan> leaves;
+    int nextEndpointId = 1;
+    for (vtkIdType i = 0; i < nPts; ++i)
+    {
+        if (adjacency[static_cast<size_t>(i)].size() != 1)
+        {
+            continue;
+        }
+
+        const int tangentDepth = this->TangentDepthForEndpoint(nextEndpointId);
+        double leafPt[3];
+        centerline->GetPoint(i, leafPt);
+
+        vtkIdType current = i;
+        vtkIdType prev = -1;
+        for (int step = 0; step < tangentDepth; ++step)
+        {
+            vtkIdType next = -1;
+            for (vtkIdType neighbor : adjacency[static_cast<size_t>(current)])
+            {
+                if (neighbor != prev)
+                {
+                    next = neighbor;
+                    break;
+                }
+            }
+            if (next < 0)
+            {
+                break;
+            }
+            prev = current;
+            current = next;
+        }
+
+        double deepPt[3];
+        centerline->GetPoint(current, deepPt);
+        const double dx = leafPt[0] - deepPt[0];
+        const double dy = leafPt[1] - deepPt[1];
+        const double dz = leafPt[2] - deepPt[2];
+        if (std::sqrt(dx * dx + dy * dy + dz * dz) < 1e-15)
+        {
+            continue;
+        }
+
+        LeafScan leaf;
+        leaf.id = nextEndpointId;
+        leaf.leaf[0] = leafPt[0];
+        leaf.leaf[1] = leafPt[1];
+        leaf.leaf[2] = leafPt[2];
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), "Endpoint %05d (%.2f, %.2f, %.2f)", nextEndpointId,
+            leafPt[0], leafPt[1], leafPt[2]);
+        leaf.name = buf;
+
+        current = i;
+        prev = -1;
+        for (int step = 0; step < 10; ++step)
+        {
+            vtkIdType next = -1;
+            for (vtkIdType neighbor : adjacency[static_cast<size_t>(current)])
+            {
+                if (neighbor != prev)
+                {
+                    next = neighbor;
+                    break;
+                }
+            }
+            if (next < 0)
+            {
+                break;
+            }
+            double sample[3];
+            centerline->GetPoint(next, sample);
+            leaf.inward.push_back(std::array<double, 3>{ sample[0], sample[1], sample[2] });
+            if (adjacency[static_cast<size_t>(next)].size() != 2)
+            {
+                break;
+            }
+            prev = current;
+            current = next;
+        }
+
+        leaves.push_back(std::move(leaf));
+        ++nextEndpointId;
+    }
+
+    std::vector<double> packedPlanes;
+    if (ParseInteractivePacked(this->InteractiveCutPackedString, packedPlanes) &&
+        packedPlanes.size() == 6u * leaves.size())
+    {
+        setResult("packed");
+        return;
+    }
+
+    std::vector<LeafScan> checked;
+    for (const LeafScan& leaf : leaves)
+    {
+        if (this->EndpointSelection &&
+            this->EndpointSelection->ArrayIsEnabled(leaf.name.c_str()) && !leaf.inward.empty())
+        {
+            checked.push_back(leaf);
+        }
+    }
+    if (checked.empty())
+    {
+        setResult("none");
+        return;
+    }
+
+    struct ScanHit
+    {
+        int id = 0;
+        int depth = 0;
+        int stuck = 0;
+    };
+    std::vector<ScanHit> hits(checked.size());
+    std::mutex copyMutex;
+    std::vector<std::thread> threads;
+    threads.reserve(checked.size());
+    for (size_t job = 0; job < checked.size(); ++job)
+    {
+        threads.emplace_back([vesselMesh, &copyMutex, &checked, &hits, job]() {
+            hits[job].id = checked[job].id;
+            try
+            {
+                vtkSmartPointer<vtkPolyData> local = vtkSmartPointer<vtkPolyData>::New();
+                {
+                    std::lock_guard<std::mutex> lock(copyMutex);
+                    local->DeepCopy(vesselMesh);
+                }
+
+                std::vector<double> areas;
+                areas.reserve(checked[job].inward.size());
+                for (const std::array<double, 3>& deep : checked[job].inward)
+                {
+                    double normal[3] = { checked[job].leaf[0] - deep[0], checked[job].leaf[1] - deep[1],
+                        checked[job].leaf[2] - deep[2] };
+                    const double len =
+                        std::sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
+                    if (len < 1e-15)
+                    {
+                        areas.push_back(std::numeric_limits<double>::quiet_NaN());
+                        continue;
+                    }
+                    normal[0] /= len;
+                    normal[1] /= len;
+                    normal[2] /= len;
+                    OneTipClip clipped =
+                        clipAwayLocalTip(local, checked[job].leaf, normal, checked[job].leaf);
+                    if (!clipped.clipped || !clipped.mesh)
+                    {
+                        areas.push_back(std::numeric_limits<double>::quiet_NaN());
+                        continue;
+                    }
+                    areas.push_back(nearestBoundaryLoopArea(clipped.mesh, checked[job].leaf));
+                }
+
+                int depth = 0;
+                int stuck = 0;
+                if (ChoosePlateauDepth(areas, &depth, &stuck))
+                {
+                    hits[job].depth = depth;
+                    hits[job].stuck = stuck;
+                }
+            }
+            catch (...)
+            {
+                hits[job].depth = 0;
+                hits[job].stuck = 0;
+            }
+        });
+    }
+    for (std::thread& thread : threads)
+    {
+        if (thread.joinable())
+        {
+            thread.join();
+        }
+    }
+
+    std::ostringstream result;
+    for (const ScanHit& hit : hits)
+    {
+        if (!result.str().empty())
+        {
+            result << ' ';
+        }
+        result << hit.id << ' ' << hit.depth << ' ' << hit.stuck;
+    }
+    setResult(result.str().empty() ? "none" : result.str());
 }

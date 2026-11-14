@@ -8,8 +8,9 @@
 
 | 参数 | 含义 |
 | :--- | :--- |
-| `Algorithm` | 0 Lindstrom–Turk（可挪点）；1 平面 QEM；2 三角形 QEM；3 概率三角形 QEM；4 边长 + 中点；5 端点子集（只留原顶点）。 |
-| `StopCriterion` | 0 边数比例；1 剩余无向边数降到阈值以下；2 下一条边长于 `EdgeLength` 时停。 |
+| `Algorithm` | 默认 1 平面 QEM。0 Lindstrom–Turk（可挪点）；2 三角形 QEM；3 概率三角形 QEM；4 边长 + 中点；5 端点子集（只留原顶点）。 |
+| `StopCriterion` | 默认 0 边数比例；1 剩余无向边数降到阈值以下；2 下一条边长于 `EdgeLength` 时停。 |
+| `EdgeCountRatio` | 默认 0.4。当前无向边数 / 初始边数严格小于此值时停止。 |
 | `PreserveBoundary` | 默认开：边界边不折叠。 |
 | `DetectFeatureEdges` / `ProtectAngle` | 按二面角把尖锐边标成约束边。默认关。 |
 | `PreventNormalFlip` | 默认开：折叠若会翻面则拒绝。 |
@@ -18,3 +19,5 @@
 | `EndpointRanking` | 仅端点子集。0 平面 QEM；1 折叠后最小内角。 |
 
 输入必须是纯三角 `vtkPolyData`（混合单元先 Triangulate）。约束或 link condition 可能使停止条件提前达到，此时会发 warning。
+
+首次显示到 RenderView 时，默认表示是 **Surface With Edges**。

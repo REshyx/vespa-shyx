@@ -1947,9 +1947,18 @@ QString describeClientTool(const QString& query)
       "  Center hole, releasing the key over the hole or outside the ring, Esc, or a click "
       "outside: dismiss without running anything\n"
       "  Disabled (dimmed) sectors only post the reason on the SHYX status chip\n"
-      "Every sector except \"+\" is a filter the user checked in the checklist; each one is created "
-      "on the active pipeline object (or on the port that owns the selection when there is one) as "
-      "Input and Applies. Nothing is checked by default, so a fresh configuration shows only \"+\".\n"
+      "The first sector is Last recent: the last filter created that takes an Input (Filters menu, "
+      "this wheel, or any other create). It is drawn amber, with \"(last recent)\" under the filter "
+      "name. Its leading edge is fixed at 9 o'clock "
+      "and the sectors run clockwise from there. Its id is stored in QSettings group "
+      "SHYX/QuickFilterWheel, key lastRecent. Before that key exists, the wheel uses the front of "
+      "ParaView's Filters → Recent list (recent.ParaViewFilters/) that still takes an Input. If "
+      "that filter is also checked, it is not repeated later on the ring. With no history, this "
+      "sector is absent.\n"
+      "Every other sector except \"+\" is a filter the user checked in the checklist; each one is "
+      "created on the active pipeline object (or on the port that owns the selection when there is "
+      "one) as Input and Applies. Nothing is checked by default, so a fresh configuration with no "
+      "history shows only \"+\".\n"
       "To put the Delete-key behaviour on the wheel, check SHYX Delete Selected Cells "
       "(SHYXDeleteSelectedCellsFilter, which copies the active selection). To get the built-in "
       "surface extraction, check Extract Surface (DataSetSurfaceFilter). Both are ordinary rows of "
@@ -2298,10 +2307,11 @@ const ShyxExtra kShyxExtra[] = {
     "DetectFeatureEdges is OFF by default (no detect_sharp_edges / feature-mask constraints; "
     "port 1 empty)." },
   { "SHYXMeshSimplification",
-    "Unified CGAL edge_collapse. Algorithm 0 Lindstrom-Turk (relocates), 1 plane QEM, "
+    "Unified CGAL edge_collapse. Default Algorithm 1 plane QEM, EdgeCountRatio 0.4. "
+    "Algorithm 0 Lindstrom-Turk (relocates), 1 plane QEM, "
     "2 triangle QEM, 3 probabilistic triangle QEM, 4 edge length + midpoint, "
     "5 endpoint subset (original vertices only; EndpointRanking 0 plane QEM, 1 min angle). "
-    "StopCriterion 0 edge-count ratio, 1 remaining edge count, 2 edge-length threshold. "
+    "StopCriterion 0 edge-count ratio (default), 1 remaining edge count, 2 edge-length threshold. "
     "PreserveBoundary and DetectFeatureEdges apply to every algorithm. Not isotropic remesh "
     "(SHYXAdaptiveIsotropicRemesher). SHYXEdgeCollapse and SHYXSubsetCoarsen remain separate filters." },
   { "SHYXSubsetCoarsen",
@@ -2359,10 +2369,29 @@ const ShyxExtra kShyxExtra[] = {
   { "SHYXVesselEndClipper",
     "Vascular step 2. Port0 clipped mesh, port1 clip planes (Point Label). "
     "Apply keeps the parent mesh visible (no input hiding). "
-    "Endpoints to Clip is one row per leaf, with its own Tangent Depth (1-10). "
-    "EndpointTangentDepths is packed (endpoint id, depth); Endpoint 00001 is id 1. "
-    "An id with no pair uses TangentDepth (default 1, hidden; old state files still set it). "
-    "A packed interactive cut plane still overrides that endpoint's tangent." },
+    "Endpoints to Clip is one row per leaf, with its own Tangent Depth (1-10) and Clip Offset. "
+    "EndpointTangentDepths is packed (endpoint id, depth); EndpointClipOffsets is packed "
+    "(endpoint id, offset). Endpoint 00001 is id 1. An id with no pair uses TangentDepth "
+    "(default 1) or ClipOffset (default 0); both fallbacks are hidden. "
+    "Plane precedence: Tangent Depth sets the normal, Clip Offset shifts the origin along it, "
+    "then InteractiveCutPacked replaces both for every endpoint when it has 6 doubles each "
+    "(origin xyz, direction-handle xyz). Dragging any one yellow plane writes the whole pack, "
+    "so untouched endpoints freeze and both columns disable. Hiding the widgets keeps the pack. "
+    "A length mismatch drops it and depth/offset apply again. "
+    "Preliminary normals are ScanCheckedTangentDepths. From run_code_script: "
+    "SMProxy.InvokeCommand('ScanCheckedTangentDepths'), UpdatePropertyInformation(), then "
+    "GetProperty('TangentDepthScanResult').GetElement(0). There is no separate tool. "
+    "It scans checked endpoints in parallel, one thread each, clipping only that opening "
+    "with the origin fixed on the leaf, up to the first non-degree-2 skeleton node or 10. "
+    "The result is whitespace triples id depth stuck, or nodata, packed, or none. "
+    "depth 0 means no opening area. stuck 1 means the area was still falling at the bound. "
+    "The command does not write EndpointTangentDepths; assign those pairs, then Apply. "
+    "Clear InteractiveCutPacked first when the result is packed. "
+    "Each endpoint row ends with the Zoom to Data icon. It aims the active RenderView at that "
+    "opening from outside along the cut normal; focal point and rotation center move to the "
+    "plane origin. Camera distance follows the opening size so its diameter fills about 60% of "
+    "the shorter view side: the EndpointIndex cap if present, otherwise the nearest mesh-plane "
+    "section ring, otherwise a centerline radius array at the plane origin." },
   { "SHYXVmtkOpeningCenterlines",
     "Threshold cell array (default EndpointIndex > 0) -> openings, port1 seeds (Point Label). "
     "CalculateCenterline + CenterlineMethod: 0 Voronoi vtkvmtkPolyDataCenterlines on the closed "
@@ -2763,13 +2792,18 @@ const ShyxExtra kShyxExtra[] = {
     "without moving the mouse (the key state is polled). Move over a sector and release the key "
     "to run it; left-clicking also works. Releasing over the center hole or outside the ring, "
     "Esc, or a click outside cancels. Dimmed items only report why. "
+    "The first sector is Last recent (amber, caption \"(last recent)\"): the last filter created "
+    "that takes an Input. "
+    "That sector's leading edge stays at 9 o'clock and the rest run clockwise. Its id "
+    "persists in QSettings group SHYX/QuickFilterWheel (key lastRecent); before that exists, the "
+    "wheel uses ParaView Filters → Recent. A checked copy of the same filter is not repeated. "
     "The trailing \"+\" sector opens a checkable list of the filters that can go on the wheel: all "
     "SHYX filters and the ParaView / VESPA built-in filters (Contour, Clip, Extract Surface, ...) "
     "that take an Input in this build, in two sections. Each checked filter is created on the "
     "active object (or the selection's port) as Input and Applied; SHYX Delete Selected Cells "
     "behaves like the Delete key because it copies the active selection. Nothing is checked by "
-    "default, so a fresh wheel shows only \"+\". Checked ids persist in QSettings group "
-    "SHYX/QuickFilterWheel (key items). "
+    "default, so a fresh wheel with no history shows only \"+\". Checked ids persist in the same "
+    "group (key items). "
     "Ctrl is not involved, so Ctrl+click and Ctrl shortcuts are unaffected. "
     "Call describe_proxy('quick filter wheel')." },
   { "SHYXCameraAdjust",
@@ -2841,7 +2875,8 @@ QString lookupShyxDocs(const QString& queryRaw)
       "(grow all similar-normal rings in one shot); Fill Interior "
       "(add unselected faces enclosed by the current selection).\n"
       "   Also: hold ` (the · key) over the 3D view → quick filter wheel under the cursor "
-      "(empty until filters are checked via its \"+\" sector); move over a sector and release the "
+      "(first sector is Last recent, the last Input filter created; other sectors stay empty "
+      "until filters are checked via its \"+\" sector); move over a sector and release the "
       "key to run it; releasing over the center hole or outside the ring, or Esc, cancels. "
       "The trailing \"+\" sector opens a checklist of every SHYX "
       "and ParaView / VESPA built-in filter that takes an Input, and the checked set persists. "
@@ -3905,10 +3940,19 @@ QJsonArray pqSHYXAIAgentTools::schema(bool allowCaptureScreenshot)
   QString runDesc =
     QStringLiteral("Execute the current code box (same as the Run script button). Always call this "
                    "after set_code_script so you can see whether the script actually works. Returns "
-                   "new Output Window lines, active-source data, and the pipeline tree after the "
-                   "run. If the run errors, data looks wrong, or the pipeline grew duplicate "
-                   "filters (two Clips on the same input), fix with set_code_script: FindSource "
-                   "the existing node and set properties, or Delete the extra node, then run again.");
+                   "new Output Window lines, then active-source data and the pipeline tree. "
+                   "The first line accounts for stdout (lines and chars, and whether the middle was "
+                   "trimmed). A long print keeps the head and the tail; the full text stays cached "
+                   "for get_last_output. include_pipeline=false skips the data and pipeline blocks "
+                   "and returns more of the print. If the run errors, data looks wrong, or the "
+                   "pipeline grew duplicate filters (two Clips on the same input), fix with "
+                   "set_code_script: FindSource the existing node and set properties, or Delete the "
+                   "extra node, then run again.");
+  runProps.insert(QStringLiteral("include_pipeline"),
+    QJsonObject{ { QStringLiteral("type"), QStringLiteral("boolean") },
+      { QStringLiteral("description"),
+        QStringLiteral("Default true. false omits active data and the pipeline tree so more stdout "
+                       "fits in this reply. The full print is still cached for get_last_output.") } });
   if (allowCaptureScreenshot)
   {
     runProps.insert(QStringLiteral("capture"),
@@ -3919,6 +3963,21 @@ QJsonArray pqSHYXAIAgentTools::schema(bool allowCaptureScreenshot)
   }
   const QByteArray runDescUtf8 = runDesc.toUtf8();
   tools.append(fn("run_code_script", runDescUtf8.constData(), runProps));
+  tools.append(fn("get_last_output",
+    "Read stdout cached by the last run_code_script. Does not run the script again. "
+    "offset is a 0-based line index into the print (or into the grep matches). "
+    "count is how many lines to return (default 150, max 400). "
+    "tail_lines returns the last N lines and ignores offset. "
+    "grep is a regular expression matched against each line; offset, count, and tail_lines "
+    "then apply to the matches. Use this when the run result says stdout was trimmed.",
+    QJsonObject{ { QStringLiteral("offset"),
+        intArg("0-based line index. Default 0. Ignored when tail_lines is set.") },
+      { QStringLiteral("count"),
+        intArg("Lines to return from offset. Default 150. Max 400.") },
+      { QStringLiteral("tail_lines"),
+        intArg("Return the last N lines instead of offset/count.") },
+      { QStringLiteral("grep"),
+        strArg("Regular expression. Only matching lines are returned. Example: ^ep1") } }));
   tools.append(fn("list_filters",
     "Search registered ParaView proxies. Empty query (or features/catalog) lists SHYX/VESPA "
     "filters/sources AND Display representations (Pulse Glyphs, Animated Streamline, Point Label, Hologram) "
@@ -3941,7 +4000,7 @@ QJsonArray pqSHYXAIAgentTools::schema(bool allowCaptureScreenshot)
     "For the File → Recovery submenu (temp-folder .pvsm list, including the automatic "
     "shyx_checkpoint.pvsm) pass 'recovery' or 'checkpoint'. "
     "For the RenderView Delete-key shortcut that creates and applies SHYX Delete Selected Cells, pass 'delete shortcut' or 'delete key'. "
-    "For the quick-filter wheel (radial menu in the RenderView, opened by holding ` / ·; its trailing \"+\" sector opens a checklist of every SHYX and ParaView / VESPA built-in filter with an Input, and the checked set persists), pass 'quick filter wheel'. "
+    "For the quick-filter wheel (radial menu in the RenderView, opened by holding ` / ·; the first sector is Last recent, the last filter created that takes an Input; its trailing \"+\" sector opens a checklist of every SHYX and ParaView / VESPA built-in filter with an Input, and the checked set persists), pass 'quick filter wheel'. "
     "For the assistant Memory button (Agent.md and skill files) pass 'memory'.",
     QJsonObject{ { QStringLiteral("name"), strArg("XML name, display type (Pulse Glyphs), sphere/polygon/grow/proximity gap, select block, select similar, fill interior, select connected, invert, pick center, recovery/checkpoint, delete shortcut, quick filter wheel, or memory.") } },
     QJsonArray{ QStringLiteral("name") }));

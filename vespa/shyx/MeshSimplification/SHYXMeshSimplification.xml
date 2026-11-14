@@ -50,11 +50,11 @@
                             name="EdgeCountRatio"
                             label="Edge count ratio"
                             number_of_elements="1"
-                            default_values="0.5">
+                            default_values="0.4">
         <DoubleRangeDomain name="range" min="0.0001" max="1"/>
         <Documentation>
           Stop when (current undirected edges) / (initial undirected edges) is strictly below
-          this value. Default 0.5. Constraints or the link condition may stop earlier.
+          this value. Default 0.4. Constraints or the link condition may stop earlier.
         </Documentation>
         <Hints>
           <PropertyWidgetDecorator type="GenericDecorator"
@@ -256,7 +256,7 @@
                          name="Algorithm"
                          label="Algorithm"
                          number_of_elements="1"
-                         default_values="0"
+                         default_values="1"
                          animateable="0">
         <EnumerationDomain name="enum">
           <Entry text="Lindstrom-Turk" value="0"/>
@@ -267,9 +267,10 @@
           <Entry text="Endpoint subset" value="5"/>
         </EnumerationDomain>
         <Documentation>
-          CGAL edge_collapse cost and placement. Lindstrom-Turk, the three quadric policies, and
-          edge length + midpoint may move surviving vertices. Endpoint subset keeps an original
-          endpoint and does not insert or relocate vertices.
+          CGAL edge_collapse cost and placement. Default is Garland-Heckbert plane (QEM).
+          Lindstrom-Turk, the three quadric policies, and edge length + midpoint may move
+          surviving vertices. Endpoint subset keeps an original endpoint and does not insert
+          or relocate vertices.
         </Documentation>
       </IntVectorProperty>
 
@@ -311,6 +312,7 @@
 
       <Hints>
         <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Mesh_Simplification.png"/>
+        <RepresentationType view="RenderView" type="Surface With Edges" port="0"/>
       </Hints>
 
     </SourceProxy>

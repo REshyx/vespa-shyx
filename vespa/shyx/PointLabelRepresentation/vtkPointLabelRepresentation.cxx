@@ -307,32 +307,22 @@ void vtkPointLabelMapper::BuildShaders(
   {
     return;
   }
-  if (frag.find("uniform ivec2 atlasDims;") == std::string::npos)
-  {
-    const std::string sampler = "uniform sampler2D atlasTex;";
-    const std::string::size_type samplerPos = frag.find(sampler);
-    if (samplerPos == std::string::npos)
-    {
-      return;
-    }
-    frag.insert(samplerPos + sampler.size(), "\nuniform ivec2 atlasDims;");
-  }
 
-  const char* halo = R"(vec2 texel = 1.0 / vec2(atlasDims);
- vec4 fill = texture(atlasTex, UV2);
- float halo = fill.a;
- for (int oy = -1; oy <= 1; ++oy)
- {
-   for (int ox = -1; ox <= 1; ++ox)
-   {
-     halo = max(halo, texture(atlasTex, UV2 + vec2(float(ox), float(oy)) * texel).a);
-   }
- }
- if (halo < 0.02)
- {
-   discard;
- }
- gl_FragData[0] = vec4(mix(vec3(1.0), fill.rgb, fill.a), halo);)";
+  // Unrolled textureOffset calls. A for-loop around texture() fails to compile on some
+  // drivers, which drops the whole label program and the digits disappear. No discard:
+  // the stock shader already drops zero-alpha fragments.
+  const char* halo =
+    "vec4 src = texture(atlasTex, UV2);\n"
+    " float cover = src.a;\n"
+    " cover = max(cover, textureOffset(atlasTex, UV2, ivec2(-1, -1)).a);\n"
+    " cover = max(cover, textureOffset(atlasTex, UV2, ivec2( 0, -1)).a);\n"
+    " cover = max(cover, textureOffset(atlasTex, UV2, ivec2( 1, -1)).a);\n"
+    " cover = max(cover, textureOffset(atlasTex, UV2, ivec2(-1,  0)).a);\n"
+    " cover = max(cover, textureOffset(atlasTex, UV2, ivec2( 1,  0)).a);\n"
+    " cover = max(cover, textureOffset(atlasTex, UV2, ivec2(-1,  1)).a);\n"
+    " cover = max(cover, textureOffset(atlasTex, UV2, ivec2( 0,  1)).a);\n"
+    " cover = max(cover, textureOffset(atlasTex, UV2, ivec2( 1,  1)).a);\n"
+    " gl_FragData[0] = vec4(mix(vec3(1.0), src.rgb, src.a), cover);";
   frag.replace(samplePos, sample.size(), halo);
 
   geomIt->second->SetSource(geom);

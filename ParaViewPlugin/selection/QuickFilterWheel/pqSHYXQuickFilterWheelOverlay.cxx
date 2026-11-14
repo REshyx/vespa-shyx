@@ -75,20 +75,18 @@ int pqSHYXQuickFilterWheelOverlay::widgetSize()
 
 //-----------------------------------------------------------------------------
 void pqSHYXQuickFilterWheelOverlay::setItems(const QStringList& labels,
-  const QVector<bool>& enabled, int specialIndex)
+  const QVector<bool>& enabled, int specialIndex, int recentIndex)
 {
   this->Labels = labels;
   this->Enabled = enabled;
   this->SpecialIndex = (specialIndex >= 0 && specialIndex < labels.size()) ? specialIndex : -1;
+  const bool recentOk = recentIndex >= 0 && recentIndex < labels.size() &&
+    recentIndex != this->SpecialIndex;
+  this->RecentIndex = recentOk ? recentIndex : -1;
 
-  // Spin the ring so the special sector lands at 6 o'clock (bottom): mid angle
-  // of sector i is StartAngle - (i + 0.5) * span, so solve it to -90 degrees.
-  this->StartAngle = 90.0;
-  if (this->SpecialIndex >= 0)
-  {
-    const qreal span = 360.0 / labels.size();
-    this->StartAngle = -90.0 + (this->SpecialIndex + 0.5) * span;
-  }
+  // Sector 0 always begins at 9 o'clock and the rest follow clockwise. The
+  // first slot stays on that ray no matter how many sectors are on the ring.
+  this->StartAngle = 180.0;
 
   this->Hovered = -1;
   this->update();
@@ -121,8 +119,7 @@ int pqSHYXQuickFilterWheelOverlay::sectorAt(const QPoint& globalPosition) const
     return -1;
   }
 
-  // Clockwise offset from where sector 0 starts (12 o'clock, or spun so the "+"
-  // sector sits at the bottom).
+  // Clockwise offset from sector 0's leading edge at 9 o'clock.
   const qreal angle = qRadiansToDegrees(std::atan2(-delta.y(), delta.x()));
   const qreal span = 360.0 / count;
   const qreal offset = std::fmod(this->StartAngle - angle + 720.0, 360.0);
@@ -185,6 +182,7 @@ void pqSHYXQuickFilterWheelOverlay::paintEvent(QPaintEvent*)
   for (int i = 0; i < count; ++i)
   {
     const bool special = (i == this->SpecialIndex);
+    const bool recent = (i == this->RecentIndex);
     const bool enabled = i < this->Enabled.size() ? this->Enabled.at(i) : true;
     const bool hovered = (i == this->Hovered);
     const qreal firstEdge = this->StartAngle - i * span - kGapDegrees * 0.5;
@@ -203,6 +201,12 @@ void pqSHYXQuickFilterWheelOverlay::paintEvent(QPaintEvent*)
       fill = hovered ? QColor(62, 55, 42, 235) : QColor(34, 34, 36, 220);
       text = hovered ? QColor(214, 192, 148) : QColor(136, 138, 143);
     }
+    else if (recent)
+    {
+      // Last-recent stays amber so it reads as the repeat slot, hover included.
+      fill = hovered ? QColor(186, 122, 36, 248) : QColor(92, 64, 28, 238);
+      text = QColor(255, 236, 204);
+    }
     else if (hovered)
     {
       fill = QColor(41, 111, 190, 245);
@@ -217,7 +221,7 @@ void pqSHYXQuickFilterWheelOverlay::paintEvent(QPaintEvent*)
     const QPointF anchor = PolarPoint(center, midAngle, radius);
 
     QFont font = painter.font();
-    font.setBold(hovered || special);
+    font.setBold(hovered || special || recent);
     if (special)
     {
       // Upright plus sign: a tangential "+" is ambiguous at a glance.
@@ -240,7 +244,7 @@ void pqSHYXQuickFilterWheelOverlay::paintEvent(QPaintEvent*)
       rotation -= 180.0;
     }
 
-    font.setPointSizeF(10.0);
+    font.setPointSizeF(8.0);
     const QFontMetricsF metrics(font);
     const qreal arcLength = qDegreesToRadians(span - kGapDegrees) * radius;
     const QString label =
@@ -251,7 +255,24 @@ void pqSHYXQuickFilterWheelOverlay::paintEvent(QPaintEvent*)
     painter.rotate(rotation);
     painter.setFont(font);
     painter.setPen(text);
-    painter.drawText(QRectF(-arcLength / 2.0, -12.0, arcLength, 24.0), Qt::AlignCenter, label);
+    if (recent)
+    {
+      // Filter name, then the "(last recent)" mark on the line under it.
+      QFont captionFont = font;
+      captionFont.setBold(false);
+      captionFont.setPointSizeF(5.5);
+      const QFontMetricsF captionMetrics(captionFont);
+      const qreal captionWidth = qMax<qreal>(24.0, arcLength - 18.0);
+      const QString caption = captionMetrics.elidedText(
+        QStringLiteral("(last recent)"), Qt::ElideRight, captionWidth);
+      painter.drawText(QRectF(-arcLength / 2.0, -18.0, arcLength, 16.0), Qt::AlignCenter, label);
+      painter.setFont(captionFont);
+      painter.drawText(QRectF(-arcLength / 2.0, -1.0, arcLength, 14.0), Qt::AlignCenter, caption);
+    }
+    else
+    {
+      painter.drawText(QRectF(-arcLength / 2.0, -12.0, arcLength, 24.0), Qt::AlignCenter, label);
+    }
     painter.restore();
   }
 

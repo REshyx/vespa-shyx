@@ -68,7 +68,8 @@ private:
   void applyAssistantReply(const QList<QImage>& images = {});
   bool continueAgentIfNeeded(const QJsonObject& message);
   QString runAgentTool(const QString& name, const QJsonObject& args);
-  QString executeCodeBoxForAgent(bool captureScreenshot);
+  QString executeCodeBoxForAgent(bool captureScreenshot, bool includePipeline);
+  QString lastScriptOutput(const QJsonObject& args) const;
   bool attachRenderView() const;
   void postJson(const QByteArray& payload);
   void resetStreamState();
@@ -137,6 +138,9 @@ private:
   bool StreamIsSse = false;
   bool RunningScript = false;
   bool UserStopped = false;
+  /** Full script stdout from the last run_code_script, with "[MSG] " tags removed. */
+  QString LastRunStdout;
+  bool LastRunStdoutValid = false;
   bool SendBusy = false;
   QString ImePreedit;
 };

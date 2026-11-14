@@ -1,6 +1,7 @@
 #include "pqSHYXAIMemory.h"
 
 #include <QCloseEvent>
+#include <QColor>
 #include <QDesktopServices>
 #include <QDialog>
 #include <QDir>
@@ -13,13 +14,20 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QPalette>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QScrollBar>
 #include <QShortcut>
 #include <QSplitter>
+#include <QStackedWidget>
 #include <QStandardPaths>
+#include <QTextBrowser>
+#include <QTextFrame>
+#include <QTextTable>
+#include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -27,9 +35,99 @@
 
 namespace
 {
+// Same rule as the chat view. The table frame is not drawn: top and bottom use the
+// previous outer thickness, left and right are omitted, and the inner grid is thinner.
+// Each shared edge is drawn once. Collapsed borders stay off so the cell edges paint.
+constexpr qreal kMarkdownOuterBorder = 1.0;
+constexpr qreal kMarkdownInnerBorder = 0.5;
+
+void setMarkdownCellEdge(QTextTableCellFormat& cell, int edge, qreal width, const QBrush& gray)
+{
+  const auto style =
+    width > 0 ? QTextFrameFormat::BorderStyle_Solid : QTextFrameFormat::BorderStyle_None;
+  switch (edge)
+  {
+    case 0:
+      cell.setTopBorder(width);
+      cell.setTopBorderBrush(gray);
+      cell.setTopBorderStyle(style);
+      break;
+    case 1:
+      cell.setBottomBorder(width);
+      cell.setBottomBorderBrush(gray);
+      cell.setBottomBorderStyle(style);
+      break;
+    case 2:
+      cell.setLeftBorder(width);
+      cell.setLeftBorderBrush(gray);
+      cell.setLeftBorderStyle(style);
+      break;
+    default:
+      cell.setRightBorder(width);
+      cell.setRightBorderBrush(gray);
+      cell.setRightBorderStyle(style);
+      break;
+  }
+}
+
+void styleMarkdownTables(QTextFrame* frame, const QColor& ink)
+{
+  Q_UNUSED(ink);
+  if (!frame)
+  {
+    return;
+  }
+  const QBrush gray(QColor(168, 168, 168));
+  for (QTextFrame::iterator it = frame->begin(); !it.atEnd(); ++it)
+  {
+    QTextFrame* child = it.currentFrame();
+    if (!child)
+    {
+      continue;
+    }
+    if (QTextTable* table = qobject_cast<QTextTable*>(child))
+    {
+      QTextTableFormat fmt = table->format();
+      fmt.setBorder(0);
+      fmt.setBorderStyle(QTextFrameFormat::BorderStyle_None);
+      fmt.setBorderCollapse(false);
+      fmt.setCellPadding(4);
+      fmt.setCellSpacing(0);
+      fmt.setTopMargin(6);
+      fmt.setBottomMargin(6);
+      table->setFormat(fmt);
+
+      const int rows = table->rows();
+      const int columns = table->columns();
+      for (int r = 0; r < rows; ++r)
+      {
+        for (int c = 0; c < columns; ++c)
+        {
+          QTextTableCell cell = table->cellAt(r, c);
+          if (!cell.isValid() || cell.row() != r || cell.column() != c)
+          {
+            continue;
+          }
+          QTextTableCellFormat cellFmt = cell.format().toTableCellFormat();
+          const bool firstRow = cell.row() == 0;
+          const bool lastRow = cell.row() + cell.rowSpan() >= rows;
+          const bool lastCol = cell.column() + cell.columnSpan() >= columns;
+          setMarkdownCellEdge(cellFmt, 0, firstRow ? kMarkdownOuterBorder : 0, gray);
+          setMarkdownCellEdge(cellFmt, 1, lastRow ? kMarkdownOuterBorder : kMarkdownInnerBorder, gray);
+          setMarkdownCellEdge(cellFmt, 2, 0, gray);
+          setMarkdownCellEdge(cellFmt, 3, lastCol ? 0 : kMarkdownInnerBorder, gray);
+          cell.setFormat(cellFmt);
+        }
+      }
+    }
+    styleMarkdownTables(child, ink);
+  }
+}
+
 constexpr int kAgentInjectChars = 4000;
 constexpr int kAgentWriteChars = 4000;
-constexpr int kSkillBodyChars = 16000;
+constexpr int kSkillBodyChars = 64000;
+constexpr int kSkillReadChars = kSkillBodyChars + 4000;
 constexpr int kCatalogChars = 6000;
 constexpr int kDescriptionChars = 240;
 constexpr int kUserFileChars = 100000;
@@ -440,15 +538,33 @@ public:
     : QDialog(parent)
   {
     this->setWindowTitle(tr("SHYX AI Memory"));
-    this->resize(840, 520);
+    this->resize(920, 680);
     auto* layout = new QVBoxLayout(this);
-    auto* split = new QSplitter(this);
+    auto* split = new QSplitter(Qt::Horizontal, this);
     this->List = new QListWidget(split);
     this->List->setMinimumWidth(180);
-    this->Editor = new QPlainTextEdit(split);
+    auto* right = new QWidget(split);
+    auto* rightLayout = new QVBoxLayout(right);
+    rightLayout->setContentsMargins(0, 0, 0, 0);
+    rightLayout->setSpacing(4);
+    auto* viewBar = new QHBoxLayout();
+    this->ViewBtn = new QPushButton(tr("Rendered"), right);
+    this->ViewBtn->setToolTip(tr("Show the rendered Markdown."));
+    viewBar->addWidget(this->ViewBtn);
+    viewBar->addStretch(1);
+    rightLayout->addLayout(viewBar);
+    this->Stack = new QStackedWidget(right);
+    this->Editor = new QPlainTextEdit(this->Stack);
     this->Editor->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    this->Preview = new QTextBrowser(this->Stack);
+    this->Preview->setOpenExternalLinks(true);
+    this->Preview->document()->setDocumentMargin(10);
+    this->Stack->addWidget(this->Editor);
+    this->Stack->addWidget(this->Preview);
+    rightLayout->addWidget(this->Stack, 1);
     split->addWidget(this->List);
-    split->addWidget(this->Editor);
+    split->addWidget(right);
+    split->setStretchFactor(0, 0);
     split->setStretchFactor(1, 1);
     layout->addWidget(split, 1);
 
@@ -472,6 +588,7 @@ public:
     layout->addWidget(this->PathLabel);
 
     connect(this->List, &QListWidget::currentRowChanged, this, [this](int row) { this->onRowChanged(row); });
+    connect(this->ViewBtn, &QPushButton::clicked, this, [this]() { this->toggleView(); });
     connect(this->Editor, &QPlainTextEdit::textChanged, this, [this]() {
       if (!this->Block)
       {
@@ -563,7 +680,49 @@ private:
     this->CurrentRow = row;
     this->Dirty = false;
     this->Block = false;
+    this->ResetPreviewScroll = true;
+    if (this->ShowingPreview)
+    {
+      this->refreshPreview(false);
+    }
     this->showPath(path, text.size());
+  }
+
+  void toggleView()
+  {
+    this->ShowingPreview = !this->ShowingPreview;
+    if (this->ShowingPreview)
+    {
+      this->refreshPreview(!this->ResetPreviewScroll);
+      this->Stack->setCurrentWidget(this->Preview);
+      this->ViewBtn->setText(tr("Markdown"));
+      this->ViewBtn->setToolTip(tr("Show the Markdown source."));
+      return;
+    }
+    this->Stack->setCurrentWidget(this->Editor);
+    this->ViewBtn->setText(tr("Rendered"));
+    this->ViewBtn->setToolTip(tr("Show the rendered Markdown."));
+    this->Editor->setFocus();
+  }
+
+  void refreshPreview(bool keepScroll)
+  {
+    this->ResetPreviewScroll = false;
+    const int scroll = keepScroll ? this->Preview->verticalScrollBar()->value() : 0;
+    this->Preview->setMarkdown(this->Editor->toPlainText());
+    styleMarkdownTables(
+      this->Preview->document()->rootFrame(), this->Preview->palette().color(QPalette::Text));
+    if (!keepScroll)
+    {
+      this->Preview->verticalScrollBar()->setValue(0);
+      return;
+    }
+    QTimer::singleShot(0, this, [this, scroll]() {
+      if (this->Preview)
+      {
+        this->Preview->verticalScrollBar()->setValue(scroll);
+      }
+    });
   }
 
   void showPath(const QString& path, int chars)
@@ -766,11 +925,16 @@ private:
   }
 
   QListWidget* List = nullptr;
+  QStackedWidget* Stack = nullptr;
   QPlainTextEdit* Editor = nullptr;
+  QTextBrowser* Preview = nullptr;
+  QPushButton* ViewBtn = nullptr;
   QLabel* PathLabel = nullptr;
   int CurrentRow = -1;
   bool Dirty = false;
   bool Block = false;
+  bool ShowingPreview = false;
+  bool ResetPreviewScroll = true;
 };
 }
 
@@ -815,9 +979,9 @@ QString pqSHYXAIMemory::readSkill(const QString& name)
     return QStringLiteral("No skill named '%1'.\nCatalog:\n%2").arg(name.trimmed(), catalogText());
   }
   QString text = readUtf8(skill.filePath);
-  if (text.size() > kSkillBodyChars)
+  if (text.size() > kSkillReadChars)
   {
-    text = text.left(kSkillBodyChars) + QStringLiteral("\n…(truncated)");
+    text = text.left(kSkillReadChars) + QStringLiteral("\n…(truncated)");
   }
   return QStringLiteral("Skill id: %1\nFile: %2\n\n%3")
     .arg(skill.id, QDir::toNativeSeparators(skill.filePath), text);

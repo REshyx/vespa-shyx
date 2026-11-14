@@ -154,3 +154,28 @@ QString pqSHYXAIOutputLog::linesFrom(int startIndex, int maxChars) const
   }
   return joined;
 }
+
+QString pqSHYXAIOutputLog::scriptTextFrom(int startIndex) const
+{
+  QMutexLocker locker(&::logMutex());
+  if (startIndex < 0)
+  {
+    startIndex = 0;
+  }
+  if (startIndex >= this->Lines.size())
+  {
+    return {};
+  }
+  QStringList parts;
+  parts.reserve(this->Lines.size() - startIndex);
+  for (int i = startIndex; i < this->Lines.size(); ++i)
+  {
+    QString entry = this->Lines.at(i);
+    if (entry.startsWith(QLatin1String("[MSG] ")))
+    {
+      entry = entry.mid(6);
+    }
+    parts.append(entry);
+  }
+  return parts.join(QLatin1Char('\n'));
+}

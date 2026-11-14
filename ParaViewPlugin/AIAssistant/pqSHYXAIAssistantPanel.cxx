@@ -90,6 +90,12 @@ constexpr int kHighWaterTokens = (kContextTokenBudget * 70) / 100;
 constexpr int kLowWaterTokens = (kContextTokenBudget * 50) / 100;
 constexpr int kTailUserTurns = 2;
 constexpr int kToolStubChars = 400;
+/** Tool results from this send kept in full, newest first, before older ones are summarized. */
+constexpr int kKeepRecentToolChars = 48000;
+/** Stdout chars returned by run_code_script. The rest of the reply is the accounting line plus pipeline. */
+constexpr int kRunStdoutChars = 8000;
+/** Extra stdout room when include_pipeline=false skips the active-data and pipeline blocks. */
+constexpr int kRunStdoutExtraWithoutPipeline = 1400;
 constexpr int kSummarySourceChars = 14000;
 constexpr auto kSummaryMarker = "[Earlier conversation summary]";
 constexpr auto kSettingsGroup = "VESPA/SHYXAIAssistant";
@@ -128,6 +134,7 @@ Rules:
 - Default script language is ParaView Python using `from paraview.simple import *`.
 - If the user is only asking a question and no script change is needed, reply in the dialog.
 - To write or edit the code box, call set_code_script with the full script, then run_code_script, then read the run result (Output Window, data, pipeline). If there is a traceback, ERROR, empty/wrong data, or a bad view, fix and run again before the final reply.
+- run_code_script keeps the full stdout of that run. A long print comes back as head plus tail, with a first line "stdout: N lines / M chars -> kept ...". That line is the accounting, not the print. If it says trimmed, call get_last_output (offset + count, tail_lines, or grep) for the cached text. Do not rerun the script only to read omitted lines. include_pipeline=false skips the active-data and pipeline blocks and returns more of the print.
 - When a current code box is provided, treat it as the file to edit. Write the full updated script, not a partial patch, unless the user asks for a snippet.
 - The Run script button (and run_code_script) execute the code box. Send does not, unless you call run_code_script. Writing code is not the same as running it.
 - Prefer existing pipeline objects (FindSource, GetActiveSource) over recreating readers.
@@ -138,8 +145,8 @@ Rules:
 - inspect_pipeline with no name lists the tree (active source is marked). Pass a name (and port for extra outputs) for arrays, nested properties such as ClipType, and PDC/multiblock blocks. Use this before ExtractBlock / PDC tools.
 - Use list_filters / describe_proxy / lookup_shyx_docs before creating SHYX or VESPA filters. lookup_shyx_docs knows the Vascular pipeline order. list_filters and lookup_shyx_docs take several keywords (spaces or commas); all keywords must match.
 - SHYX Interactive Stream Tracer is one filter with SeedShape 0 Line / 1 Sphere / 2 Rectangle (center + camera-facing normal + one corner handle for width/height). The 3D widget snaps line endpoints, sphere center, and rectangle origin to the Input surface; the snap mode is Screen ray (front-most surface hit under the cursor, then its nearest vertex) by default, or Nearest vertex (3D). Sphere interaction: left-drag the ball to move it; the radius is set in the panel. The sphere shows no handle, no radius line and no R= label. Port 0 is streamlines, port 1 is seed geometry.
-- SHYX is not only Filters → SHYX. It also has Display representations (Pulse Glyphs, Animated Streamline, Point Label, Hologram, Graph), RenderView title-bar selection tools (Sphere cell selection, Polygon cell selection, Grow selection with similar normals, Proximity gap selection), and RenderView context-menu actions (Select Block; Pick Center, which sets the center of rotation at that right-click and does not wait for a second left-click; Select Connected for connected points/lines/faces/volumes; Delete Selected Cells, also the Delete key in a RenderView, which creates SHYXDeleteSelectedCellsFilter and Applies; Invert Selection; Select Similar → By Normal; Fill Interior). Hold the ` key (the · key on a Chinese layout) over a 3D view for ~200 ms to open a radial quick-filter wheel under the cursor (empty until the user checks filters through its "+" sector); no mouse movement is needed. Its trailing "+" sector opens a checklist (sections SHYX and ParaView / VESPA built-in) listing every filter that takes an Input — including ParaView built-ins such as Contour, Clip, Extract Surface and SHYX Delete Selected Cells; the checked set persists in QSettings and the "+" sector is always kept. Left-click a sector to run it, or just move over a sector and release the key (no click needed); releasing over the center hole or outside the ring, Esc, or a click outside cancels. Ctrl is not involved, so Ctrl+click still means subtract-from-selection. Polygon cell selection is click-to-add vertices (left add, right undo, double-click close). Right-click the title-bar button to toggle Select through. It is not ParaView's rectangle rubber band and not the freehand lasso. File → Recovery is a client-side File-menu submenu that lists *.pvsm in the OS temp folder (e.g. shyx_checkpoint.pvsm, kept up to date automatically); it has no Python constructor. SHYXCameraAdjust is a source (not a filter) that stores named camera presets in the node itself, so each pipeline branch can keep its own camera instead of one global view camera; its Cameras table does Add (capture the active RenderView), Update selected, Delete selected, and Apply to view. For "what does SHYX have" / available features, call lookup_shyx_docs with an empty query and list_filters with an empty query. Do not answer from filters alone.
-- Representations are not pipeline filters: GetDisplayProperties().Representation = 'Pulse Glyphs' (never PulseGlyphRepresentation()). Title-bar selection tools, Select Block, Pick Center, Select Connected, Invert Selection, Select Similar, and Fill Interior have no Python constructor; after the user uses them, call inspect_selection. Delete Selected Cells / the Delete-key shortcut does create SHYXDeleteSelectedCellsFilter. Every sector of the ` quick-filter wheel is a filter the user checked in its "+" checklist (e.g. SHYX Delete Selected Cells for the Delete behaviour, Extract Surface / DataSetSurfaceFilter for surface extraction); it is created on the active object with Input connected and Applied.
+- SHYX is not only Filters → SHYX. It also has Display representations (Pulse Glyphs, Animated Streamline, Point Label, Hologram, Graph), RenderView title-bar selection tools (Sphere cell selection, Polygon cell selection, Grow selection with similar normals, Proximity gap selection), and RenderView context-menu actions (Select Block; Pick Center, which sets the center of rotation at that right-click and does not wait for a second left-click; Select Connected for connected points/lines/faces/volumes; Delete Selected Cells, also the Delete key in a RenderView, which creates SHYXDeleteSelectedCellsFilter and Applies; Invert Selection; Select Similar → By Normal; Fill Interior). Hold the ` key (the · key on a Chinese layout) over a 3D view for ~200 ms to open a radial quick-filter wheel under the cursor (the first sector is Last recent, the last filter created that takes an Input; the other sectors stay empty until the user checks filters through its "+" sector); no mouse movement is needed. Its trailing "+" sector opens a checklist (sections SHYX and ParaView / VESPA built-in) listing every filter that takes an Input — including ParaView built-ins such as Contour, Clip, Extract Surface and SHYX Delete Selected Cells; the checked set persists in QSettings and the "+" sector is always kept. Left-click a sector to run it, or just move over a sector and release the key (no click needed); releasing over the center hole or outside the ring, Esc, or a click outside cancels. Ctrl is not involved, so Ctrl+click still means subtract-from-selection. Polygon cell selection is click-to-add vertices (left add, right undo, double-click close). Right-click the title-bar button to toggle Select through. It is not ParaView's rectangle rubber band and not the freehand lasso. File → Recovery is a client-side File-menu submenu that lists *.pvsm in the OS temp folder (e.g. shyx_checkpoint.pvsm, kept up to date automatically); it has no Python constructor. SHYXCameraAdjust is a source (not a filter) that stores named camera presets in the node itself, so each pipeline branch can keep its own camera instead of one global view camera; its Cameras table does Add (capture the active RenderView), Update selected, Delete selected, and Apply to view. For "what does SHYX have" / available features, call lookup_shyx_docs with an empty query and list_filters with an empty query. Do not answer from filters alone.
+- Representations are not pipeline filters: GetDisplayProperties().Representation = 'Pulse Glyphs' (never PulseGlyphRepresentation()). Title-bar selection tools, Select Block, Pick Center, Select Connected, Invert Selection, Select Similar, and Fill Interior have no Python constructor; after the user uses them, call inspect_selection. Delete Selected Cells / the Delete-key shortcut does create SHYXDeleteSelectedCellsFilter. The first sector of the ` quick-filter wheel is Last recent (amber, caption "(last recent)": the last filter created that takes an Input). Every other sector except "+" is a filter the user checked in its "+" checklist (e.g. SHYX Delete Selected Cells for the Delete behaviour, Extract Surface / DataSetSurfaceFilter for surface extraction); each one is created on the active object with Input connected and Applied.
 - For SHYX Display or title-bar tool parameters, call describe_proxy with the display type (Pulse Glyphs, Animated Streamline, Point Label, Hologram, Graph) or sphere / polygon / grow / proximity gap / select block / select similar / fill interior / select connected / invert / pick center / recovery / delete shortcut / quick filter wheel / camera adjust. Use exposed names (disp.PG_Animate, disp.AS_TimeScale, disp.PL_PointLabelArray, disp.HG_Style, disp.GR_ShowVertex). inspect_view reports current PG_/AS_/PL_/HG_/GR_ values, LUT, camera, and time.
 - Use inspect_selection before selection-based SHYX filters.
 - If the user attached a screenshot (brush marks are clicks), call pick_world_point once with all marks as points=[{x,y}, ...] and that JPEG's image_width/image_height (origin=top_left).
@@ -236,6 +243,283 @@ QString truncateTail(const QString& text, int maxChars)
     return text;
   }
   return text.right(maxChars);
+}
+
+int textLineCount(const QString& text)
+{
+  if (text.isEmpty())
+  {
+    return 0;
+  }
+  const int newlines = text.count(QLatin1Char('\n'));
+  return text.endsWith(QLatin1Char('\n')) ? newlines : newlines + 1;
+}
+
+QString lineCountText(int n)
+{
+  return QStringLiteral("%1 %2").arg(n).arg(n == 1 ? QLatin1String("line") : QLatin1String("lines"));
+}
+
+int takeHeadChars(const QString& text, int budget)
+{
+  if (budget <= 0 || text.isEmpty())
+  {
+    return 0;
+  }
+  if (text.size() <= budget)
+  {
+    return text.size();
+  }
+  int lastBreak = -1;
+  int pos = 0;
+  while (pos < text.size())
+  {
+    const int nl = text.indexOf(QLatin1Char('\n'), pos);
+    const int lineEnd = (nl < 0) ? text.size() : nl + 1;
+    if (lineEnd > budget)
+    {
+      return (lastBreak < 0) ? budget : lastBreak;
+    }
+    lastBreak = lineEnd;
+    if (nl < 0)
+    {
+      break;
+    }
+    pos = lineEnd;
+  }
+  return (lastBreak < 0) ? 0 : lastBreak;
+}
+
+int takeTailChars(const QString& text, int budget)
+{
+  if (budget <= 0 || text.isEmpty())
+  {
+    return 0;
+  }
+  if (text.size() <= budget)
+  {
+    return text.size();
+  }
+  int best = -1;
+  int cursor = text.size();
+  while (cursor > 0)
+  {
+    const int prevNl = text.lastIndexOf(QLatin1Char('\n'), cursor - 1);
+    const int lineStart = (prevNl < 0) ? 0 : prevNl + 1;
+    if (text.size() - lineStart > budget)
+    {
+      break;
+    }
+    best = lineStart;
+    if (prevNl < 0)
+    {
+      break;
+    }
+    cursor = prevNl;
+  }
+  if (best < 0)
+  {
+    return budget;
+  }
+  return text.size() - best;
+}
+
+int omittedLineCount(const QString& text, int omitStart, int omitLen)
+{
+  if (omitLen <= 0 || omitStart < 0 || omitStart >= text.size())
+  {
+    return 0;
+  }
+  const QString omitted = text.mid(omitStart, omitLen);
+  int lines = omitted.count(QLatin1Char('\n'));
+  const bool startAtLine = omitStart == 0 || text.at(omitStart - 1) == QLatin1Char('\n');
+  const int tailStart = omitStart + omitLen;
+  const bool tailAtLine = tailStart >= text.size() || text.at(tailStart) == QLatin1Char('\n') ||
+    (tailStart > 0 && text.at(tailStart - 1) == QLatin1Char('\n'));
+  if (!startAtLine && lines > 0)
+  {
+    --lines;
+  }
+  if (startAtLine && !omitted.isEmpty() && !omitted.endsWith(QLatin1Char('\n')))
+  {
+    ++lines;
+  }
+  if (!tailAtLine && lines > 0)
+  {
+    --lines;
+  }
+  return qMax(0, lines);
+}
+
+/** Keep both ends. A long print is cut on line boundaries when a line fits, with a marker between. */
+QString fitHeadAndTail(const QString& text, int maxChars, QString* summary)
+{
+  const int totalLines = textLineCount(text);
+  const int totalChars = text.size();
+  const QString keptFull =
+    QStringLiteral("stdout: %1 / %2 chars, kept in full").arg(lineCountText(totalLines)).arg(totalChars);
+  if (maxChars <= 0 || text.size() <= maxChars)
+  {
+    if (summary)
+    {
+      *summary = keptFull;
+    }
+    return text;
+  }
+
+  int tailBudget = qMax(0, (maxChars - 56) / 2);
+  int headBudget = qMax(0, (maxChars - 56) - tailBudget);
+  QString out;
+  int omitLen = 0;
+  int trimmedLines = 0;
+  int keptLines = totalLines;
+  for (int pass = 0; pass < 4; ++pass)
+  {
+    int headChars = takeHeadChars(text, headBudget);
+    int tailChars = takeTailChars(text, tailBudget);
+    if (headChars + tailChars > text.size())
+    {
+      tailChars = text.size() - headChars;
+    }
+    if (tailChars < 0)
+    {
+      tailChars = 0;
+    }
+    const int omitStart = headChars;
+    omitLen = text.size() - headChars - tailChars;
+    if (omitLen <= 0)
+    {
+      if (summary)
+      {
+        *summary = keptFull;
+      }
+      return text;
+    }
+    trimmedLines = omittedLineCount(text, omitStart, omitLen);
+    keptLines = qMax(0, totalLines - trimmedLines);
+    const QString marker = (trimmedLines > 0)
+      ? QStringLiteral("... [trimmed %1 chars / %2] ...").arg(omitLen).arg(lineCountText(trimmedLines))
+      : QStringLiteral("... [trimmed %1 chars] ...").arg(omitLen);
+    QString head = text.left(headChars);
+    QString tail = text.right(tailChars);
+    if (head.endsWith(QLatin1Char('\n')))
+    {
+      head.chop(1);
+    }
+    if (tail.startsWith(QLatin1Char('\n')))
+    {
+      tail.remove(0, 1);
+    }
+    QStringList parts;
+    if (!head.isEmpty())
+    {
+      parts << head;
+    }
+    parts << marker;
+    if (!tail.isEmpty())
+    {
+      parts << tail;
+    }
+    out = parts.join(QLatin1Char('\n'));
+    if (out.size() <= maxChars)
+    {
+      break;
+    }
+    const int over = out.size() - maxChars;
+    if (tailBudget > 0)
+    {
+      tailBudget = qMax(0, tailBudget - over);
+    }
+    else if (headBudget > 0)
+    {
+      headBudget = qMax(0, headBudget - over);
+    }
+    else
+    {
+      out = out.left(maxChars);
+      break;
+    }
+  }
+  if (out.size() > maxChars)
+  {
+    out = out.left(maxChars);
+  }
+  if (summary)
+  {
+    *summary = QStringLiteral("stdout: %1 / %2 chars -> kept %3 (middle trimmed %4 chars)")
+                 .arg(lineCountText(totalLines))
+                 .arg(totalChars)
+                 .arg(lineCountText(keptLines))
+                 .arg(omitLen);
+  }
+  return out;
+}
+
+QString summarizeToolResult(const QString& text)
+{
+  const int nl = text.indexOf(QLatin1Char('\n'));
+  QString head = (nl < 0 ? text : text.left(nl)).trimmed();
+  if (head.size() > 240)
+  {
+    head = head.left(239) + QStringLiteral("…");
+  }
+  if (head.isEmpty())
+  {
+    return QStringLiteral("[earlier tool result omitted, %1 characters]").arg(text.size());
+  }
+  return QStringLiteral("[earlier tool result omitted, %1 characters] %2").arg(text.size()).arg(head);
+}
+
+bool jsonBool(const QJsonObject& args, const char* key, bool def)
+{
+  if (!args.contains(QLatin1String(key)))
+  {
+    return def;
+  }
+  const QJsonValue v = args.value(QLatin1String(key));
+  if (v.isBool())
+  {
+    return v.toBool();
+  }
+  if (v.isDouble())
+  {
+    return v.toInt() != 0;
+  }
+  if (v.isString())
+  {
+    const QString s = v.toString().trimmed().toLower();
+    if (s == QLatin1String("false") || s == QLatin1String("0") || s == QLatin1String("no") ||
+      s == QLatin1String("off"))
+    {
+      return false;
+    }
+    if (s == QLatin1String("true") || s == QLatin1String("1") || s == QLatin1String("yes") ||
+      s == QLatin1String("on"))
+    {
+      return true;
+    }
+  }
+  return def;
+}
+
+int jsonInt(const QJsonObject& args, const char* key, int def)
+{
+  if (!args.contains(QLatin1String(key)))
+  {
+    return def;
+  }
+  const QJsonValue v = args.value(QLatin1String(key));
+  if (v.isDouble())
+  {
+    return v.toInt(def);
+  }
+  if (v.isString())
+  {
+    bool ok = false;
+    const int n = v.toString().trimmed().toInt(&ok);
+    return ok ? n : def;
+  }
+  return def;
 }
 
 int textTokens(const QString& text)
@@ -479,23 +763,42 @@ int countFoldableTurns(const QJsonArray& messages, int prefixEnd)
 
 bool shrinkMessages(QJsonArray& messages)
 {
-  int lastToolGroup = -1;
-  for (int i = messages.size() - 1; i >= 0; --i)
+  QSet<int> keepTool;
+  int keptChars = 0;
+  bool toolBudgetFull = false;
+  for (int i = messages.size() - 1; i >= 1 && !toolBudgetFull; --i)
   {
     const QJsonObject msg = messages.at(i).toObject();
-    if (msg.value(QLatin1String("role")).toString() == QLatin1String("assistant") &&
-      !msg.value(QLatin1String("tool_calls")).toArray().isEmpty())
+    if (msg.value(QLatin1String("role")).toString() != QLatin1String("tool"))
     {
-      lastToolGroup = i;
-      break;
+      continue;
     }
+    const int n = contentToText(msg.value(QLatin1String("content"))).size();
+    if (keptChars > 0 && keptChars + n > kKeepRecentToolChars)
+    {
+      toolBudgetFull = true;
+      continue;
+    }
+    keepTool.insert(i);
+    keptChars += n;
   }
+  int lastToolGroup = -1;
   int lastImage = -1;
   for (int i = messages.size() - 1; i >= 0; --i)
   {
-    if (contentHasImage(messages.at(i).toObject().value(QLatin1String("content"))))
+    const QJsonObject msg = messages.at(i).toObject();
+    if (lastToolGroup < 0 &&
+      msg.value(QLatin1String("role")).toString() == QLatin1String("assistant") &&
+      !msg.value(QLatin1String("tool_calls")).toArray().isEmpty())
+    {
+      lastToolGroup = i;
+    }
+    if (lastImage < 0 && contentHasImage(msg.value(QLatin1String("content"))))
     {
       lastImage = i;
+    }
+    if (lastToolGroup >= 0 && lastImage >= 0)
+    {
       break;
     }
   }
@@ -504,13 +807,12 @@ bool shrinkMessages(QJsonArray& messages)
   {
     QJsonObject msg = messages.at(i).toObject();
     const QString role = msg.value(QLatin1String("role")).toString();
-    if (role == QLatin1String("tool") && (lastToolGroup < 0 || i < lastToolGroup))
+    if (role == QLatin1String("tool") && !keepTool.contains(i))
     {
       const QString text = contentToText(msg.value(QLatin1String("content")));
-      if (text.size() > kToolStubChars)
+      if (text.size() > kToolStubChars && !text.startsWith(QLatin1String("[earlier tool result omitted,")))
       {
-        msg.insert(QStringLiteral("content"),
-          QStringLiteral("[earlier tool result omitted, %1 characters]").arg(text.size()));
+        msg.insert(QStringLiteral("content"), summarizeToolResult(text));
         messages.replace(i, msg);
         changed = true;
       }
@@ -556,6 +858,16 @@ bool shrinkMessages(QJsonArray& messages)
 
 bool halveMessage(QJsonObject& msg)
 {
+  if (msg.value(QLatin1String("role")).toString() == QLatin1String("tool"))
+  {
+    const QString text = contentToText(msg.value(QLatin1String("content")));
+    if (text.size() > kToolStubChars && !text.startsWith(QLatin1String("[earlier tool result omitted,")))
+    {
+      msg.insert(QStringLiteral("content"), summarizeToolResult(text));
+      return true;
+    }
+    return false;
+  }
   if (contentHasImage(msg.value(QLatin1String("content"))))
   {
     bool changed = false;
@@ -747,11 +1059,50 @@ QString formatToolCallLabel(const QString& name, const QJsonObject& args)
   }
   if (name == QLatin1String("run_code_script"))
   {
-    if (args.value(QLatin1String("capture")).toBool())
+    QStringList bits;
+    if (jsonBool(args, "capture", false))
     {
-      return name + QStringLiteral(" (capture)");
+      bits << QStringLiteral("capture");
     }
-    return name;
+    if (args.contains(QLatin1String("include_pipeline")) && !jsonBool(args, "include_pipeline", true))
+    {
+      bits << QStringLiteral("no pipeline");
+    }
+    if (bits.isEmpty())
+    {
+      return name;
+    }
+    return QStringLiteral("%1 (%2)").arg(name, bits.join(QStringLiteral(", ")));
+  }
+  if (name == QLatin1String("get_last_output"))
+  {
+    QStringList bits;
+    const QString pattern = str("grep");
+    if (!pattern.isEmpty())
+    {
+      bits << QStringLiteral("grep=%1").arg(quoted(pattern));
+    }
+    if (args.contains(QLatin1String("tail_lines")))
+    {
+      bits << QStringLiteral("tail=%1").arg(jsonInt(args, "tail_lines", 0));
+    }
+    else
+    {
+      const int offset = jsonInt(args, "offset", 0);
+      if (offset != 0)
+      {
+        bits << QStringLiteral("offset=%1").arg(offset);
+      }
+      if (args.contains(QLatin1String("count")))
+      {
+        bits << QStringLiteral("count=%1").arg(jsonInt(args, "count", 0));
+      }
+    }
+    if (bits.isEmpty())
+    {
+      return name;
+    }
+    return QStringLiteral("%1 (%2)").arg(name, bits.join(QStringLiteral(", ")));
   }
   if (name == QLatin1String("capture_screenshot"))
   {
@@ -1629,6 +1980,8 @@ void pqSHYXAIAssistantPanel::resetAllSessionState()
   this->SummaryUsedThisSend = false;
   this->ContextRetryUsed = false;
   this->AgentFollowupJpegs.clear();
+  this->LastRunStdout.clear();
+  this->LastRunStdoutValid = false;
   this->AgentRound = 0;
   this->AgentOmitTools = false;
   this->UserStopped = false;
@@ -2126,6 +2479,7 @@ QByteArray pqSHYXAIAssistantPanel::buildRequestJson(
             "AGENT MODE IS ON. Tools are available. Writing a script is not finished work: "
             "you must set_code_script, then run_code_script, then read the run result "
             "(Output Window errors, data, pipeline) before the final reply. "
+            "If stdout was trimmed, call get_last_output for the cached print instead of rerunning. "
             "If the run failed, fix and run again.\n\n") +
       sys;
   }
@@ -3021,9 +3375,13 @@ QString pqSHYXAIAssistantPanel::runAgentTool(const QString& name, const QJsonObj
     bool capture = this->attachRenderView();
     if (capture && args.contains(QLatin1String("capture")))
     {
-      capture = args.value(QLatin1String("capture")).toBool(true);
+      capture = jsonBool(args, "capture", true);
     }
-    return this->executeCodeBoxForAgent(capture);
+    return this->executeCodeBoxForAgent(capture, jsonBool(args, "include_pipeline", true));
+  }
+  if (name == QLatin1String("get_last_output"))
+  {
+    return this->lastScriptOutput(args);
   }
   if (name == QLatin1String("capture_screenshot"))
   {
@@ -3075,7 +3433,7 @@ QString pqSHYXAIAssistantPanel::runAgentTool(const QString& name, const QJsonObj
   return pqSHYXAIAgentTools::run(name, args);
 }
 
-QString pqSHYXAIAssistantPanel::executeCodeBoxForAgent(bool captureScreenshot)
+QString pqSHYXAIAssistantPanel::executeCodeBoxForAgent(bool captureScreenshot, bool includePipeline)
 {
   if (this->RunningScript)
   {
@@ -3107,20 +3465,37 @@ QString pqSHYXAIAssistantPanel::executeCodeBoxForAgent(bool captureScreenshot)
       "Use a Python-enabled ParaView (for example official ParaView 6.0.1).");
   }
 
-  QString out = QStringLiteral("Script finished.\n");
-  const QString fresh = log->linesFrom(mark, 8000);
-  if (fresh.trimmed().isEmpty())
+  this->LastRunStdout = log->scriptTextFrom(mark);
+  this->LastRunStdoutValid = true;
+  const int stdoutBudget =
+    includePipeline ? kRunStdoutChars : kRunStdoutChars + kRunStdoutExtraWithoutPipeline;
+  QString stdoutNote;
+  const QString shown = fitHeadAndTail(this->LastRunStdout, stdoutBudget, &stdoutNote);
+  const bool trimmed = shown.size() != this->LastRunStdout.size();
+
+  QString out = stdoutNote + QLatin1Char('\n');
+  out += QStringLiteral("Script finished.\n");
+  if (shown.trimmed().isEmpty())
   {
     out += QStringLiteral("No new Output Window messages.\n");
   }
   else
   {
-    out += QStringLiteral("Output Window since this run:\n%1\n").arg(fresh);
+    out += QStringLiteral("Output Window since this run:\n%1\n").arg(shown);
   }
-  out += QStringLiteral("\nActive data after run:\n");
-  out += pqSHYXAIAgentTools::run(QStringLiteral("get_active_data"), QJsonObject());
-  out += QStringLiteral("\n\nPipeline after run (reuse these names; do not create duplicates):\n");
-  out += pqSHYXAIAgentTools::run(QStringLiteral("get_pipeline_tree"), QJsonObject());
+  if (includePipeline)
+  {
+    out += QStringLiteral("\nActive data after run:\n");
+    out += pqSHYXAIAgentTools::run(QStringLiteral("get_active_data"), QJsonObject());
+    out += QStringLiteral("\n\nPipeline after run (reuse these names; do not create duplicates):\n");
+    out += pqSHYXAIAgentTools::run(QStringLiteral("get_pipeline_tree"), QJsonObject());
+  }
+  else
+  {
+    out += QStringLiteral(
+      "\nActive data and pipeline omitted (include_pipeline=false). "
+      "Call inspect_pipeline if you need them.\n");
+  }
 
   if (captureScreenshot)
   {
@@ -3139,10 +3514,121 @@ QString pqSHYXAIAssistantPanel::executeCodeBoxForAgent(bool captureScreenshot)
     }
   }
 
+  if (trimmed)
+  {
+    out += QStringLiteral(
+      "\nStdout above is not the full print. The complete text is cached. "
+      "Call get_last_output with offset and count, tail_lines, or grep. Do not rerun only to read it.");
+  }
   out += QStringLiteral(
     "\nIf you see a Python traceback, ERROR, empty/wrong data, or a bad view, "
     "fix with set_code_script and run_code_script again.");
   return out;
+}
+
+QString pqSHYXAIAssistantPanel::lastScriptOutput(const QJsonObject& args) const
+{
+  if (!this->LastRunStdoutValid)
+  {
+    return QStringLiteral("(no script stdout cached; call run_code_script first)");
+  }
+  if (this->LastRunStdout.isEmpty())
+  {
+    return QStringLiteral("stdout cache: 0 lines / 0 chars\nshowing 0 lines");
+  }
+
+  QStringList rows = this->LastRunStdout.split(QLatin1Char('\n'));
+  if (!rows.isEmpty() && rows.last().isEmpty() && this->LastRunStdout.endsWith(QLatin1Char('\n')))
+  {
+    rows.removeLast();
+  }
+
+  const QString pattern = args.value(QLatin1String("grep")).toString();
+  QVector<int> indexes;
+  if (!pattern.isEmpty())
+  {
+    const QRegularExpression re(pattern);
+    if (!re.isValid())
+    {
+      return QStringLiteral("get_last_output: invalid grep: %1").arg(re.errorString());
+    }
+    indexes.reserve(rows.size());
+    for (int i = 0; i < rows.size(); ++i)
+    {
+      if (re.match(rows.at(i)).hasMatch())
+      {
+        indexes.append(i);
+      }
+    }
+  }
+  else
+  {
+    indexes.resize(rows.size());
+    for (int i = 0; i < rows.size(); ++i)
+    {
+      indexes[i] = i;
+    }
+  }
+
+  int offset = jsonInt(args, "offset", 0);
+  int count = jsonInt(args, "count", 150);
+  if (args.contains(QLatin1String("tail_lines")))
+  {
+    const int tail = qMax(0, jsonInt(args, "tail_lines", 0));
+    offset = qMax(0, indexes.size() - tail);
+    count = tail;
+  }
+  if (offset < 0)
+  {
+    offset = 0;
+  }
+  if (count < 0)
+  {
+    count = 0;
+  }
+  count = qMin(count, 400);
+  const int end = qMin(indexes.size(), offset + count);
+
+  QStringList picked;
+  picked.reserve(qMax(0, end - offset));
+  for (int i = offset; i < end; ++i)
+  {
+    picked.append(rows.at(indexes.at(i)));
+  }
+  const QString body = picked.join(QLatin1Char('\n'));
+  QString pageNote;
+  const QString shown = fitHeadAndTail(body, kRunStdoutChars, &pageNote);
+
+  QString header = QStringLiteral("stdout cache: %1 / %2 chars\n")
+                     .arg(lineCountText(rows.size()))
+                     .arg(this->LastRunStdout.size());
+  if (!pattern.isEmpty())
+  {
+    header += QStringLiteral("grep %1: %2\n").arg(pattern, lineCountText(indexes.size()));
+  }
+  if (indexes.isEmpty())
+  {
+    header += QStringLiteral("showing 0 lines\n");
+  }
+  else if (offset >= indexes.size())
+  {
+    header += QStringLiteral("showing 0 lines (offset %1 is past %2)\n")
+                .arg(offset)
+                .arg(lineCountText(indexes.size()));
+  }
+  else
+  {
+    header += QStringLiteral("showing lines %1-%2 of %3\n").arg(offset + 1).arg(end).arg(indexes.size());
+  }
+  if (shown.size() != body.size())
+  {
+    header += pageNote + QLatin1Char('\n');
+  }
+  if (shown.isEmpty())
+  {
+    return header.trimmed();
+  }
+  return header + shown;
 }
 
 bool pqSHYXAIAssistantPanel::continueAgentIfNeeded(const QJsonObject& message)
@@ -3190,7 +3676,7 @@ bool pqSHYXAIAssistantPanel::continueAgentIfNeeded(const QJsonObject& message)
     this->setStatus(tr("Agent: calling %1...").arg(title));
     const QString result = this->runAgentTool(name, args);
     names << title;
-    this->ChatView->appendAssistantToolCall(name, truncateTail(result, 4000), title);
+    this->ChatView->appendAssistantToolCall(name, fitHeadAndTail(result, 4000, nullptr), title);
     QJsonObject toolMsg;
     toolMsg.insert(QStringLiteral("role"), QStringLiteral("tool"));
     toolMsg.insert(QStringLiteral("tool_call_id"), id);

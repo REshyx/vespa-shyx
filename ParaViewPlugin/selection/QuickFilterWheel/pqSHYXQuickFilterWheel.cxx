@@ -19,6 +19,7 @@
 
 #include "vtkPVProxyDefinitionIterator.h"
 #include "vtkPVXMLElement.h"
+#include "vtkSMProxy.h"
 #include "vtkSMProxyDefinitionManager.h"
 #include "vtkSMSessionProxyManager.h"
 #include "vtkSmartPointer.h"
@@ -68,9 +69,10 @@ constexpr int kPollIntervalMs = 30;
 /// VK_OEM_3 = the ` ~ / · key left of 1 (US layout; Chinese layout types ·).
 constexpr int kTriggerVirtualKey = 0xC0;
 
-/// Where the checked action ids are stored.
+/// Where the checked action ids and the Last-recent filter id are stored.
 constexpr char kSettingsGroup[] = "SHYX/QuickFilterWheel";
 constexpr char kSettingsItemsKey[] = "items";
+constexpr char kSettingsLastRecentKey[] = "lastRecent";
 
 /// One row of the "+" checklist; also the action a checked row runs.
 struct CatalogAction
@@ -114,6 +116,47 @@ void SaveActionIds(const QStringList& ids)
   QSettings settings;
   settings.beginGroup(QLatin1String(kSettingsGroup));
   settings.setValue(QLatin1String(kSettingsItemsKey), ids);
+}
+
+//-----------------------------------------------------------------------------
+/// Catalog id of the last Input filter that was created, or empty.
+QString LoadLastRecentId()
+{
+  QSettings settings;
+  settings.beginGroup(QLatin1String(kSettingsGroup));
+  return settings.value(QLatin1String(kSettingsLastRecentKey)).toString();
+}
+
+//-----------------------------------------------------------------------------
+void SaveLastRecentId(const QString& id)
+{
+  if (id.isEmpty())
+  {
+    return;
+  }
+  QSettings settings;
+  settings.beginGroup(QLatin1String(kSettingsGroup));
+  settings.setValue(QLatin1String(kSettingsLastRecentKey), id);
+}
+
+//-----------------------------------------------------------------------------
+/// ParaView Filters → Recent, most recent first. Used when this wheel has not
+/// recorded a Last-recent id yet (or that id is no longer in this build).
+QStringList ParaViewRecentFilterIds()
+{
+  QSettings settings;
+  const QString list = settings.value(QStringLiteral("recent.ParaViewFilters/")).toString();
+  QStringList ids;
+  const QStringList parts = list.split(QLatin1Char('|'), Qt::SkipEmptyParts);
+  for (const QString& part : parts)
+  {
+    const QStringList pieces = part.split(QLatin1Char(';'), Qt::SkipEmptyParts);
+    if (pieces.size() == 2 && pieces.at(0) == QLatin1String("filters") && !pieces.at(1).isEmpty())
+    {
+      ids.append(QStringLiteral("filter:") + pieces.at(1));
+    }
+  }
+  return ids;
 }
 
 //-----------------------------------------------------------------------------
@@ -379,6 +422,14 @@ void pqSHYXQuickFilterWheel::onStartup()
 
   qApp->installEventFilter(this);
   this->Installed = true;
+
+  pqApplicationCore* core = pqApplicationCore::instance();
+  pqObjectBuilder* builder = core ? core->getObjectBuilder() : nullptr;
+  if (builder)
+  {
+    this->FilterCreatedConnection = QObject::connect(builder, &pqObjectBuilder::filterCreated, this,
+      &pqSHYXQuickFilterWheel::noteFilterCreated);
+  }
 }
 
 //-----------------------------------------------------------------------------
@@ -392,6 +443,8 @@ void pqSHYXQuickFilterWheel::onShutdown()
   {
     qApp->removeEventFilter(this);
   }
+  QObject::disconnect(this->FilterCreatedConnection);
+  this->FilterCreatedConnection = {};
   this->Installed = false;
   this->dismissWheel();
   if (this->Overlay)
@@ -632,11 +685,16 @@ void pqSHYXQuickFilterWheel::showWheelAt(const QPoint& globalPosition)
   QStringList labels;
   QVector<bool> enabled;
   int specialIndex = -1;
+  int recentIndex = -1;
   for (const Item& item : this->Items)
   {
     if (item.isConfig)
     {
       specialIndex = labels.size();
+    }
+    if (item.isRecent)
+    {
+      recentIndex = labels.size();
     }
     labels << item.label;
     enabled << item.enabled;
@@ -646,7 +704,7 @@ void pqSHYXQuickFilterWheel::showWheelAt(const QPoint& globalPosition)
   {
     this->Overlay = new pqSHYXQuickFilterWheelOverlay(nullptr);
   }
-  this->Overlay->setItems(labels, enabled, specialIndex);
+  this->Overlay->setItems(labels, enabled, specialIndex, recentIndex);
   this->Overlay->showAtGlobal(globalPosition);
   // Highlight what sits under the cursor already: releasing without moving the
   // mouse must run exactly the sector that is lit up.
@@ -766,22 +824,42 @@ void pqSHYXQuickFilterWheel::updateHover(const QPoint& globalPosition)
 }
 
 //-----------------------------------------------------------------------------
+void pqSHYXQuickFilterWheel::noteFilterCreated(pqPipelineSource* filter)
+{
+  vtkSMProxy* proxy = filter ? filter->getProxy() : nullptr;
+  if (!proxy)
+  {
+    return;
+  }
+  const char* group = proxy->GetXMLGroup();
+  const char* name = proxy->GetXMLName();
+  if (!group || !name || strcmp(group, "filters") != 0)
+  {
+    return;
+  }
+  pqServer* server = filter->getServer();
+  vtkSMSessionProxyManager* pxm = server ? server->proxyManager() : nullptr;
+  vtkSMProxyDefinitionManager* definitions = pxm ? pxm->GetProxyDefinitionManager() : nullptr;
+  vtkPVXMLElement* definition =
+    definitions ? definitions->GetProxyDefinition(group, name) : nullptr;
+  if (!DefinitionTakesInput(definition))
+  {
+    return;
+  }
+  SaveLastRecentId(QStringLiteral("filter:") + QString::fromUtf8(name));
+}
+
+//-----------------------------------------------------------------------------
 QVector<pqSHYXQuickFilterWheel::Item> pqSHYXQuickFilterWheel::buildItems() const
 {
   QVector<Item> items;
-
   const QVector<CatalogAction> catalog = BuildCatalog();
-  const QStringList selected = LoadActionIds();
-  for (const CatalogAction& action : catalog)
-  {
-    if (!selected.contains(action.id))
-    {
-      continue;
-    }
 
-    // Runs on the active object, or on the selection's port when there is one.
+  // Runs on the active object, or on the selection's port when there is one.
+  const auto append = [&](const CatalogAction& action, bool recent) {
     Item item;
     item.label = ShortLabel(action.label);
+    item.isRecent = recent;
     pqOutputPort* port = ActivePort();
     item.enabled = HasFilterPrototype(port, action.proxyName.toUtf8().constData());
     if (!port)
@@ -796,6 +874,43 @@ QVector<pqSHYXQuickFilterWheel::Item> pqSHYXQuickFilterWheel::buildItems() const
     }
     item.run = [action]() { ApplyWheelFilter(action); };
     items.push_back(item);
+  };
+
+  // First sector: the last Input filter that was created. Skip it later so a
+  // pinned copy of the same filter does not appear twice.
+  QStringList candidates;
+  const QString savedId = LoadLastRecentId();
+  if (!savedId.isEmpty())
+  {
+    candidates.append(savedId);
+  }
+  candidates += ParaViewRecentFilterIds();
+  QString shownRecentId;
+  for (const QString& candidate : candidates)
+  {
+    for (const CatalogAction& action : catalog)
+    {
+      if (action.id == candidate)
+      {
+        append(action, true);
+        shownRecentId = action.id;
+        break;
+      }
+    }
+    if (!shownRecentId.isEmpty())
+    {
+      break;
+    }
+  }
+
+  const QStringList selected = LoadActionIds();
+  for (const CatalogAction& action : catalog)
+  {
+    if (!selected.contains(action.id) || action.id == shownRecentId)
+    {
+      continue;
+    }
+    append(action, false);
   }
 
   // Always last: the "+" sector that reopens the checklist.

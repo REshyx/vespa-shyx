@@ -9,6 +9,15 @@
         to the local centerline tangent is placed at each degree-1 vertex,
         producing flat cross-sections suitable for CFD inlet/outlet boundaries.
 
+        Plane precedence, per endpoint, later step replaces the earlier one for every endpoint:
+          1. Tangent Depth sets the normal (per-row EndpointTangentDepths, else TangentDepth).
+          2. Clip Offset shifts the origin along that normal (per-row EndpointClipOffsets, else ClipOffset).
+          3. InteractiveCutPacked overrides both for every endpoint when it has exactly
+             6 doubles per endpoint (origin xyz, direction-handle xyz). Dragging any one
+             yellow plane writes the whole pack, so untouched endpoints freeze at that
+             moment. Hiding the widgets does not clear the pack. A length mismatch
+             (endpoint count changed) drops the pack and steps 1-2 apply again.
+
         Inputs:
           - Port 0 (Input): the original vessel surface mesh (vtkPolyData)
           - Port 1 (Centerline): the extracted centerline, e.g. from
@@ -56,11 +65,13 @@
                             name="ClipOffset"
                             label="Clip Offset"
                             number_of_elements="1"
-                            default_values="0.0">
+                            default_values="0.0"
+                            panel_visibility="never">
         <Documentation>
-          Offset distance to shift each cutting plane along the centerline tangent.
-          Positive values move the plane outward (away from vessel body),
-          negative values move it inward. Default is 0.
+          Fallback clip offset for an endpoint that has no pair in EndpointClipOffsets.
+          The Properties panel edits offset per row in Endpoints to Clip. Default is 0.
+          Kept so existing state files still apply. Ignored, along with Tangent Depth,
+          while InteractiveCutPacked matches the endpoint count.
         </Documentation>
       </DoubleVectorProperty>
 
@@ -151,7 +162,9 @@
           the endpoints from the centerline input. **Min Branch Length**
           controls which endpoints are checked by default (short branches unchecked).
           Checkbox state is stored on this property so File / Save State (.pvsm) restores it.
-          Tangent Depth for each row is EndpointTangentDepths, not this property.
+          Tangent Depth and Clip Offset for each row are EndpointTangentDepths and
+          EndpointClipOffsets. Both columns are disabled while InteractiveCutPacked
+          matches the endpoint count, because those saved planes replace them.
         </Documentation>
       </StringVectorProperty>
 
@@ -170,13 +183,60 @@
           1-based index in Endpoints to Clip (Endpoint 00001 is 1). Depth is an
           integer in [1, 10]: skeleton edges walked inward from that leaf when
           estimating the cut normal. An id with no pair uses TangentDepth.
+          Ignored while InteractiveCutPacked matches the endpoint count.
         </Documentation>
       </IntVectorProperty>
+
+      <DoubleVectorProperty command="SetEndpointClipOffset"
+                            name="EndpointClipOffsets"
+                            label="Endpoint Clip Offsets"
+                            number_of_elements="0"
+                            number_of_elements_per_command="2"
+                            repeat_command="1"
+                            set_number_command="SetNumberOfEndpointClipOffsets"
+                            use_index="1"
+                            animateable="0"
+                            panel_visibility="never">
+        <Documentation>
+          Per-endpoint clip offset as (endpoint id, offset) pairs. The id is the
+          1-based index in Endpoints to Clip (Endpoint 00001 is 1). Offset shifts
+          that endpoint's plane along its tangent: positive outward, negative inward.
+          An id with no pair uses ClipOffset. Ignored while InteractiveCutPacked
+          matches the endpoint count.
+        </Documentation>
+      </DoubleVectorProperty>
+
+      <Property name="ScanCheckedTangentDepths"
+                command="ScanCheckedTangentDepths"
+                panel_visibility="never">
+        <Documentation>
+          Scan tangent depth for every checked endpoint. Each checked endpoint runs on its
+          own thread and clips only that opening. The plane origin stays on the leaf. Depth
+          runs from 1 through min(10, edges to the first skeleton node whose degree is not 2).
+          The kept depth is the smallest one whose opening area is within 0.5% of that
+          endpoint's minimum. The result is read from TangentDepthScanResult. This does not
+          by itself modify EndpointTangentDepths; the Endpoints to Clip button writes those
+          pairs. Ignored while InteractiveCutPacked matches the endpoint count.
+        </Documentation>
+      </Property>
+
+      <StringVectorProperty name="TangentDepthScanResult"
+                            command="GetTangentDepthScanResult"
+                            information_only="1"
+                            number_of_elements="1"
+                            panel_visibility="never">
+        <Documentation>
+          Whitespace triples (endpoint id, depth, stuck) from the last Scan Tangent Depths
+          run. depth 0 means that endpoint produced no opening area. stuck 1 means the area
+          was still falling at the branch limit. Other values are nodata, packed, or none.
+        </Documentation>
+      </StringVectorProperty>
 
       <PropertyGroup label="Endpoints to Clip"
                      panel_widget="shyx_endclipper_endpoints">
         <Property name="EndpointStatus"/>
         <Property name="EndpointTangentDepths"/>
+        <Property name="EndpointClipOffsets"/>
       </PropertyGroup>
 
       <IntVectorProperty
@@ -200,10 +260,10 @@
         <BooleanDomain name="bool"/>
         <Documentation>
           When ON, yellow per-endpoint plane widgets are shown in the view so you can
-          edit cut planes. Turning it OFF only hides the widgets; clipping still uses
-          the last plane state from InteractiveCutPacked when present. Apply once so
-          endpoints are discovered, select a row under Endpoints to Clip, adjust the
-          plane, then Apply again to clip.
+          edit cut planes. Turning it OFF only hides the widgets. If InteractiveCutPacked
+          still has 6 doubles per endpoint, clipping keeps those saved planes and ignores
+          Tangent Depth and Clip Offset. Apply once so endpoints are discovered, select a
+          row under Endpoints to Clip, adjust the plane, then Apply again to clip.
         </Documentation>
       </IntVectorProperty>
 
@@ -213,8 +273,12 @@
                             number_of_elements="1"
                             panel_visibility="never">
         <Documentation>
-          Internal: packed interactive state (6 whitespace-separated doubles per
-          endpoint: origin xyz, direction-handle xyz). Managed by the custom panel widget.
+          Saved interactive planes: 6 whitespace-separated doubles per endpoint
+          (origin xyz, direction-handle xyz). When the count is exactly 6 times the
+          number of endpoints, this replaces Tangent Depth and Clip Offset for every
+          endpoint (normal = direction handle minus origin). Dragging any one plane
+          writes the whole list. A length mismatch is ignored and the per-endpoint
+          depth and offset are used again. Managed by the plane-handle widget.
         </Documentation>
       </StringVectorProperty>
 

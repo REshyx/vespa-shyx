@@ -56,7 +56,7 @@ public:
   };
 
   //@{
-  /** Cost / placement. Default Lindstrom-Turk. */
+  /** Cost / placement. Default Garland-Heckbert plane (QEM). */
   vtkGetMacro(Algorithm, int);
   vtkSetClampMacro(Algorithm, int, 0, 5);
   //@}
@@ -73,7 +73,7 @@ public:
   //@{
   /**
    * Stop when (current undirected edges) / (initial undirected edges) falls strictly below this
-   * value. Used when StopCriterion is STOP_EDGE_COUNT_RATIO. Default 0.5.
+   * value. Used when StopCriterion is STOP_EDGE_COUNT_RATIO. Default 0.4.
    */
   vtkGetMacro(EdgeCountRatio, double);
   vtkSetMacro(EdgeCountRatio, double);
@@ -169,9 +169,9 @@ protected:
 
   int RequestData(vtkInformation*, vtkInformationVector**, vtkInformationVector*) override;
 
-  int Algorithm = LINDSTROM_TURK;
+  int Algorithm = GARLAND_HECKBERT_PLANE;
   int StopCriterion = STOP_EDGE_COUNT_RATIO;
-  double EdgeCountRatio = 0.5;
+  double EdgeCountRatio = 0.4;
   int EdgeCount = 1000;
   double EdgeLength = 1.0;
   bool PreserveBoundary = true;
