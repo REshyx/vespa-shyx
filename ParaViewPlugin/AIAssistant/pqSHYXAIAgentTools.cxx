@@ -2391,7 +2391,10 @@ const ShyxExtra kShyxExtra[] = {
     "opening from outside along the cut normal; focal point and rotation center move to the "
     "plane origin. Camera distance follows the opening size so its diameter fills about 60% of "
     "the shorter view side: the EndpointIndex cap if present, otherwise the nearest mesh-plane "
-    "section ring, otherwise a centerline radius array at the plane origin." },
+    "section ring, otherwise a centerline radius array at the plane origin. "
+    "After each successful clip, Output Messages warns when the plane origin "
+    "(cut widget center) is outside the formed opening polygon and reports the "
+    "in-plane distance to that boundary. The rim counts as inside. The clip is unchanged." },
   { "SHYXVmtkOpeningCenterlines",
     "Threshold cell array (default EndpointIndex > 0) -> openings, port1 seeds (Point Label). "
     "CalculateCenterline + CenterlineMethod: 0 Voronoi vtkvmtkPolyDataCenterlines on the closed "
@@ -2487,11 +2490,12 @@ const ShyxExtra kShyxExtra[] = {
     "regions can end up shorter than Extrusion Distance. Use Normals and Direction Array are "
     "ignored while it is on. Creating the filter still "
     "copies the active selection into the widget so turning Use Selection on does not need Copy "
-    "Active Selection unless the pick changed. Old SHYXPointExtrudeFilter() is gone. SHYX "
-    "Selection Extrude is still the connected-patch tool along patch/point normals." },
-  { "SHYXSelectionExtrudeFilter",
-    "Connected-patch extrusion (shared cap vertices), not SHYX Extrude's Poly scales. "
-    "Needs an active 3D selection of cells (or Selection Cell Array Name)." },
+    "Active Selection unless the pick changed. Average Normals (Point only, default off) is the "
+    "old Selection Extrude direction: one area-weighted average of the selected face normals, "
+    "written as field data SHYX_Extrude_AvgNormal (before Flip Direction). Old shell: Use "
+    "Selection on, Output Front on, Output Side on, Output Back off. Use Normals is whole-mesh "
+    "vtkPolyDataNormals. Avoid Intersection ignores Average Normals when it succeeds. "
+    "Old SHYXPointExtrudeFilter() and SHYXSelectionExtrudeFilter() are gone." },
   { "SHYXInteractiveStreamTracer",
     "One filter, three interactive seed shapes: SeedShape 0 Line / 1 Sphere / 2 Rectangle (plane). "
     "Input (port 0) is the flow field. The snap surface is the dataset connected to the optional "

@@ -1,7 +1,7 @@
 NAME
   vtkSHYXExtrudeFilter
 DESCRIPTION
-  "Point (vertex normals, shared verts) or Poly (face normals, per-face scales) extrusion with Threshold mask, vtkSelection, and Output Front/Side/Back."
+  "Point (vertex normals, optional average normal, shared verts) or Poly (face normals, per-face scales) extrusion with Threshold mask, vtkSelection, and Output Front/Side/Back."
 GROUPS
   Meshing
 DEPENDS

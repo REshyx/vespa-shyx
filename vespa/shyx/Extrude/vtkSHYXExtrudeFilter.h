@@ -6,9 +6,12 @@
  * Output Front, coordinates change in place (neighbors stretch on a subset). Turning on Side
  * or Back switches to a connected-patch extrusion: one offset copy per region vertex, optional
  * original faces (Back; reversed if Front is also on), and a single ring of side quads on the
- * patch boundary (Side). Avoid Intersection (off by default) instead places each vertex on the
- * offset planes of its faces, then smooths and shortens vertices that would invert, collapse,
- * or hit a non-adjacent part of the input.
+ * patch boundary (Side). Average Normals (off by default) uses one area-weighted average of
+ * the selected face normals for every vertex and writes field data SHYX_Extrude_AvgNormal
+ * (the unit average, before Flip Direction). Avoid Intersection (off by default) instead places
+ * each vertex on the offset planes of its faces, then smooths and shortens vertices that would
+ * invert, collapse, or hit a non-adjacent part of the input. Average Normals is ignored while
+ * Avoid Intersection succeeds.
  *
  * Type Poly extrudes each selected polygon independently along its face normal (unique vertices
  * per face). Side walls attach to the original edge vertices; adjacent selected faces do not
@@ -80,6 +83,15 @@ public:
   vtkGetMacro(UseNormalsForDirection, int);
   vtkBooleanMacro(UseNormalsForDirection, int);
 
+  /**
+   * Point type only. One area-weighted average face normal for every selected vertex.
+   * Ignored when Avoid Intersection succeeds. Field data SHYX_Extrude_AvgNormal stores the
+   * unit average before Flip Direction.
+   */
+  vtkSetMacro(AverageNormals, int);
+  vtkGetMacro(AverageNormals, int);
+  vtkBooleanMacro(AverageNormals, int);
+
   /** Point type only. Face-plane offset with shortening instead of vertex-normal displacement. */
   vtkSetMacro(AvoidIntersection, int);
   vtkGetMacro(AvoidIntersection, int);
@@ -135,6 +147,7 @@ protected:
   double ExtrusionDistance = 1.0;
   int FlipDirection = 0;
   int UseNormalsForDirection = 1;
+  int AverageNormals = 0;
   int AvoidIntersection = 0;
   int UseDistanceMultiplierArray = 0;
   char* DirectionArrayName = nullptr;

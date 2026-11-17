@@ -9,8 +9,7 @@
  * vtkRectilinearGrid, and other vtkDataSet types, selected cells are marked hidden via the
  * cell ghost array (vtkDataSetAttributes::HIDDENCELL). InvertSelection (off by default)
  * operates on the complement of that set. If Selection is empty, optional
- * SelectionCellArrayName on port 0 selects cells (same rule as SHYX Selection Extrude:
- * scalar &gt; 0.5 or integral non-zero).
+ * SelectionCellArrayName on port 0 selects cells (scalar &gt; 0.5 or integral non-zero).
  */
 
 #ifndef vtkSHYXDeleteSelectedCellsFilter_h
@@ -28,7 +27,7 @@ public:
   vtkTypeMacro(vtkSHYXDeleteSelectedCellsFilter, vtkDataSetAlgorithm);
   void PrintSelf(ostream& os, vtkIndent indent) override;
 
-  /** Selection input (port 1), same pattern as vtkSHYXSelectionExtrudeFilter. */
+  /** Selection input (port 1), same pattern as vtkSHYXExtrudeFilter. */
   void SetSourceConnection(vtkAlgorithmOutput* algOutput);
 
   /**

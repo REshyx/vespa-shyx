@@ -32,7 +32,7 @@ public:
   vtkTypeMacro(vtkSHYXSelectionAppendPatches, vtkDataObjectAlgorithm);
   void PrintSelf(ostream& os, vtkIndent indent) override;
 
-  /** Selection input (port 1), same pattern as SHYX Selection Extrude. */
+  /** Selection input (port 1), same pattern as SHYX Extrude. */
   void SetSourceConnection(vtkAlgorithmOutput* algOutput);
 
   /** Repeatable optional geometries (port 2), aligned with pipeline rows in table order. */

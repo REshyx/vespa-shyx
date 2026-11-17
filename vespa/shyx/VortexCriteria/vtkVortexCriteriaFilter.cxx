@@ -253,7 +253,7 @@ int vtkVortexCriteriaFilter::RequestData(
   }
 
   bool isPointData = (input->GetPointData()->GetArray(velocityArray->GetName()) == velocityArray);
-  vtkIdType numTuples = velocityArray->GetNumberOfTuples();
+  const vtkIdType numTuples = velocityArray->GetNumberOfTuples();
 
   bool needGradient = this->ComputeVorticity || this->ComputeGradient || this->ComputeStrainRate ||
     this->ComputeRotationTensor || this->ComputeQCriterion || this->ComputeLambda2 ||
@@ -273,7 +273,11 @@ int vtkVortexCriteriaFilter::RequestData(
     gradFilter->ComputeVorticityOff();
     gradFilter->ComputeQCriterionOff();
     gradFilter->SetResultArrayName("Gradients");
-    gradFilter->Update();
+    if (!gradFilter->Update(0, nullptr))
+    {
+      vtkErrorMacro("Gradient filter failed.");
+      return 0;
+    }
     vtkDataSet* gradOutput = vtkDataSet::SafeDownCast(gradFilter->GetOutput());
     if (!gradOutput)
     {
@@ -282,32 +286,14 @@ int vtkVortexCriteriaFilter::RequestData(
     }
     gradientArray = isPointData ? gradOutput->GetPointData()->GetArray("Gradients")
                                 : gradOutput->GetCellData()->GetArray("Gradients");
-    if (!gradientArray)
+    if (!gradientArray || gradientArray->GetNumberOfComponents() != 9 ||
+      gradientArray->GetNumberOfTuples() != numTuples)
     {
-      vtkErrorMacro("Gradient array not produced.");
+      vtkErrorMacro("Expected a 9-component gradient tuple for each velocity tuple.");
       return 0;
     }
+    // Keep reading velocity from the input. The output may replace an array named Gradients.
     output->ShallowCopy(gradOutput);
-    gradientArray = isPointData ? output->GetPointData()->GetArray("Gradients")
-                                : output->GetCellData()->GetArray("Gradients");
-    velocityArray = isPointData ? output->GetPointData()->GetArray(velocityArray->GetName())
-                                : output->GetCellData()->GetArray(velocityArray->GetName());
-    if (!velocityArray)
-    {
-      vtkDataSetAttributes* attr =
-        (isPointData ? static_cast<vtkDataSetAttributes*>(output->GetPointData())
-                     : static_cast<vtkDataSetAttributes*>(output->GetCellData()));
-      for (int k = 0; k < attr->GetNumberOfArrays(); k++)
-      {
-        vtkDataArray* arr = attr->GetArray(k);
-        if (arr && arr->GetNumberOfComponents() == 3)
-        {
-          velocityArray = arr;
-          break;
-        }
-      }
-    }
-    numTuples = gradientArray->GetNumberOfTuples();
   }
   else
     output->ShallowCopy(input);

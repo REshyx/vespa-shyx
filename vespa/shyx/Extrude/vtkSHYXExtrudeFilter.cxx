@@ -6,7 +6,9 @@
 #include <vtkDataArray.h>
 #include <vtkDataObject.h>
 #include <vtkDataSet.h>
+#include <vtkDoubleArray.h>
 #include <vtkExtractSelection.h>
+#include <vtkFieldData.h>
 #include <vtkIdList.h>
 #include <vtkIdTypeArray.h>
 #include <vtkInformation.h>
@@ -469,7 +471,7 @@ void AppendUnselected(vtkPolyData* mesh, const std::vector<char>& selectedCell,
 
 void DirectionFromArray(vtkDataArray* vecs, vtkIdType i, double dir[3])
 {
-  if (!vecs || vecs->GetNumberOfComponents() < 3 || i >= vecs->GetNumberOfTuples())
+  if (!vecs || vecs->GetNumberOfComponents() != 3 || i >= vecs->GetNumberOfTuples())
   {
     dir[0] = 0.0;
     dir[1] = 0.0;
@@ -1049,6 +1051,7 @@ void vtkSHYXExtrudeFilter::PrintSelf(ostream& os, vtkIndent indent)
   os << indent << "ExtrusionDistance: " << this->ExtrusionDistance << "\n";
   os << indent << "FlipDirection: " << this->FlipDirection << "\n";
   os << indent << "UseNormalsForDirection: " << this->UseNormalsForDirection << "\n";
+  os << indent << "AverageNormals: " << this->AverageNormals << "\n";
   os << indent << "AvoidIntersection: " << this->AvoidIntersection << "\n";
   os << indent << "DirectionArrayName: "
      << (this->DirectionArrayName ? this->DirectionArrayName : "(null)") << "\n";
@@ -1274,6 +1277,54 @@ int vtkSHYXExtrudeFilter::RequestData(vtkInformation* vtkNotUsed(request),
                     << " selected non-polygon cells were ignored (verts/lines/strips are not extruded).");
   }
 
+  double avgNormal[3] = { 0.0, 0.0, 1.0 };
+  auto ensureAverageNormal = [&]() {
+    double sum[3] = { 0.0, 0.0, 0.0 };
+    vtkIdType cnpts = 0;
+    const vtkIdType* cpids = nullptr;
+    vtkPoints* cpts = mesh->GetPoints();
+    for (vtkIdType cid = 0; cid < nCells; ++cid)
+    {
+      if (!selectedCell[static_cast<size_t>(cid)])
+      {
+        continue;
+      }
+      mesh->GetCellPoints(cid, cnpts, cpids);
+      double nrm[3];
+      const double area = PolygonArea(cpts, cnpts, cpids, nrm);
+      sum[0] += nrm[0] * area;
+      sum[1] += nrm[1] * area;
+      sum[2] += nrm[2] * area;
+    }
+    const double len = vtkMath::Norm(sum);
+    if (len < 1e-30)
+    {
+      vtkWarningMacro("Average normal degenerate; using (0,0,1).");
+      avgNormal[0] = 0.0;
+      avgNormal[1] = 0.0;
+      avgNormal[2] = 1.0;
+    }
+    else
+    {
+      avgNormal[0] = sum[0] / len;
+      avgNormal[1] = sum[1] / len;
+      avgNormal[2] = sum[2] / len;
+    }
+  };
+  auto stampAverageNormal = [&](vtkPolyData* out) {
+    if (!out)
+    {
+      return;
+    }
+    vtkNew<vtkDoubleArray> fn;
+    fn->SetName("SHYX_Extrude_AvgNormal");
+    fn->SetNumberOfComponents(3);
+    fn->SetNumberOfTuples(1);
+    fn->SetTuple3(0, avgNormal[0], avgNormal[1], avgNormal[2]);
+    out->GetFieldData()->RemoveArray("SHYX_Extrude_AvgNormal");
+    out->GetFieldData()->AddArray(fn);
+  };
+
   const bool pointInPlace =
     (this->ExtrudeType == EXTRUDE_POINT && !this->OutputSide && !this->OutputBack);
   const bool emitAnything = this->OutputFront || this->OutputSide || this->OutputBack;
@@ -1361,7 +1412,37 @@ int vtkSHYXExtrudeFilter::RequestData(vtkInformation* vtkNotUsed(request),
         return 1;
       }
       vtkWarningMacro(
-        "Avoid Intersection could not offset faces; using point normals or the direction array.");
+        "Avoid Intersection could not offset faces; using the average normal, point normals, or "
+        "the direction array.");
+    }
+
+    if (this->AverageNormals)
+    {
+      ensureAverageNormal();
+      output->DeepCopy(mesh);
+      vtkPoints* outPts = output->GetPoints();
+      const double base = this->ExtrusionDistance;
+      const int flip = this->FlipDirection ? -1 : 1;
+      vtkSMPTools::For(0, nPts, [&](vtkIdType begin, vtkIdType end) {
+        double p[3];
+        for (vtkIdType i = begin; i < end; ++i)
+        {
+          if (!selectedPoint[static_cast<size_t>(i)])
+          {
+            continue;
+          }
+          double dist = base;
+          if (multArray)
+          {
+            dist *= Tuple1(multArray, i);
+          }
+          outPts->GetPoint(i, p);
+          outPts->SetPoint(i, p[0] + dist * flip * avgNormal[0], p[1] + dist * flip * avgNormal[1],
+            p[2] + dist * flip * avgNormal[2]);
+        }
+      });
+      stampAverageNormal(output);
+      return 1;
     }
 
     vtkDataArray* normals = nullptr;
@@ -1397,7 +1478,7 @@ int vtkSHYXExtrudeFilter::RequestData(vtkInformation* vtkNotUsed(request),
         return 0;
       }
       dirArray = mesh->GetPointData()->GetArray(this->DirectionArrayName);
-      if (!dirArray || dirArray->GetNumberOfComponents() < 3 ||
+      if (!dirArray || dirArray->GetNumberOfComponents() != 3 ||
         dirArray->GetNumberOfTuples() != nPts)
       {
         vtkErrorMacro("Direction array \""
@@ -1490,7 +1571,7 @@ int vtkSHYXExtrudeFilter::RequestData(vtkInformation* vtkNotUsed(request),
       return 0;
     }
     dirArray = mesh->GetPointData()->GetArray(this->DirectionArrayName);
-    if (!dirArray || dirArray->GetNumberOfComponents() < 3 || dirArray->GetNumberOfTuples() != nPts)
+    if (!dirArray || dirArray->GetNumberOfComponents() != 3 || dirArray->GetNumberOfTuples() != nPts)
     {
       vtkErrorMacro("Direction array \""
         << this->DirectionArrayName << "\" missing or not a 3-component point array.");
@@ -1498,7 +1579,7 @@ int vtkSHYXExtrudeFilter::RequestData(vtkInformation* vtkNotUsed(request),
     }
     return 1;
   };
-  if (this->ExtrudeType == EXTRUDE_POINT && !this->AvoidIntersection)
+  if (this->ExtrudeType == EXTRUDE_POINT && !this->AvoidIntersection && !this->AverageNormals)
   {
     if (!loadPointDirection())
     {
@@ -1545,16 +1626,34 @@ int vtkSHYXExtrudeFilter::RequestData(vtkInformation* vtkNotUsed(request),
     else
     {
       vtkWarningMacro(
-        "Avoid Intersection could not offset faces; using point normals or the direction array.");
-      if (!loadPointDirection())
+        "Avoid Intersection could not offset faces; using the average normal, point normals, or "
+        "the direction array.");
+      if (this->AverageNormals)
+      {
+        ensureAverageNormal();
+      }
+      else if (!loadPointDirection())
       {
         return 0;
       }
     }
   }
 
+  const bool useAverageDir =
+    (this->ExtrudeType == EXTRUDE_POINT && this->AverageNormals && !useFaceDisp);
+  if (useAverageDir)
+  {
+    ensureAverageNormal();
+  }
+
   auto pointDir = [&](vtkIdType pid, double dir[3]) {
-    if (this->UseNormalsForDirection && pointNormals && pid < pointNormals->GetNumberOfTuples())
+    if (useAverageDir)
+    {
+      dir[0] = avgNormal[0];
+      dir[1] = avgNormal[1];
+      dir[2] = avgNormal[2];
+    }
+    else if (this->UseNormalsForDirection && pointNormals && pid < pointNormals->GetNumberOfTuples())
     {
       pointNormals->GetTuple(pid, dir);
       NormalizeOrFallback(dir);
@@ -1791,6 +1890,10 @@ int vtkSHYXExtrudeFilter::RequestData(vtkInformation* vtkNotUsed(request),
   output->SetLines(lines);
   output->SetPolys(polys);
   output->SetStrips(strips);
+  if (useAverageDir)
+  {
+    stampAverageNormal(output);
+  }
   return 1;
 }
 

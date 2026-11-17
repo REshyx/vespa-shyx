@@ -26,15 +26,18 @@
 #include <vtkPointLocator.h>
 #include <vtkPoints.h>
 #include <vtkPolyDataConnectivityFilter.h>
+#include <vtkPolygon.h>
 #include <vtkSmartPointer.h>
 #include <vtkTriangleFilter.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <future>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -837,6 +840,226 @@ static double nearestBoundaryLoopArea(vtkPolyData* pd, const double endPt[3])
 }
 
 //------------------------------------------------------------------------------
+// In-plane distance from |x| to the finite segment |a|--|b|. |normal| is a unit
+// vector of the cutting plane; the out-of-plane component is removed.
+static double inPlaneDistanceToSegment(
+    const double x[3], const double a[3], const double b[3], const double normal[3])
+{
+    const double ab[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+    const double ab2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+    double t = 0.0;
+    if (ab2 > 0.0)
+    {
+        t = ((x[0] - a[0]) * ab[0] + (x[1] - a[1]) * ab[1] + (x[2] - a[2]) * ab[2]) / ab2;
+        if (t < 0.0)
+        {
+            t = 0.0;
+        }
+        else if (t > 1.0)
+        {
+            t = 1.0;
+        }
+    }
+    double d[3] = { x[0] - (a[0] + t * ab[0]), x[1] - (a[1] + t * ab[1]),
+        x[2] - (a[2] + t * ab[2]) };
+    const double along = d[0] * normal[0] + d[1] * normal[1] + d[2] * normal[2];
+    d[0] -= along * normal[0];
+    d[1] -= along * normal[1];
+    d[2] -= along * normal[2];
+    return std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+}
+
+//------------------------------------------------------------------------------
+// Whether the cut-widget center (|origin|, on the cutting plane) lies inside
+// the opening polygon this clip just formed. The rim counts as inside.
+// The opening is the boundary loop that lies on the plane and whose centroid
+// is nearest |endPt|. Unknown when no such loop exists. Does not modify geometry
+// beyond building cell links.
+struct CutWidgetCenterCheck
+{
+    bool known = false;
+    bool inside = false;
+    double inPlaneDistance = 0.0;
+};
+
+static CutWidgetCenterCheck cutWidgetCenterInFormedFace(
+    vtkPolyData* pd, const double origin[3], const double normal[3], const double endPt[3])
+{
+    CutWidgetCenterCheck result;
+    if (!pd || pd->GetNumberOfPoints() == 0 || pd->GetNumberOfCells() == 0)
+    {
+        return result;
+    }
+
+    double bounds[6];
+    pd->GetBounds(bounds);
+    const double diag = std::sqrt((bounds[1] - bounds[0]) * (bounds[1] - bounds[0]) +
+        (bounds[3] - bounds[2]) * (bounds[3] - bounds[2]) +
+        (bounds[5] - bounds[4]) * (bounds[5] - bounds[4]));
+    const double onPlane = std::max(diag * 1e-5, 1e-9);
+
+    pd->BuildLinks();
+    std::map<vtkIdType, vtkIdType> nextPoint;
+    vtkNew<vtkIdList> cellPts;
+    vtkNew<vtkIdList> neighbors;
+    const vtkIdType nCells = pd->GetNumberOfCells();
+    for (vtkIdType cellId = 0; cellId < nCells; ++cellId)
+    {
+        pd->GetCellPoints(cellId, cellPts);
+        const vtkIdType npts = cellPts->GetNumberOfIds();
+        if (npts < 2)
+        {
+            continue;
+        }
+        for (vtkIdType i = 0; i < npts; ++i)
+        {
+            const vtkIdType a = cellPts->GetId(i);
+            const vtkIdType b = cellPts->GetId((i + 1) % npts);
+            neighbors->Reset();
+            pd->GetCellEdgeNeighbors(cellId, a, b, neighbors);
+            if (neighbors->GetNumberOfIds() == 0)
+            {
+                nextPoint[a] = b;
+            }
+        }
+    }
+    if (nextPoint.empty())
+    {
+        return result;
+    }
+
+    std::set<vtkIdType> unused;
+    for (const auto& edge : nextPoint)
+    {
+        unused.insert(edge.first);
+    }
+
+    double bestDist2 = std::numeric_limits<double>::infinity();
+    std::vector<double> bestFlat;
+    const int guardLimit = static_cast<int>(nextPoint.size()) + 2;
+    while (!unused.empty())
+    {
+        const vtkIdType start = *unused.begin();
+        std::vector<vtkIdType> loop;
+        vtkIdType current = start;
+        for (int guard = 0; guard < guardLimit; ++guard)
+        {
+            if (unused.find(current) == unused.end() && current != start)
+            {
+                break;
+            }
+            loop.push_back(current);
+            unused.erase(current);
+            const auto next = nextPoint.find(current);
+            if (next == nextPoint.end())
+            {
+                break;
+            }
+            current = next->second;
+            if (current == start)
+            {
+                break;
+            }
+        }
+        if (loop.size() < 3)
+        {
+            continue;
+        }
+
+        bool planar = true;
+        std::vector<double> flat;
+        flat.reserve(loop.size() * 3);
+        double cx = 0.0;
+        double cy = 0.0;
+        double cz = 0.0;
+        for (vtkIdType id : loop)
+        {
+            double p[3];
+            pd->GetPoint(id, p);
+            const double signedDistance = (p[0] - origin[0]) * normal[0] +
+                (p[1] - origin[1]) * normal[1] + (p[2] - origin[2]) * normal[2];
+            if (std::fabs(signedDistance) > onPlane)
+            {
+                planar = false;
+                break;
+            }
+            flat.push_back(p[0]);
+            flat.push_back(p[1]);
+            flat.push_back(p[2]);
+            cx += p[0];
+            cy += p[1];
+            cz += p[2];
+        }
+        if (!planar || flat.size() < 9)
+        {
+            continue;
+        }
+        const double inv = 3.0 / static_cast<double>(flat.size());
+        cx *= inv;
+        cy *= inv;
+        cz *= inv;
+        const double dx = cx - endPt[0];
+        const double dy = cy - endPt[1];
+        const double dz = cz - endPt[2];
+        const double dist2 = dx * dx + dy * dy + dz * dz;
+        if (dist2 < bestDist2)
+        {
+            bestDist2 = dist2;
+            bestFlat.swap(flat);
+        }
+    }
+    if (bestFlat.size() < 9)
+    {
+        return result;
+    }
+
+    const int nPts = static_cast<int>(bestFlat.size() / 3);
+    double polyBounds[6] = { bestFlat[0], bestFlat[0], bestFlat[1], bestFlat[1], bestFlat[2],
+        bestFlat[2] };
+    for (int i = 1; i < nPts; ++i)
+    {
+        const double* p = bestFlat.data() + 3 * i;
+        polyBounds[0] = std::min(polyBounds[0], p[0]);
+        polyBounds[1] = std::max(polyBounds[1], p[0]);
+        polyBounds[2] = std::min(polyBounds[2], p[1]);
+        polyBounds[3] = std::max(polyBounds[3], p[1]);
+        polyBounds[4] = std::min(polyBounds[4], p[2]);
+        polyBounds[5] = std::max(polyBounds[5], p[2]);
+    }
+
+    double query[3] = { origin[0], origin[1], origin[2] };
+    double planeNormal[3] = { normal[0], normal[1], normal[2] };
+    const int hit = vtkPolygon::PointInPolygon(query, nPts, bestFlat.data(), polyBounds, planeNormal);
+    if (hit < 0)
+    {
+        return result;
+    }
+
+    result.known = true;
+    if (hit == 1)
+    {
+        result.inside = true;
+        return result;
+    }
+
+    double minDist = std::numeric_limits<double>::infinity();
+    for (int i = 0; i < nPts; ++i)
+    {
+        const double* a = bestFlat.data() + 3 * i;
+        const double* b = bestFlat.data() + 3 * ((i + 1) % nPts);
+        minDist = std::min(minDist, inPlaneDistanceToSegment(origin, a, b, normal));
+    }
+    if (!(minDist > onPlane))
+    {
+        result.inside = true;
+        return result;
+    }
+    result.inside = false;
+    result.inPlaneDistance = minDist;
+    return result;
+}
+
+//------------------------------------------------------------------------------
 static bool ChoosePlateauDepth(const std::vector<double>& areas, int* depthOut, int* stuckOut)
 {
     double amin = std::numeric_limits<double>::infinity();
@@ -1301,6 +1524,19 @@ int vtkCGALVesselEndClipper::RequestData(
                 << " pts). Uncheck this endpoint if the result is wrong.");
         }
 
+        // Informational only: the widget center is the plane origin. Outside the
+        // opening polygon does not change this clip.
+        {
+            const CutWidgetCenterCheck center = cutWidgetCenterInFormedFace(
+                clipped.mesh, clips[i].origin, clips[i].normal, clips[i].endPt);
+            if (center.known && !center.inside)
+            {
+                vtkWarningMacro("Endpoint " << (i + 1)
+                    << ": cut widget center is outside the formed cut face (in-plane distance "
+                    << center.inPlaneDistance << ").");
+            }
+        }
+
         currentMesh->DeepCopy(clipped.mesh);
 
         if (this->CapEndpoints)
@@ -1584,11 +1820,11 @@ void vtkCGALVesselEndClipper::ScanCheckedTangentDepths()
     };
     std::vector<ScanHit> hits(checked.size());
     std::mutex copyMutex;
-    std::vector<std::thread> threads;
-    threads.reserve(checked.size());
-    for (size_t job = 0; job < checked.size(); ++job)
-    {
-        threads.emplace_back([vesselMesh, &copyMutex, &checked, &hits, job]() {
+    std::atomic<size_t> nextJob{ 0 };
+    const auto scanEndpoints = [&]() {
+        for (size_t job = nextJob.fetch_add(1, std::memory_order_relaxed); job < checked.size();
+             job = nextJob.fetch_add(1, std::memory_order_relaxed))
+        {
             hits[job].id = checked[job].id;
             try
             {
@@ -1637,14 +1873,30 @@ void vtkCGALVesselEndClipper::ScanCheckedTangentDepths()
                 hits[job].depth = 0;
                 hits[job].stuck = 0;
             }
-        });
-    }
-    for (std::thread& thread : threads)
-    {
-        if (thread.joinable())
-        {
-            thread.join();
         }
+    };
+
+    // Include the caller, even when the hardware thread count is unknown.
+    const size_t workerCount = std::min<size_t>(
+        checked.size(), std::max(1u, std::thread::hardware_concurrency()));
+    std::vector<std::future<void>> workers;
+    workers.reserve(workerCount - 1);
+    for (size_t worker = 1; worker < workerCount; ++worker)
+    {
+        try
+        {
+            workers.emplace_back(std::async(std::launch::async, scanEndpoints));
+        }
+        catch (const std::exception&)
+        {
+            // The caller and any workers that started will finish the queue.
+            break;
+        }
+    }
+    scanEndpoints();
+    for (auto& worker : workers)
+    {
+        worker.get();
     }
 
     std::ostringstream result;

@@ -25,7 +25,7 @@ class vtkSMPropertyGroup;
  * on the plane. Camera distance follows the opening size so the cut fills
  * about 60% of the shorter side of the view.
  * The view object name is SHYXEndClipperEndpointTable.
- * Scan Tangent Depths scans every checked row on its own thread. Each thread
+ * Scan Tangent Depths scans checked rows in parallel. Each scan
  * clips only that opening, with the plane origin fixed on the leaf, and writes
  * the plateau-start depth back into the row. Apply after the scan to clip.
  */

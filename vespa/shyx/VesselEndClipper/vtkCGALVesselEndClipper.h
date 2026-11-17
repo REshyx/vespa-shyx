@@ -20,6 +20,10 @@
  * A valid InteractiveCutPacked string replaces every endpoint's plane, so those
  * per-endpoint values are not used while it matches the endpoint count.
  *
+ * After each successful clip, a warning is issued when the plane origin (the
+ * cut widget center) lies outside the opening polygon on that plane. The rim
+ * counts as inside. The clip result is unchanged.
+ *
  * Output polydata (port 0) carries cell-data array \c EndpointIndex when
  * CapEndpoints is on: each triangle introduced by CGAL hole filling at
  * endpoint \e k (1-based: first leaf is 1, second is 2, ...) is tagged with
@@ -191,8 +195,8 @@ public:
     vtkGetStringMacro(OutputMessage);
 
     /**
-     * Scan tangent depth for every checked endpoint. Each checked endpoint
-     * runs on its own thread and clips only that opening; the plane origin
+     * Scan tangent depth for checked endpoints in parallel. Each scan clips
+     * only that opening; the plane origin
      * stays on the leaf. Depth runs from 1 through min(10, the edge count to
      * the first skeleton node whose degree is not 2). The kept depth is the
      * smallest one whose opening area is within 0.5% of that endpoint's

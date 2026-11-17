@@ -42,7 +42,7 @@
 | <img src="SHYX_Point_Extrude.png" width="72" alt="SHYX_Point_Extrude.png"> | `SHYX_Point_Extrude.png` | 128×128 PNG | qrc 另作 `SHYX_Extrude.png` |
 | <img src="SHYX_Radius_Neighbor_Count.png" width="72" alt="SHYX_Radius_Neighbor_Count.png"> | `SHYX_Radius_Neighbor_Count.png` | 128×128 PNG |  |
 | <img src="SHYX_Repair_Degeneracies.png" width="72" alt="SHYX_Repair_Degeneracies.png"> | `SHYX_Repair_Degeneracies.png` | 128×128 PNG |  |
-| <img src="SHYX_Selection_Extrude.png" width="72" alt="SHYX_Selection_Extrude.png"> | `SHYX_Selection_Extrude.png` | 128×128 PNG |  |
+| <img src="SHYX_Selection_Extrude.png" width="72" alt="SHYX_Selection_Extrude.png"> | `SHYX_Selection_Extrude.png` | 128×128 PNG | qrc 作 `SHYX_Selection_Append_Patches.png` |
 | <img src="SHYX_Selection_Fill_Alpha_Reunion.png" width="72" alt="SHYX_Selection_Fill_Alpha_Reunion.png"> | `SHYX_Selection_Fill_Alpha_Reunion.png` | 128×128 PNG |  |
 | <img src="SHYX_Shape_Smoothing.png" width="72" alt="SHYX_Shape_Smoothing.png"> | `SHYX_Shape_Smoothing.png` | 128×128 PNG |  |
 | <img src="SHYX_Skeleton_Extraction.png" width="72" alt="SHYX_Skeleton_Extraction.png"> | `SHYX_Skeleton_Extraction.png` | 128×128 PNG | 未进 qrc |
@@ -120,4 +120,4 @@
 | :---: | --- | --- | --- |
 | <img src="SHYX_Vascular_fluent_set.png" width="160" alt="SHYX_Vascular_fluent_set.png"> | `SHYX_Vascular_fluent_set.png` | 1536×1024 PNG | 血管 fluent 拼图源，未进 qrc |
 
-另外：`VESPAIcons.qrc` 里 `SHYX_Selection_Append_Patches.png` 与 `SHYX_Selection_Extrude.png` 共用 `SHYX_Selection_Extrude.png`；`SHYX_Extrude.png` 共用 `SHYX_Point_Extrude.png`；`SHYX_Image_Morphology.png` 与 `SHYX_Image_AntiAlias.png` 共用 `SHYX_Density_Based_Volume_Sampler.png`。
+另外：`VESPAIcons.qrc` 里 `SHYX_Selection_Append_Patches.png` 用 `SHYX_Selection_Extrude.png`；`SHYX_Extrude.png` 共用 `SHYX_Point_Extrude.png`；`SHYX_Image_Morphology.png` 与 `SHYX_Image_AntiAlias.png` 共用 `SHYX_Density_Based_Volume_Sampler.png`。

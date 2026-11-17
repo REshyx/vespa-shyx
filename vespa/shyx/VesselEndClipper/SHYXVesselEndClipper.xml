@@ -210,8 +210,7 @@
                 command="ScanCheckedTangentDepths"
                 panel_visibility="never">
         <Documentation>
-          Scan tangent depth for every checked endpoint. Each checked endpoint runs on its
-          own thread and clips only that opening. The plane origin stays on the leaf. Depth
+          Scan tangent depth for checked endpoints in parallel. Each scan clips only its opening. The plane origin stays on the leaf. Depth
           runs from 1 through min(10, edges to the first skeleton node whose degree is not 2).
           The kept depth is the smallest one whose opening area is within 0.5% of that
           endpoint's minimum. The result is read from TangentDepthScanResult. This does not

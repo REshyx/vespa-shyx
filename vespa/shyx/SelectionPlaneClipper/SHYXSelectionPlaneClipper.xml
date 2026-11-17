@@ -66,7 +66,7 @@
           command="SetSelectionCellArrayName" number_of_elements="1" default_values="">
         <Documentation>
           If Selection is empty: name of a cell data array on Input. Cells are selected when value
-          is greater than 0.5 (float) or non-zero (integer types), same as SHYX Selection Extrude.
+          is greater than 0.5 (float) or non-zero (integer types).
         </Documentation>
       </StringVectorProperty>
 

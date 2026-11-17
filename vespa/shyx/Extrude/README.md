@@ -1,11 +1,12 @@
 # SHYX Extrude
 
-菜单 **SHYX Extrude**（`vtkSHYXExtrudeFilter`）。接替原来的 **SHYX Point Extrude**。连通块选区挤出仍用旁边的 [Selection Extrude](../SelectionExtrude/README.md)。
+菜单 **SHYX Extrude**（`vtkSHYXExtrudeFilter`）。接替原来的 **SHYX Point Extrude** 和 **SHYX Selection Extrude**。
 
 ## Type
 
 - **Point**：沿**顶点法线**（或点矢量数组），顶点共享。只有 Output Front 时原地挪点（子集边界会拉邻面）。打开 Side 或 Back 后改成连通块：选区顶点复制一份做帽，外圈一圈侧壁，沿点法线。
-- **Avoid Intersection**（仅 Point，默认关）：每个面沿面法线平移，顶点取这些偏移平面的交点。帽面翻过去、面积塌掉，或位移撞上不相邻的输入面时，把该顶点缩短，所以凹区和细缝里的实际厚度可以小于 Extrusion Distance。勾选后 Use Normals 和 Direction Array 不参与；选中面的每个顶点都会动，包括只开 Front 的原地挤出。
+- **Average Normals**（仅 Point，默认关）：选中面的面积加权平均法线，所有选中顶点用同一条方向。场数据 **`SHYX_Extrude_AvgNormal`** 是翻转前的单位平均法线。勾选后 Use Normals 和 Direction Array 不参与。这是原来 Selection Extrude 的平均法线：要对上那一版开口壳体，打开 Use Selection、Output Front、Output Side，关掉 Output Back。旧的逐顶点法线是整网 `vtkPolyDataNormals`（Use Normals），不是只从选中三角形累加。
+- **Avoid Intersection**（仅 Point，默认关）：每个面沿面法线平移，顶点取这些偏移平面的交点。帽面翻过去、面积塌掉，或位移撞上不相邻的输入面时，把该顶点缩短，所以凹区和细缝里的实际厚度可以小于 Extrusion Distance。成功时忽略 Average Normals；失败则退回平均法线、点法线或方向数组。选中面的每个顶点都会动，包括只开 Front 的原地挤出。
 - **Poly**：每个选中多边形沿**面法线**独立挤出（每面一套顶点，鳞片/刺猬）。Side 把每条棱接到原网格顶点；相邻选中面之间是缝。
 
 ## Output Front / Side / Back

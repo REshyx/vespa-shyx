@@ -31,14 +31,14 @@ public:
   void PrintSelf(ostream& os, vtkIndent indent) override;
 
   /**
-   * Selection input (port 1): vtkSelection, same pattern as SHYX Selection Extrude / Region Fairing
+   * Selection input (port 1): vtkSelection, same pattern as SHYX Extrude / Region Fairing
    * (ParaView Selection port with Copy Active Selection).
    */
   void SetSourceConnection(vtkAlgorithmOutput* algOutput);
 
   /**
    * When port 1 has no usable vtkSelection, optional cell data array on port 0: a cell is treated
-   * as selected if scalar &gt; 0.5 or integral non-zero (same as Selection Extrude).
+   * as selected if scalar &gt; 0.5 or integral non-zero.
    */
   vtkSetStringMacro(SelectionCellArrayName);
   vtkGetStringMacro(SelectionCellArrayName);

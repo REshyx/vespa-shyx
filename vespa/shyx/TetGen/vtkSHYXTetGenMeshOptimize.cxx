@@ -223,7 +223,15 @@ int vtkSHYXTetGenMeshOptimize::RequestData(
     }
     len += std::snprintf(sw + len, 8, "Q");
 
-    tetrahedralize(sw, &in, &out, nullptr, nullptr);
+    try
+    {
+        tetrahedralize(sw, &in, &out, nullptr, nullptr);
+    }
+    catch (int code)
+    {
+        vtkErrorMacro("TetGen failed with error code " << code << ". Check the input mesh.");
+        return 0;
+    }
 
     if (out.numberoftetrahedra == 0)
     {

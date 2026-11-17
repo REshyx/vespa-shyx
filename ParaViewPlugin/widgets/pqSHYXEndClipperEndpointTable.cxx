@@ -1169,7 +1169,7 @@ void pqSHYXEndClipperEndpointTable::refreshScanButton()
         return;
     }
     const QString scanTip = tr(
-        "Scan every checked endpoint on its own thread. Each thread clips only that opening, "
+        "Scan every checked endpoint in parallel. Each scan clips only that opening, "
         "with the plane origin fixed on the leaf, from depth 1 up to the first branch point or 10. "
         "The depth kept is the start of the 0.5% area plateau. Apply afterwards to clip.");
     if (this->interactiveOverrideActive())

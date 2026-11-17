@@ -4,8 +4,8 @@
                  class="vtkSHYXExtrudeFilter"
                  label="SHYX Extrude">
       <Documentation
-          long_help="Extrudes vtkPolyData as Point (shared vertices along point normals or a point vector array) or Poly (each polygon independently along its face normal, unique vertices per face). Avoid Intersection (Point only, off by default) places vertices on offset face planes and shortens any that would invert, collapse, or hit a non-adjacent part of the input. Use Selection and Use Mask Array are independent and off by default: off means that input does not restrict the region (all). Either, both (intersection), or neither (whole mesh). Invert flips the combined set. Output Front / Side / Back are independent: Front is the cap; Side is walls (Point: one ring on the patch boundary; Poly: every scale edge back to the original vertices); Back keeps the original selected faces (reversed when Front is also on). Point with only Front on is in-place displacement (a subset stretches neighboring faces). Creating the filter still copies the Input's active selection into the Selection widget so turning Use Selection on does not require Copy Active Selection unless the pick changed."
-          short_help="SHYX Extrude: Point or Poly; Front/Side/Back. Use Selection and Use Mask Array off = all."/>
+          long_help="Extrudes vtkPolyData as Point (shared vertices along point normals, one area-weighted average normal, or a point vector array) or Poly (each polygon independently along its face normal, unique vertices per face). Average Normals (Point only, off by default) moves every selected vertex by the same area-weighted average of the selected face normals and writes field data SHYX_Extrude_AvgNormal (unit average before Flip Direction). Replaces SHYX Selection Extrude: for that shell turn on Use Selection, Output Front, and Output Side, and leave Output Back off. Avoid Intersection (Point only, off by default) places vertices on offset face planes and shortens any that would invert, collapse, or hit a non-adjacent part of the input; it ignores Average Normals when it succeeds. Use Selection and Use Mask Array are independent and off by default: off means that input does not restrict the region (all). Either, both (intersection), or neither (whole mesh). Invert flips the combined set. Output Front / Side / Back are independent: Front is the cap; Side is walls (Point: one ring on the patch boundary; Poly: every scale edge back to the original vertices); Back keeps the original selected faces (reversed when Front is also on). Point with only Front on is in-place displacement (a subset stretches neighboring faces). Creating the filter still copies the Input's active selection into the Selection widget so turning Use Selection on does not require Copy Active Selection unless the pick changed."
+          short_help="SHYX Extrude: Point or Poly; optional average normal; Front/Side/Back. Use Selection and Use Mask Array off = all."/>
 
       <InputProperty name="Input" command="SetInputConnection">
         <ProxyGroupDomain name="groups">
@@ -15,7 +15,7 @@
         <DataTypeDomain name="input_type">
           <DataType value="vtkPolyData"/>
         </DataTypeDomain>
-        <InputArrayDomain name="point_arrays" attribute_type="point" optional="1"/>
+        <InputArrayDomain name="point_arrays" attribute_type="point" number_of_components="3" optional="1"/>
         <InputArrayDomain name="mask_arrays" optional="1"/>
         <Documentation>Surface or polygonal vtkPolyData.</Documentation>
       </InputProperty>
@@ -134,6 +134,36 @@
         <Documentation>Negate the unit direction before applying distance.</Documentation>
       </IntVectorProperty>
 
+      <IntVectorProperty name="AverageNormals"
+                         label="Average Normals"
+                         command="SetAverageNormals"
+                         number_of_elements="1"
+                         default_values="0"
+                         animateable="0">
+        <BooleanDomain name="bool"/>
+        <Documentation>
+          Point type only. One area-weighted average of the selected face normals moves every
+          selected vertex. Field data SHYX_Extrude_AvgNormal stores that unit vector before Flip
+          Direction. Use Normals and Direction Array are ignored. Ignored when Avoid Intersection
+          succeeds. To match the old SHYX Selection Extrude shell: Use Selection on, Output Front
+          on, Output Side on, Output Back off.
+        </Documentation>
+        <Hints>
+          <PropertyWidgetDecorator type="CompositeDecorator">
+            <Expression type="and">
+              <PropertyWidgetDecorator type="GenericDecorator"
+                                       mode="visibility"
+                                       property="ExtrudeType"
+                                       value="0"/>
+              <PropertyWidgetDecorator type="GenericDecorator"
+                                       mode="visibility"
+                                       property="AvoidIntersection"
+                                       value="0"/>
+            </Expression>
+          </PropertyWidgetDecorator>
+        </Hints>
+      </IntVectorProperty>
+
       <IntVectorProperty name="AvoidIntersection"
                          label="Avoid Intersection"
                          command="SetAvoidIntersection"
@@ -145,7 +175,8 @@
           Point type only. Each face is offset along its normal and each vertex is placed on those
           planes. Inverted or collapsed faces are smoothed and shortened, and a vertex stops short
           of a non-adjacent hit on the input, so concave regions can end up shorter than Extrusion
-          Distance. Use Normals and Direction Array are ignored while this is on. Every vertex of a
+          Distance. Use Normals, Average Normals, and Direction Array are ignored while this succeeds.
+          Every vertex of a
           selected face moves, including the in-place (Front only) case.
         </Documentation>
         <Hints>
@@ -164,8 +195,8 @@
                          animateable="0">
         <BooleanDomain name="bool"/>
         <Documentation>
-          Point type: on = vtkPolyDataNormals; off = Direction Array. Ignored for Poly (face normals)
-          and while Avoid Intersection is on.
+          Point type: on = vtkPolyDataNormals; off = Direction Array. Ignored for Poly (face normals),
+          while Average Normals is on, and while Avoid Intersection is on.
         </Documentation>
         <Hints>
           <PropertyWidgetDecorator type="CompositeDecorator">
@@ -177,6 +208,10 @@
               <PropertyWidgetDecorator type="GenericDecorator"
                                        mode="visibility"
                                        property="AvoidIntersection"
+                                       value="0"/>
+              <PropertyWidgetDecorator type="GenericDecorator"
+                                       mode="visibility"
+                                       property="AverageNormals"
                                        value="0"/>
             </Expression>
           </PropertyWidgetDecorator>
@@ -197,8 +232,8 @@
           </RequiredProperties>
         </ArrayListDomain>
         <Documentation>
-          3-component point vector; required when Type is Point, Use Normals is off, and Avoid
-          Intersection is off.
+          3-component point vector; required when Type is Point, Use Normals is off, Average Normals
+          is off, and Avoid Intersection is off.
         </Documentation>
         <Hints>
           <PropertyWidgetDecorator type="CompositeDecorator">
@@ -210,6 +245,10 @@
               <PropertyWidgetDecorator type="GenericDecorator"
                                        mode="visibility"
                                        property="UseNormalsForDirection"
+                                       value="0"/>
+              <PropertyWidgetDecorator type="GenericDecorator"
+                                       mode="visibility"
+                                       property="AverageNormals"
                                        value="0"/>
               <PropertyWidgetDecorator type="GenericDecorator"
                                        mode="visibility"
@@ -408,6 +447,7 @@
       <PropertyGroup label="Distance and direction">
         <Property name="ExtrusionDistance"/>
         <Property name="FlipDirection"/>
+        <Property name="AverageNormals"/>
         <Property name="AvoidIntersection"/>
         <Property name="UseNormalsForDirection"/>
         <Property name="DirectionArrayName"/>

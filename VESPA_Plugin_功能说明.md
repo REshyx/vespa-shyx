@@ -71,7 +71,7 @@
 | SHYX Convex Hull | |
 | SHYX Resample Lines | 线网 LineMerge / Fuse / Sample 三步可独立开关；LineMerge 二叉树两两合并；短分支保留两端；输出点数组 Degree |
 | SHYX Disconnected Region Fuse | |
-| SHYX Selection Extrude / Extrude | Extrude 接替 Point Extrude：Point/Poly + Front/Side/Back |
+| SHYX Extrude | Point/Poly + Front/Side/Back；Average Normals 接替 Selection Extrude |
 | SHYX Selection Append Patches | 选区 / 管线 / box·sphere 抽出为 PDC patch |
 | SHYX Delete Selected Cells / Extract Selection / Flip Selected Cells Winding | Extract 按选区输出 PolyData 或 UnstructuredGrid，不强制 UG；Delete/Extract 均可 Invert Selection。三维视图里按 **Delete** 键会新建 Delete 并 Apply |
 | SHYX Selection: Fill, Alpha Wrap, Union | CGAL ≥ 5.5；Alpha/Offset 默认 0 = 选区 AABB 最长边 10% |
@@ -368,7 +368,7 @@ Python：`c = SHYXCameraAdjust(CameraNames='Front\nSide')` 后写 `CameraPositio
 | **Show Interactive Cut Planes** | bool | — | 交互切平面 widget（`shyx_endclipper_plane_handles`）。 |
 | **Endpoints to Clip** | 选择 | — | 选择要裁剪的端点。需先 Apply 以发现端点。 |
 
-**输出**：端口 0 = 裁剪后的网格；端口 1 = 裁剪平面可视化（位置与法向；首次显示默认 **Point Label**）。
+**输出**：端口 0 = 裁剪后的网格；端口 1 = 裁剪平面可视化（位置与法向；首次显示默认 **Point Label**）。切面 widget 中心（平面原点）不在这次形成的切面多边形内部时，Output Messages 打一条 warning，并给出平面内到边界的距离；只提示，不改变裁剪。
 
 ---
 
@@ -728,8 +728,7 @@ Python：`c = SHYXCameraAdjust(CameraNames='Front\nSide')` 后写 `CameraPositio
 | **SHYX Remesh With Endpoint** | Vascular 第 4 步；CGAL ≥ 6；与 Adaptive Remesher 同模块。**Anchor boundary size** 且 Protect 关时按 cell **EndpointIndex** 列出每个开口和各自的 Scale（第一列是开口编号），不再共用一个 Boundary size scale |
 | **SHYX Convex Hull** | 纯 VTK 凸包 |
 | **SHYX Resample Lines** | LineMerge / Fuse / Sample 三步独立开关（默认都开）；LineMerge 二叉树两两合并，把落在已有线上（容差 1e-4×包围盒最长边）的点并上去；Fuse 容差 1e-6×最长边；Sample Distance 默认 0.01×最长边；度≠2 为特征点；短于间距的分支只留两端；结束后写点数组 Degree |
-| **SHYX Selection Extrude** | 选区连通块挤出（共享帽顶点） |
-| **SHYX Extrude** | Point / Poly；Front/Side/Back；Use Selection 默认关；与 Threshold 独立（同时开则交集） |
+| **SHYX Extrude** | Point / Poly；Front/Side/Back；Average Normals（原 Selection Extrude 的整片平均法线）；Use Selection 默认关；与 Threshold 独立（同时开则交集） |
 | **SHYX Selection Append Patches** | 选区 / 管线几何 / box·sphere 进 PDC；不收未选父网格单元 |
 | **SHYX Delete / Flip Selected Cells** | 删单元 / 翻转绕向 |
 | **SHYX Selection: Fill, Alpha Wrap, Union** | CGAL ≥ 5.5；Alpha/Offset 默认 0 = 选区 AABB 最长边的 10%；Reset 按选区（`SHYXSelectionBoundsDomain`） |
