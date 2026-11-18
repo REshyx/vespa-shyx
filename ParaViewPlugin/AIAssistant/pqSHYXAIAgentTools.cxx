@@ -2304,6 +2304,9 @@ const ShyxExtra kShyxExtra[] = {
     "create (InitializationHelper)." },
   { "SHYXShapeSmoothing",
     "Three algorithms (MCF / Angle&Area / Fair). VESPA Shape Smoothing is MCF only. "
+    "SmoothingRegion 0 Whole Mesh (default), 1 Selected Cells. Choosing Selected Cells in "
+    "the UI automatically copies the active selection; Copy Active Selection refreshes it. "
+    "Scripts must set Selection explicitly. Selection boundaries and unselected vertices stay fixed. "
     "DetectFeatureEdges is OFF by default (no detect_sharp_edges / feature-mask constraints; "
     "port 1 empty)." },
   { "SHYXMeshSimplification",
@@ -2330,7 +2333,8 @@ const ShyxExtra kShyxExtra[] = {
     "IccNeighborhoodMode: 0 mesh rings (IccNeighborhoodRings, default 1 = incident faces) or "
     "1 Euclidean ball (IccBallRadius). Mutually exclusive. "
     "DetectFeatureEdges is OFF by default (no detect_sharp_edges / feature-mask constraints). "
-    "Properties panel ICC size histogram is a live pre-remesh preview (same widget as SHYXRemeshWithEndpoint). "
+    "Properties panel ICC size histogram is a pre-remesh preview (same widget as SHYXRemeshWithEndpoint). "
+    "Live refresh is on by default; uncheck it and click Refresh to update only on demand. "
     "SizingFieldScale multiplies the final ICC field after clamp / expansion / ScaleToRange "
     "(default 1; not re-clamped). "
     "Uniform target edge length: VESPA Isotropic Remesher." },
@@ -2358,7 +2362,9 @@ const ShyxExtra kShyxExtra[] = {
     "SizingFieldScale; expansion and scale-to-range do not overwrite them. "
     "Anchor ON and Protect ON: the opening stays frozen at its input edge length. "
     ">1 coarsens, <1 refines. "
-    "Expansion ratio <= 1 only rewrites the boundary vertices." },
+    "Expansion ratio <= 1 only rewrites the boundary vertices. "
+    "Properties panel ICC size histogram previews the pre-remesh wall sizing field. "
+    "Live refresh is on by default; uncheck it and click Refresh to update only on demand." },
   { "SHYXSkeletonExtraction",
     "Vascular step 1. Input must be watertight triangle mesh. Optional AppendCapEndpoints: "
     "cell EndpointIndex > 0 connected patches, area-weighted centroids joined to nearest "

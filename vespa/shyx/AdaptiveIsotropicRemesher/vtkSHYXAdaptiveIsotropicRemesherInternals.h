@@ -25,10 +25,8 @@
 #include <CGAL/Polygon_mesh_processing/compute_normal.h>
 #include <CGAL/Polygon_mesh_processing/detect_features.h>
 #include "custom_interpolated_corrected_curvatures.h"
-#include <CGAL/boost/graph/Face_filtered_graph.h>
 #include <CGAL/boost/graph/helpers.h>
 #include <CGAL/boost/graph/iterator.h>
-#include <CGAL/boost/graph/selection.h>
 #include <CGAL/property_map.h>
 
 #include <boost/property_map/property_map.hpp>
@@ -689,105 +687,6 @@ inline void ComputeIccClosedFormMeasuresForFace(const CGAL_Surface& mesh, CGAL_S
   mu2 = 0.5 * CGAL::to_double(CGAL::scalar_product(ui, CGAL::cross_product(uj, uk)));
 }
 
-namespace detail
-{
-template <typename FaceGraph>
-inline void RunIccFillVertexCurvatureScalars(FaceGraph& fg, std::size_t num_vertices,
-  const CGAL_Surface::Property_map<CGAL_Surface::Vertex_index, CGAL_Kernel::Vector_3>* vn_map,
-  const CGAL_Surface* vespa_dual_normal_property_host,
-  std::vector<double>& out_kmin, std::vector<double>& out_kmax,
-  std::vector<double>& out_kmean, std::vector<double>& out_kgauss,
-  double icc_ball_radius = -1.0, int icc_neighborhood_rings = 0)
-{
-  namespace pmp_sf = CGAL::Polygon_mesh_processing;
-  using Vertex_index = CGAL_Surface::Vertex_index;
-  using Point_3      = CGAL_Surface::Point;
-  using Kernel       = typename CGAL::Kernel_traits<Point_3>::Kernel;
-  using Principal    = vespa_shyx::Custom_principal_curvatures_and_directions<Kernel>;
-  using CTag         = CGAL::dynamic_vertex_property_t<Principal>;
-
-  auto curv_map = get(CTag(), fg);
-  const double radiusForIcc = (icc_neighborhood_rings >= 1) ? -1.0 : icc_ball_radius;
-  if (vn_map != nullptr)
-  {
-    vespa_shyx::custom_interpolated_corrected_curvatures(fg,
-      pmp_sf::parameters::vertex_principal_curvatures_and_directions_map(curv_map)
-        .vertex_normal_map(*vn_map)
-        .ball_radius(radiusForIcc),
-      vespa_dual_normal_property_host, icc_neighborhood_rings);
-  }
-  else
-  {
-    vespa_shyx::custom_interpolated_corrected_curvatures(fg,
-      pmp_sf::parameters::vertex_principal_curvatures_and_directions_map(curv_map)
-        .ball_radius(radiusForIcc),
-      vespa_dual_normal_property_host, icc_neighborhood_rings);
-  }
-
-  for (Vertex_index v : vertices(fg))
-  {
-    const std::size_t i = static_cast<std::size_t>(v.idx());
-    if (i >= num_vertices)
-    {
-      continue;
-    }
-    const Principal vc = get(curv_map, v);
-    const double km = CGAL::to_double(vc.min_curvature);
-    const double kM = CGAL::to_double(vc.max_curvature);
-    out_kmin[i]    = km;
-    out_kmax[i]    = kM;
-    out_kmean[i]   = 0.5 * (km + kM);
-    out_kgauss[i]  = km * kM;
-  }
-}
-} // namespace detail
-
-/**
- * Vertex ICC principal curvatures (custom_interpolated_corrected_curvatures fork), using optional
- * `v:vespa_icc_normal` when @a vn_map is non-null; dual-region maps on @a mesh drive per-face corner
- * normals when present, and per-vertex aggregates ignore masked faces. Domain matches
- * FeatureAwareAdaptiveSizingField: whole mesh unless
- * @a patch_domain with non-empty @a patchFaces (expanded 1-ring patch). Vertices outside the
- * Face_filtered_graph patch remain NaN.
- */
-inline void ComputeIccVertexCurvatureScalars(CGAL_Surface& mesh, bool patch_domain,
-  const std::vector<CGAL_Surface::Face_index>& patchFaces,
-  const CGAL_Surface::Property_map<CGAL_Surface::Vertex_index, CGAL_Kernel::Vector_3>* vn_map,
-  std::vector<double>& out_kmin, std::vector<double>& out_kmax,
-  std::vector<double>& out_kmean, std::vector<double>& out_kgauss,
-  double icc_ball_radius = -1.0, int icc_neighborhood_rings = 0)
-{
-  using Face_index = CGAL_Surface::Face_index;
-  const std::size_t nv = mesh.number_of_vertices();
-  const double nan = std::numeric_limits<double>::quiet_NaN();
-  out_kmin.assign(nv, nan);
-  out_kmax.assign(nv, nan);
-  out_kmean.assign(nv, nan);
-  out_kgauss.assign(nv, nan);
-
-  if (!patch_domain || patchFaces.empty() || patchFaces.size() == mesh.number_of_faces())
-  {
-    detail::RunIccFillVertexCurvatureScalars(mesh, nv, vn_map, &mesh, out_kmin, out_kmax, out_kmean,
-      out_kgauss, icc_ball_radius, icc_neighborhood_rings);
-    return;
-  }
-
-  std::vector<Face_index> sel(patchFaces.begin(), patchFaces.end());
-  auto is_sel = get(CGAL::dynamic_face_property_t<bool>(), mesh);
-  for (Face_index f : faces(mesh))
-  {
-    put(is_sel, f, false);
-  }
-  for (Face_index f : patchFaces)
-  {
-    put(is_sel, f, true);
-  }
-  CGAL::expand_face_selection(sel, mesh, 1, is_sel, std::back_inserter(sel));
-  CGAL::Face_filtered_graph<CGAL_Surface> ffg(mesh, sel);
-  detail::RunIccFillVertexCurvatureScalars(ffg, nv, vn_map, &mesh, out_kmin, out_kmax, out_kmean,
-    out_kgauss, icc_ball_radius, icc_neighborhood_rings);
-}
-
 template <typename EdgeBoolMap>
 inline void MarkFeatureEdgeByVertices(CGAL_Surface& sm, EdgeBoolMap featureEdges,
   CGAL_Surface::Vertex_index va, CGAL_Surface::Vertex_index vb)
@@ -800,107 +699,6 @@ inline void MarkFeatureEdgeByVertices(CGAL_Surface& sm, EdgeBoolMap featureEdges
       return;
     }
   }
-}
-
-struct EdgeKeyHash
-{
-  size_t operator()(std::pair<vtkIdType, vtkIdType> k) const noexcept
-  {
-    return (static_cast<size_t>(k.first) << 32) ^ static_cast<size_t>(k.second);
-  }
-};
-using EdgeCellMap =
-  std::unordered_map<std::pair<vtkIdType, vtkIdType>, std::vector<vtkIdType>, EdgeKeyHash>;
-
-inline void BuildEdgeCells(vtkPolyData* pd, EdgeCellMap& edgeCells)
-{
-  vtkIdType npts;
-  const vtkIdType* pids;
-  const vtkIdType nCells = pd->GetNumberOfCells();
-  edgeCells.reserve(static_cast<size_t>(nCells) * 2);
-  for (vtkIdType cid = 0; cid < nCells; ++cid)
-  {
-    pd->GetCellPoints(cid, npts, pids);
-    for (vtkIdType a = 0; a < npts; ++a)
-    {
-      vtkIdType u = pids[a];
-      vtkIdType v = pids[(a + 1) % npts];
-      if (u > v)
-      {
-        std::swap(u, v);
-      }
-      edgeCells[{ u, v }].push_back(cid);
-    }
-  }
-}
-
-template <typename Callback>
-inline void ForEachSelectionBoundaryEdge(
-  vtkPolyData* pd, const std::set<vtkIdType>& selected, Callback cb)
-{
-  if (!pd || selected.empty())
-  {
-    return;
-  }
-  EdgeCellMap edgeCells;
-  BuildEdgeCells(pd, edgeCells);
-  const vtkIdType nPts = pd->GetNumberOfPoints();
-  for (auto& kv : edgeCells)
-  {
-    auto& ids = kv.second;
-    std::sort(ids.begin(), ids.end());
-    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
-
-    const vtkIdType pu = kv.first.first;
-    const vtkIdType pv = kv.first.second;
-    if (pu < 0 || pv < 0 || pu >= nPts || pv >= nPts)
-    {
-      continue;
-    }
-
-    bool boundary = false;
-    if (ids.size() == 2)
-    {
-      const bool s0 = selected.count(ids[0]) != 0u;
-      const bool s1 = selected.count(ids[1]) != 0u;
-      boundary = (s0 != s1);
-    }
-    else if (ids.size() == 1)
-    {
-      boundary = (selected.count(ids[0]) != 0u);
-    }
-    if (boundary)
-    {
-      cb(pu, pv);
-    }
-  }
-}
-
-template <typename EdgeBoolMap>
-inline void AddSelectionBoundaryUsingVtkTopology(vtkObject* logger, vtkPolyData* pd, CGAL_Surface& sm,
-  EdgeBoolMap featureEdges, const std::set<vtkIdType>& selected)
-{
-  if (!pd || selected.empty())
-  {
-    return;
-  }
-  if (static_cast<size_t>(sm.number_of_vertices()) !=
-      static_cast<size_t>(pd->GetNumberOfPoints()))
-  {
-    if (logger)
-    {
-      vtkWarningWithObjectMacro(logger,
-        << "Selection boundary constraints skipped: VTK point count does not match CGAL vertex "
-           "count (expected identical topology to port 0 input used for remesh).");
-    }
-    return;
-  }
-
-  ForEachSelectionBoundaryEdge(pd, selected, [&](vtkIdType pu, vtkIdType pv) {
-    const CGAL_Surface::Vertex_index va(static_cast<std::size_t>(pu));
-    const CGAL_Surface::Vertex_index vb(static_cast<std::size_t>(pv));
-    MarkFeatureEdgeByVertices(sm, featureEdges, va, vb);
-  });
 }
 
 template <typename EdgeBoolMapFull, typename EdgeBoolMapPatch>

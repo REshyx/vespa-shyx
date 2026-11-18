@@ -313,7 +313,7 @@
       </PropertyGroup>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Image_Morphology.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Image_Morphology.svg"/>
       </Hints>
     </SourceProxy>
   </ProxyGroup>

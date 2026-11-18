@@ -7,7 +7,10 @@
 #include <vtkCellData.h>
 #include <vtkCellType.h>
 #include <vtkDataArray.h>
+#include <vtkDataSet.h>
+#include <vtkExtractSelection.h>
 #include <vtkIdList.h>
+#include <vtkIdTypeArray.h>
 #include <vtkInformation.h>
 #include <vtkInformationVector.h>
 #include <vtkNew.h>
@@ -15,9 +18,11 @@
 #include <vtkPointData.h>
 #include <vtkPoints.h>
 #include <vtkPolyData.h>
+#include <vtkSelection.h>
 
 #include <CGAL/boost/graph/helpers.h>
 #include <CGAL/Polygon_mesh_processing/angle_and_area_smoothing.h>
+#include <CGAL/Polygon_mesh_processing/connected_components.h>
 #include <CGAL/Polygon_mesh_processing/detect_features.h>
 #include <CGAL/Polygon_mesh_processing/fair.h>
 #include <CGAL/Polygon_mesh_processing/smooth_shape.h>
@@ -497,12 +502,42 @@ double InputBBoxLongestEdge(vtkPolyData* pd)
   return std::max({ bbox.GetLength(0), bbox.GetLength(1), bbox.GetLength(2) });
 }
 
+std::vector<vtkIdType> ExtractSelectedCellIds(vtkPolyData* input, vtkSelection* selection)
+{
+  if (!selection || selection->GetNumberOfNodes() == 0)
+  {
+    return {};
+  }
+
+  vtkNew<vtkExtractSelection> extract;
+  extract->SetInputData(0, input);
+  extract->SetInputData(1, selection);
+  extract->Update();
+
+  auto* selected = vtkDataSet::SafeDownCast(extract->GetOutputDataObject(0));
+  auto* ids = selected ? vtkIdTypeArray::SafeDownCast(
+    selected->GetCellData()->GetArray("vtkOriginalCellIds")) : nullptr;
+  std::vector<vtkIdType> cellIds;
+  if (ids)
+  {
+    cellIds.reserve(static_cast<size_t>(selected->GetNumberOfCells()));
+    for (vtkIdType i = 0; i < selected->GetNumberOfCells(); ++i)
+    {
+      if (selected->GetCellType(i) == VTK_TRIANGLE)
+      {
+        cellIds.push_back(ids->GetValue(i));
+      }
+    }
+  }
+  return cellIds;
+}
+
 } // namespace
 
 //------------------------------------------------------------------------------
 vtkSHYXShapeSmoothing::vtkSHYXShapeSmoothing()
 {
-  this->SetNumberOfInputPorts(1);
+  this->SetNumberOfInputPorts(2);
   this->SetNumberOfOutputPorts(2);
 }
 
@@ -510,6 +545,18 @@ vtkSHYXShapeSmoothing::vtkSHYXShapeSmoothing()
 vtkSHYXShapeSmoothing::~vtkSHYXShapeSmoothing()
 {
   this->SetFeatureMaskArrayName(nullptr);
+}
+
+//------------------------------------------------------------------------------
+int vtkSHYXShapeSmoothing::FillInputPortInformation(int port, vtkInformation* info)
+{
+  if (port == 1)
+  {
+    info->Set(vtkAlgorithm::INPUT_REQUIRED_DATA_TYPE(), "vtkSelection");
+    info->Set(vtkAlgorithm::INPUT_IS_OPTIONAL(), 1);
+    return 1;
+  }
+  return this->Superclass::FillInputPortInformation(port, info);
 }
 
 //------------------------------------------------------------------------------
@@ -527,6 +574,7 @@ int vtkSHYXShapeSmoothing::FillOutputPortInformation(int port, vtkInformation* i
 void vtkSHYXShapeSmoothing::PrintSelf(ostream& os, vtkIndent indent)
 {
   this->Superclass::PrintSelf(os, indent);
+  os << indent << "SmoothingRegion: " << this->SmoothingRegion << std::endl;
   os << indent << "SmoothingMethod: " << this->SmoothingMethod << std::endl;
   os << indent << "NumberOfIterations: " << this->NumberOfIterations << std::endl;
   os << indent << "ProtectAngle: " << this->ProtectAngle << std::endl;
@@ -563,6 +611,27 @@ int vtkSHYXShapeSmoothing::RequestData(
     return 0;
   }
 
+  const bool selectedCells = this->SmoothingRegion == SELECTED_CELLS;
+  std::vector<vtkIdType> selectedCellIds;
+  if (selectedCells)
+  {
+    auto* selection = this->GetNumberOfInputConnections(1) > 0
+      ? vtkSelection::GetData(inputVector[1]) : nullptr;
+    selectedCellIds = ExtractSelectedCellIds(input, selection);
+    if (selectedCellIds.empty())
+    {
+      vtkWarningMacro("Selected Cells: the selection contains no triangles. Mesh is unchanged.");
+      output->ShallowCopy(input);
+      outputFeatures->Initialize();
+      return 1;
+    }
+    if (input->GetNumberOfCells() != input->GetNumberOfPolys() || input->GetMaxCellSize() != 3)
+    {
+      vtkErrorMacro("Selected Cells requires triangulated polydata.");
+      return 0;
+    }
+  }
+
   if (this->NumberOfIterations < 1 && this->SmoothingMethod != FAIR)
   {
     vtkErrorMacro("NumberOfIterations must be >= 1, got " << this->NumberOfIterations);
@@ -576,7 +645,8 @@ int vtkSHYXShapeSmoothing::RequestData(
 
   std::unique_ptr<vtkCGALHelper::Vespa_surface> cgalMesh =
     std::make_unique<vtkCGALHelper::Vespa_surface>();
-  if (!vtkCGALHelper::toCGAL(input, cgalMesh.get(), nullptr))
+  std::vector<Graph_Faces> vtkCellToCgalFace;
+  if (!vtkCGALHelper::toCGAL(input, cgalMesh.get(), selectedCells ? &vtkCellToCgalFace : nullptr))
   {
     vtkErrorMacro("Failed to convert input vtkPolyData to a CGAL surface mesh (triangulated "
                   "polydata is required).");
@@ -591,9 +661,6 @@ int vtkSHYXShapeSmoothing::RequestData(
     return 1;
   }
 
-  // Master switch: when off, sharp-edge / feature-mask sources do not contribute any
-  // constraint to the smoother (A+B suppressed). vtkSHYXShapeSmoothing has no vtkSelection
-  // input (no C source), so featureEdges and vertexConstrained stay empty in that case.
   const bool detectFeatures = this->DetectFeatureEdges;
 
   // Threshold-based feature mask, evaluated on the input (same convention as AIR).
@@ -679,6 +746,64 @@ int vtkSHYXShapeSmoothing::RequestData(
     const double anchorTolSq = std::max(1e-36, anchorTolL * anchorTolL);
     MarkVerticesNearAnchorPoints(sm, vertexConstrained, anchorPoints, anchorTolSq);
 
+    std::vector<Graph_Faces> selectedFaces;
+    if (selectedCells)
+    {
+      // Keep the feature diagnostic focused on feature edges and anchors.
+      FillFeatureDiagnosticPolyData(sm, featureEdges, vertexConstrained, outputFeatures);
+
+      std::vector<char> faceInSelection(sm.number_of_faces(), 0);
+      selectedFaces.reserve(selectedCellIds.size());
+      for (vtkIdType cellId : selectedCellIds)
+      {
+        const auto face = vtkCellToCgalFace.at(static_cast<size_t>(cellId));
+        faceInSelection[face.idx()] = 1;
+        selectedFaces.push_back(face);
+      }
+
+      bool hasMovableVertex = false;
+      std::vector<Graph_Verts> isolatedVertices;
+      for (const auto v : sm.vertices())
+      {
+        if (boost::get(vertexConstrained, v))
+        {
+          continue;
+        }
+        const auto start = sm.halfedge(v);
+        if (start == CGAL_Surface::null_halfedge())
+        {
+          isolatedVertices.push_back(v);
+          boost::put(vertexConstrained, v, true);
+          continue;
+        }
+        bool inside = true;
+        for (const auto h : halfedges_around_target(start, sm))
+        {
+          if (sm.is_border(h) || !faceInSelection[sm.face(h).idx()])
+          {
+            inside = false;
+            break;
+          }
+        }
+        boost::put(vertexConstrained, v, !inside);
+        hasMovableVertex |= inside;
+      }
+      if (!hasMovableVertex)
+      {
+        vtkWarningMacro("Selected Cells: the selection has no movable vertices. Mesh is unchanged.");
+        output->ShallowCopy(input);
+        return 1;
+      }
+      if (this->SmoothingMethod == SHAPE_MCF)
+      {
+        // The MCF matrix needs every solver vertex to belong to at least one face.
+        for (const auto v : isolatedVertices)
+        {
+          sm.remove_vertex(v);
+        }
+      }
+    }
+
     // Dispatch to the selected algorithm.
     if (this->SmoothingMethod == SHAPE_MCF)
     {
@@ -686,7 +811,7 @@ int vtkSHYXShapeSmoothing::RequestData(
       // curvature_flow_impl::init_smoothing() unless the mesh is closed AND there is at most one
       // constrained vertex. Detect both cases so the user is not left wondering why a "pipe"
       // (open boundary) keeps shrinking with ShapeDoScale = ON.
-      if (this->ShapeDoScale)
+      if (this->ShapeDoScale && !selectedCells)
       {
         const bool meshClosed = CGAL::is_closed(sm);
         std::size_t nbConstrained = 0;
@@ -720,10 +845,13 @@ int vtkSHYXShapeSmoothing::RequestData(
         }
       }
 
+      // CGAL sizes its linear system for the whole mesh even with a partial face range.
+      // Passing all faces gives fixed exterior vertices their identity rows. Every movable
+      // vertex has its full one-ring inside the selection, so its coefficients are local.
       pmp::smooth_shape(sm, this->ShapeTimeStep,
         pmp::parameters::number_of_iterations(static_cast<unsigned int>(this->NumberOfIterations))
           .vertex_is_constrained_map(vertexConstrained)
-          .do_scale(this->ShapeDoScale));
+          .do_scale(this->ShapeDoScale && !selectedCells));
     }
     else if (this->SmoothingMethod == ANGLE_AND_AREA)
     {
@@ -737,15 +865,23 @@ int vtkSHYXShapeSmoothing::RequestData(
         vtkWarningMacro("angle_and_area_smoothing: both angle and area smoothing are disabled "
                         "(or area is unavailable). Mesh is unchanged.");
       }
-      pmp::angle_and_area_smoothing(sm,
+      const auto params =
         pmp::parameters::number_of_iterations(static_cast<unsigned int>(this->NumberOfIterations))
           .use_angle_smoothing(this->UseAngleSmoothing)
           .use_area_smoothing(effectiveUseArea)
           .use_safety_constraints(this->UseSafetyConstraints)
-          .use_Delaunay_flips(this->UseDelaunayFlips)
+          .use_Delaunay_flips(this->UseDelaunayFlips && !selectedCells)
           .do_project(this->DoProject)
           .vertex_is_constrained_map(vertexConstrained)
-          .edge_is_constrained_map(featureEdges));
+          .edge_is_constrained_map(featureEdges);
+      if (selectedCells)
+      {
+        pmp::angle_and_area_smoothing(selectedFaces, sm, params);
+      }
+      else
+      {
+        pmp::angle_and_area_smoothing(sm, params);
+      }
     }
     else // FAIR
     {
@@ -798,6 +934,37 @@ int vtkSHYXShapeSmoothing::RequestData(
         fairVerts.push_back(v);
       }
 
+      if (selectedCells && !fairVerts.empty())
+      {
+        // A fully selected closed component can have no fixed vertices even when another
+        // component supplies boundary conditions. Leave such components out of the solve.
+        auto components = get(CGAL::dynamic_face_property_t<std::size_t>(), sm);
+        std::vector<char> hasFixedVertex(pmp::connected_components(sm, components), 0);
+        std::vector<char> willFair(sm.number_of_vertices(), 0);
+        for (const auto v : fairVerts)
+        {
+          willFair[v.idx()] = 1;
+        }
+        const auto vertexComponent = [&](Graph_Verts v) {
+          const auto h = sm.halfedge(v);
+          return get(components, sm.face(sm.is_border(h) ? sm.opposite(h) : h));
+        };
+        for (const auto v : sm.vertices())
+        {
+          if (!willFair[v.idx()] && sm.halfedge(v) != CGAL_Surface::null_halfedge())
+          {
+            hasFixedVertex[vertexComponent(v)] = 1;
+          }
+        }
+        const auto unanchored = std::remove_if(fairVerts.begin(), fairVerts.end(),
+          [&](Graph_Verts v) { return !hasFixedVertex[vertexComponent(v)]; });
+        if (unanchored != fairVerts.end())
+        {
+          vtkWarningMacro("Fair: skipping selected components with no fixed vertices.");
+          fairVerts.erase(unanchored, fairVerts.end());
+        }
+      }
+
       if (fairVerts.empty())
       {
         vtkWarningMacro("Fair: vertex range is empty (every vertex is constrained or outside the "
@@ -822,8 +989,31 @@ int vtkSHYXShapeSmoothing::RequestData(
       }
     }
 
-    // Diagnostic feature output (port 1).
-    FillFeatureDiagnosticPolyData(sm, featureEdges, vertexConstrained, outputFeatures);
+    if (selectedCells)
+    {
+      // CGAL vertices were inserted in VTK point order. Reuse the original cells and arrays,
+      // and retain the input coordinate precision when writing the movable vertices.
+      vtkNew<vtkPoints> points;
+      points->SetDataType(input->GetPoints()->GetDataType());
+      points->DeepCopy(input->GetPoints());
+      for (const auto v : sm.vertices())
+      {
+        if (!boost::get(vertexConstrained, v))
+        {
+          const auto& p = sm.point(v);
+          points->SetPoint(static_cast<vtkIdType>(v.idx()),
+            CGAL::to_double(p.x()), CGAL::to_double(p.y()), CGAL::to_double(p.z()));
+        }
+      }
+      output->ShallowCopy(input);
+      output->SetPoints(points);
+    }
+    else
+    {
+      FillFeatureDiagnosticPolyData(sm, featureEdges, vertexConstrained, outputFeatures);
+      vtkCGALHelper::toVTK(cgalMesh.get(), output);
+      this->copyAttributes(input, output);
+    }
   }
   catch (std::exception& e)
   {
@@ -833,9 +1023,6 @@ int vtkSHYXShapeSmoothing::RequestData(
   }
 
   sm.remove_property_map(vertexConstrained);
-
-  vtkCGALHelper::toVTK(cgalMesh.get(), output);
-  this->copyAttributes(input, output);
 
   return 1;
 }

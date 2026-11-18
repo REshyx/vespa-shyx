@@ -54,7 +54,7 @@
       </StringVectorProperty>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Extract_Selected_Cells.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Extract_Selected_Cells.svg"/>
         <!-- Same as Extract Selection: copy Input's active selection into Selection
              at proxy create so the widget is populated without Copy Active Selection. -->
         <InitializationHelper class="vtkSMExtractSelectionProxyInitializationHelper"/>

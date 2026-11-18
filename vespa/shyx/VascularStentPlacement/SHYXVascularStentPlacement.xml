@@ -226,7 +226,7 @@
       </PropertyGroup>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Vascular_Stent_Placement.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Vascular_Stent_Placement.svg"/>
       </Hints>
     </SourceProxy>
   </ProxyGroup>

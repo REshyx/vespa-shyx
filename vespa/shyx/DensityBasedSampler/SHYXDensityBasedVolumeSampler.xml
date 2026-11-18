@@ -72,7 +72,7 @@
       </IntVectorProperty>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Density_Based_Volume_Sampler.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Density_Based_Volume_Sampler.svg"/>
       </Hints>
 
     </SourceProxy>

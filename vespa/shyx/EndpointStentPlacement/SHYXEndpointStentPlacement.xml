@@ -275,7 +275,7 @@
       </PropertyGroup>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Endpoint_Stent_Placement.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Endpoint_Stent_Placement.svg"/>
       </Hints>
     </SourceProxy>
   </ProxyGroup>

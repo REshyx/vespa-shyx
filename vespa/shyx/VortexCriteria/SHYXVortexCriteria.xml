@@ -85,7 +85,7 @@
       </IntVectorProperty>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Vortex_Criteria.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Vortex_Criteria.svg"/>
       </Hints>
     </SourceProxy>
   </ProxyGroup>

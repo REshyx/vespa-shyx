@@ -46,7 +46,6 @@
 #include <set>
 #include <sstream>
 #include <string>
-#include <thread>
 #include <vector>
 
 vtkStandardNewMacro(vtkCGALVesselEndClipper);
@@ -1876,9 +1875,8 @@ void vtkCGALVesselEndClipper::ScanCheckedTangentDepths()
         }
     };
 
-    // Include the caller, even when the hardware thread count is unknown.
-    const size_t workerCount = std::min<size_t>(
-        checked.size(), std::max(1u, std::thread::hardware_concurrency()));
+    // Allow one worker per checked endpoint, including the caller.
+    const size_t workerCount = checked.size();
     std::vector<std::future<void>> workers;
     workers.reserve(workerCount - 1);
     for (size_t worker = 1; worker < workerCount; ++worker)

@@ -3,7 +3,9 @@ set(classes
 
 vtk_module_add_module(vtkSHYXVmtkOpeningCenterlines
   FORCE_STATIC
-  CLASSES ${classes})
+  CLASSES ${classes}
+  SOURCES vtkSHYXVmtkCenterlineAdapter.cxx
+  PRIVATE_HEADERS vtkSHYXVmtkCenterlineAdapter.h)
 
 set(_vmtk_root "${VMTK_DIR}")
 if(NOT EXISTS "${_vmtk_root}/include/vmtk/vtkvmtkPolyDataCenterlines.h")

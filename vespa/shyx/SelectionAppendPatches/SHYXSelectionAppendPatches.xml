@@ -123,7 +123,7 @@
       </PropertyGroup>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Selection_Append_Patches.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Selection_Append_Patches.svg"/>
       </Hints>
     </SourceProxy>
   </ProxyGroup>

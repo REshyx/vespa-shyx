@@ -417,7 +417,7 @@
       </PropertyGroup>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_TetGen.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_TetGen.svg"/>
       </Hints>
     </SourceProxy>
   </ProxyGroup>

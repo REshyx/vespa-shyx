@@ -5,7 +5,6 @@
 
 #include <CGAL/Kernel_traits.h>
 #include <CGAL/Polygon_mesh_processing/compute_normal.h>
-#include <CGAL/boost/graph/Face_filtered_graph.h>
 #include <CGAL/boost/graph/iterator.h>
 #include <CGAL/boost/graph/selection.h>
 #include <CGAL/number_utils.h>
@@ -20,6 +19,8 @@
 #include <queue>
 #include <set>
 #include <utility>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "custom_interpolated_corrected_curvatures.h"
@@ -60,7 +61,7 @@ namespace pmp_sf = CGAL::Polygon_mesh_processing;
  * Optional size-field scale: when @a size_field_scale is not 1, every positive target is multiplied
  * by that factor **after** clamp, neighbor-ratio limiting, and scale-to-range. The result is **not**
  * re-clamped to [short, long], so the field can leave the Min/Max interval. **1** (default) is a
- * no-op. Applied again on every `recompute_curvature` / `recompute_sizes_from_current_icc_normals`.
+ * no-op. Applied again on every `recompute_curvature`.
  *
  * Optional boundary anchor: when @a anchor_boundary_size is true, open-boundary vertices are not
  * used as Expansion-ratio seeds (their ICC value is discarded). After scale, each border vertex is
@@ -90,10 +91,8 @@ namespace pmp_sf = CGAL::Polygon_mesh_processing;
  * property map is cleaned up when the mesh itself is destroyed (each RequestData call constructs a
  * fresh CGAL_Surface via vtkCGALHelper, so nothing leaks across runs).
  *
- * Between CGAL remesh iterations, `recompute_curvature(mesh)` may be called to run ICC again on
- * the **current full mesh** and refill the map. Patch remesh still uses the expanded
- * Face_filtered_graph only for the **initial** constructor pass; refresh uses the whole surface so
- * face indices stay valid after topology changes.
+ * Patch ICC solves only at vertices of the current remesh faces. The full mesh provides
+ * connectivity for the configured rings or ball, and face measures are computed on demand.
  *
  * Callers that remesh more than once on the same Surface_mesh must \c collect_garbage() between
  * remesh/recompute passes; otherwise the next isotropic_remeshing can hang (see
@@ -123,12 +122,16 @@ public:
     FT scale = 1;
   };
 
+  using PrincipalCurvatures =
+    CGAL_Surface::Property_map<vertex_descriptor, std::array<FT, 2>>;
+
   template <typename FaceRange>
   FeatureAwareAdaptiveSizingField(FT tol, std::pair<FT, FT> bounds, const FaceRange& face_range,
     CGAL_Surface& mesh, FT neighbor_max_ratio = FT(0), bool scale_to_range = false,
     std::vector<FT>* uncapped_sizes_out = nullptr, FT icc_ball_radius = FT(-1),
     int icc_neighborhood_rings = 0, FT size_field_scale = FT(1), bool anchor_boundary_size = false,
-    FT boundary_size_scale = FT(1), const std::vector<OpeningScaleSample>* opening_scales = nullptr)
+    FT boundary_size_scale = FT(1), const std::vector<OpeningScaleSample>* opening_scales = nullptr,
+    const PrincipalCurvatures* principal_curvatures = nullptr)
     : tol_g_(tol)
     , short_g_(bounds.first)
     , long_g_(bounds.second)
@@ -148,26 +151,7 @@ public:
     map_g_ =
       mesh.template add_property_map<vertex_descriptor, FT>("v:vespa_size_global", FT(0)).first;
 
-    if (face_range.size() == faces(mesh).size())
-    {
-      compute_sizes_(mesh, mesh);
-    }
-    else
-    {
-      std::vector<face_descriptor> sel(face_range.begin(), face_range.end());
-      auto is_sel = get(CGAL::dynamic_face_property_t<bool>(), mesh);
-      for (face_descriptor f : faces(mesh))
-      {
-        put(is_sel, f, false);
-      }
-      for (face_descriptor f : face_range)
-      {
-        put(is_sel, f, true);
-      }
-      CGAL::expand_face_selection(sel, mesh, 1, is_sel, std::back_inserter(sel));
-      CGAL::Face_filtered_graph<CGAL_Surface> ffg(mesh, sel);
-      compute_sizes_(ffg, mesh);
-    }
+    this->update_sizes(mesh, face_range, principal_curvatures);
     // Snapshot only the pre-remesh ICC pass; iteration refreshes must not mutate the preview.
     uncapped_sizes_out_ = nullptr;
   }
@@ -185,15 +169,34 @@ public:
     {
       pmp_sf::compute_vertex_normals(mesh, *vn_opt);
     }
-    compute_sizes_(mesh, mesh);
+    compute_sizes_(mesh);
   }
 
-  /**
-   * Refill the target-length map using the **current** `v:vespa_icc_normal` without modifying it.
-   * Use after PrepareIccVertexNormalsForAdaptiveSizing (e.g. sizing ICC preview port) so capped
-   * `v:vespa_size_global` matches fresh normals; remesh-alone paths may leave the map stale.
-   */
-  void recompute_sizes_from_current_icc_normals(CGAL_Surface& mesh) { compute_sizes_(mesh, mesh); }
+  // Refill using the current normals and current patch, including after topology changes.
+  template <typename FaceRange>
+  void update_sizes(CGAL_Surface& mesh, const FaceRange& face_range,
+    const PrincipalCurvatures* principal_curvatures = nullptr)
+  {
+    if (face_range.size() == mesh.number_of_faces())
+    {
+      compute_sizes_(mesh, nullptr, principal_curvatures);
+      return;
+    }
+
+    std::vector<vertex_descriptor> targets;
+    std::unordered_set<vertex_descriptor> visited;
+    for (face_descriptor f : face_range)
+    {
+      for (vertex_descriptor v : vertices_around_face(halfedge(f, mesh), mesh))
+      {
+        if (visited.insert(v).second)
+          targets.push_back(v);
+      }
+    }
+    for (vertex_descriptor v : mesh.vertices())
+      put(map_g_, v, FT(0));
+    compute_sizes_(mesh, &targets, principal_curvatures);
+  }
 
   FT at(const vertex_descriptor v, const CGAL_Surface& /*sm*/) const { return get(map_g_, v); }
 
@@ -235,8 +238,12 @@ public:
     std::size_t n = 0;
     for (halfedge_descriptor ha : CGAL::halfedges_around_target(v, sm))
     {
-      sg += get(map_g_, sm.source(ha));
-      ++n;
+      const FT size = get(map_g_, sm.source(ha));
+      if (size > FT(0))
+      {
+        sg += size;
+        ++n;
+      }
     }
     if (n > 0)
     {
@@ -253,53 +260,62 @@ private:
     return (CGAL::max)(CGAL::abs(vc.max_curvature), CGAL::abs(vc.min_curvature));
   }
 
-  template <typename FaceGraph>
-  void compute_sizes_(FaceGraph& fg, CGAL_Surface& mesh)
+  void compute_sizes_(CGAL_Surface& mesh, const std::vector<vertex_descriptor>* targets = nullptr,
+    const PrincipalCurvatures* principal_curvatures = nullptr)
   {
-    using Kernel    = typename CGAL::Kernel_traits<Point_3>::Kernel;
+    using Kernel = typename CGAL::Kernel_traits<Point_3>::Kernel;
     using Principal = vespa_shyx::Custom_principal_curvatures_and_directions<Kernel>;
-    using CTag      = CGAL::dynamic_vertex_property_t<Principal>;
-    auto curv_map   = get(CTag(), fg);
+    const FT nan = std::numeric_limits<FT>::quiet_NaN();
+    if (uncapped_sizes_out_)
+      uncapped_sizes_out_->assign(mesh.number_of_vertices(), nan);
+
+    if (principal_curvatures && targets)
+    {
+      for (vertex_descriptor v : mesh.vertices())
+        (*principal_curvatures)[v] = { nan, nan };
+    }
+
     const auto vn_opt =
       mesh.property_map<vertex_descriptor, CGAL_Kernel::Vector_3>("v:vespa_icc_normal");
-    const FT radiusForIcc =
-      (icc_neighborhood_rings_ >= 1) ? FT(-1) : icc_ball_radius_;
-    if (vn_opt.has_value())
+    const FT radiusForIcc = icc_neighborhood_rings_ >= 1 ? FT(-1) : icc_ball_radius_;
+    const auto computeAndStore = [&](auto curvMap, const auto& verticesToSize) {
+      const auto params =
+        pmp_sf::parameters::vertex_principal_curvatures_and_directions_map(curvMap)
+          .ball_radius(radiusForIcc);
+      if (vn_opt)
+      {
+        vespa_shyx::custom_interpolated_corrected_curvatures(mesh,
+          params.vertex_normal_map(*vn_opt), &mesh, icc_neighborhood_rings_, targets);
+      }
+      else
+      {
+        vespa_shyx::custom_interpolated_corrected_curvatures(
+          mesh, params, &mesh, icc_neighborhood_rings_, targets);
+      }
+
+      for (vertex_descriptor v : verticesToSize)
+      {
+        const Principal vc = get(curvMap, v);
+        const FT max_abs = max_abs_principal_(vc);
+        if (principal_curvatures)
+          (*principal_curvatures)[v] = { vc.min_curvature, vc.max_curvature };
+        if (uncapped_sizes_out_ && v.idx() < uncapped_sizes_out_->size())
+          (*uncapped_sizes_out_)[v.idx()] = uncapped_vertex_size_(tol_g_, max_abs);
+
+        put(map_g_, v, vertex_size_(tol_g_, short_g_, long_g_, max_abs));
+      }
+    };
+    if (targets)
     {
-      vespa_shyx::custom_interpolated_corrected_curvatures(fg,
-        pmp_sf::parameters::vertex_principal_curvatures_and_directions_map(curv_map)
-          .vertex_normal_map(*vn_opt)
-          .ball_radius(radiusForIcc),
-        &mesh, icc_neighborhood_rings_);
+      std::unordered_map<vertex_descriptor, Principal> curvatures;
+      curvatures.reserve(targets->size());
+      computeAndStore(boost::make_assoc_property_map(curvatures), *targets);
     }
     else
     {
-      vespa_shyx::custom_interpolated_corrected_curvatures(fg,
-        pmp_sf::parameters::vertex_principal_curvatures_and_directions_map(curv_map)
-          .ball_radius(radiusForIcc),
-        &mesh, icc_neighborhood_rings_);
+      computeAndStore(get(CGAL::dynamic_vertex_property_t<Principal>(), mesh), mesh.vertices());
     }
 
-    if (uncapped_sizes_out_)
-    {
-      const FT nan = std::numeric_limits<FT>::quiet_NaN();
-      uncapped_sizes_out_->assign(static_cast<std::size_t>(mesh.number_of_vertices()), nan);
-    }
-
-    for (auto v : vertices(fg))
-    {
-      const Principal vc = get(curv_map, v);
-      const FT max_abs = max_abs_principal_(vc);
-      if (uncapped_sizes_out_)
-      {
-        const std::size_t idi = static_cast<std::size_t>(v.idx());
-        if (idi < uncapped_sizes_out_->size())
-        {
-          (*uncapped_sizes_out_)[idi] = uncapped_vertex_size_(tol_g_, max_abs);
-        }
-      }
-      put(map_g_, v, vertex_size_(tol_g_, short_g_, long_g_, max_abs));
-    }
     // Border curvature * Boundary size scale, before expansion. Those vertices stay fixed
     // through expansion, scale-to-range, and Sizing field scale.
     fixed_border_.clear();

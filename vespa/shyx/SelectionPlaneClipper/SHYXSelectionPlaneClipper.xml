@@ -236,7 +236,7 @@
       </PropertyGroup>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Selection_Plane_Clipper.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Selection_Plane_Clipper.svg"/>
         <!-- Same as Extract Selection / SHYXDeleteSelectedCells: copy Input's active
              selection into Selection at proxy create so the widget is populated
              without Copy Active Selection. -->

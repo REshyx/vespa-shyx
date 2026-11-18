@@ -80,7 +80,7 @@
       </IntVectorProperty>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Convex_Hull.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Convex_Hull.svg"/>
       </Hints>
     </SourceProxy>
   </ProxyGroup>

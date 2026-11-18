@@ -92,7 +92,7 @@
       </IntVectorProperty>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Repair_Degeneracies.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Repair_Degeneracies.svg"/>
       </Hints>
     </SourceProxy>
   </ProxyGroup>

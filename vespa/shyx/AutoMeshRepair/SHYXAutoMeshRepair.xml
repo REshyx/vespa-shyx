@@ -726,7 +726,7 @@
       </PropertyGroup>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Auto_Mesh_Repair.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Auto_Mesh_Repair.svg"/>
       </Hints>
     </SourceProxy>
   </ProxyGroup>

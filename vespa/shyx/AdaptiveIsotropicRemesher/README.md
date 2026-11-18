@@ -37,7 +37,11 @@
 
 **输出端口**：0 remeshed `vtkPolyData`。1 是 `vtkMultiBlockDataSet`（Diagnostics），三个具名 block：0 Sharp features（旧端口 1）、1 Mask patch（旧端口 2）、2 Sizing ICC preview（旧端口 3，最后一轮 remesh 之前的网格）。Detect feature edges 关时特征线 block 为空；Feature mask 关时 mask block 为空。可选 Selection（输入 port 1）或标量范围只重网格一部分；空选区 = 整张表面。
 
-面板其余项（ICC neighborhood / Mesh rings / ICC ball radius、Expansion ratio、Scale to range、**Sizing field scale**、ICC size histogram、Detect feature edges、Feature mask、Remesh constraints 等）见同目录 `SHYXAdaptiveIsotropicRemesher.xml`。**`SizingFieldScale`**（默认 1）对 clamp / expansion / Scale to range 之后的 ICC 场做整体缩放，不再夹回 Min/Max；`SHYXRemeshWithEndpoint` 同样有这项（只作用于 wall ICC，cap 仍跟墙边长）。注意 **`SHYXRemeshWithEndpoint` 的 sizing 默认与上式不同**：**Adaptive tolerance = 0.02**、**Mesh rings = 2**（`SHYXAdaptiveIsotropicRemesher` 仍为 0.01 / 1），见 `SHYXRemeshWithEndpoint.xml` / `vtkSHYXRemeshWithEndpoint.h`。
+局部重网格只在当前选区的顶点求 ICC。Mesh rings 或 ICC ball radius 决定参与计算的邻面，允许跨过选区边界取样。多轮重网格会跟踪拆分和折叠后的选区。诊断块保留整张表面的几何，未计算的尺寸和主曲率填 NaN。直方图使用输入网格上首次尺寸计算的样本。
+
+选区边界自动成为约束边。`Protect constraints`（默认开）控制约束边的拆分和折叠，`Relax constraints`（默认关）控制合格的约束顶点是否可以沿约束线滑动。选区不会覆盖这两个设置。
+
+面板其余项（ICC neighborhood / Mesh rings / ICC ball radius、Expansion ratio、Scale to range、**Sizing field scale**、ICC size histogram、Detect feature edges、Feature mask、Remesh constraints 等）见同目录 `SHYXAdaptiveIsotropicRemesher.xml`。ICC size histogram 的 **Live refresh** 默认开启；取消后直方图保持上次结果，点 **Refresh** 再按当前参数重算（`SHYXRemeshWithEndpoint` 同一控件）。**`SizingFieldScale`**（默认 1）对 clamp / expansion / Scale to range 之后的 ICC 场做整体缩放，不再夹回 Min/Max；`SHYXRemeshWithEndpoint` 同样有这项（只作用于 wall ICC，cap 仍跟墙边长）。注意 **`SHYXRemeshWithEndpoint` 的 sizing 默认与上式不同**：**Adaptive tolerance = 0.02**、**Mesh rings = 2**（`SHYXAdaptiveIsotropicRemesher` 仍为 0.01 / 1），见 `SHYXRemeshWithEndpoint.xml` / `vtkSHYXRemeshWithEndpoint.h`。
 
 **Remesh With Endpoint 的开口尺度**：勾选 **Anchor boundary size** 且 **Protect constraints** 关闭时，**Opening boundary scales** 每个正的 cell **EndpointIndex** 一行（第一列就是这个开口编号，不是行号）。**Scale** 乘这一整圈的平均边界边长（大于 1 变粗，小于 1 变细）。输入上没有 EndpointIndex > 0 时才退回壁面边界环，第一列显示为横线。列表为空、或每一行 Scale 相同，仍走原来的统一倍数（**Boundary size scale**）。Anchor 关闭时只显示 **Boundary size scale**，乘的是开口顶点的曲率目标。Anchor 和 Protect 都开时开口冻在输入边长上，两个控件都隐藏。
 

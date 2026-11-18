@@ -436,7 +436,7 @@
       </PropertyGroup>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Auto_Streamline.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Interactive_Stream_Tracer.svg"/>
         <RepresentationType view="RenderView" type="Surface" port="0"/>
         <RepresentationType view="RenderView" type="Surface" port="1"/>
       </Hints>

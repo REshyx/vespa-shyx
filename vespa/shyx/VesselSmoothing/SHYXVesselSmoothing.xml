@@ -1,0 +1,76 @@
+<ServerManagerConfiguration>
+  <ProxyGroup name="filters">
+    <SourceProxy name="SHYXVesselSmoothing" class="vtkSHYXVesselSmoothing"
+                 label="SHYX Vessel Smoothing">
+      <Documentation short_help="Smooth vessel radii using existing centerlines.">
+        Gaussian convolution of squared radii in centerline cross sections.
+        Open boundary points are fixed. Junctions and invalid sections are frozen
+        with smooth transitions. Constraints preserve original section area and
+        centroid and are checked on the output mesh. Ordinary sections must be
+        star-shaped about the supplied centerline. Reuse the existing centerline
+        network or merged VMTK centerlines. No centerline extraction is performed.
+      </Documentation>
+      <OutputPort name="Smoothed surface" index="0"/>
+      <OutputPort name="Section diagnostics" index="1"/>
+      <InputProperty name="Input" command="SetInputConnection">
+        <ProxyGroupDomain name="groups"><Group name="sources"/><Group name="filters"/></ProxyGroupDomain>
+        <DataTypeDomain name="input_type"><DataType value="vtkPolyData"/></DataTypeDomain>
+        <Documentation>The original vessel surface.</Documentation>
+      </InputProperty>
+      <InputProperty name="Centerline" command="SetCenterlineConnection">
+        <ProxyGroupDomain name="groups"><Group name="sources"/><Group name="filters"/></ProxyGroupDomain>
+        <DataTypeDomain name="input_type"><DataType value="vtkPolyData"/></DataTypeDomain>
+        <Documentation>Existing centerline polylines. Shared vertices identify junctions.
+          Exact duplicate points and edges are merged internally. VMTK Blanking is honored.</Documentation>
+      </InputProperty>
+      <IntVectorProperty name="ScaleByLocalRadius" command="SetScaleByLocalRadius"
+                         label="Scale kernel widths by local radius" number_of_elements="1" default_values="1">
+        <BooleanDomain name="bool"/>
+        <Documentation>When on, Gaussian sigmas are multiples of the local equivalent radius
+          sqrt(section area / pi). When off, both sigmas use input coordinate units.</Documentation>
+      </IntVectorProperty>
+      <DoubleVectorProperty name="AxialSigma" command="SetAxialSigma" label="Axial sigma"
+                            number_of_elements="1" default_values="0.5">
+        <DoubleRangeDomain name="range" min="0"/>
+        <Documentation>Gaussian standard deviation along centerline arc length. Zero disables axial filtering.</Documentation>
+      </DoubleVectorProperty>
+      <DoubleVectorProperty name="CircumferentialSigma" command="SetCircumferentialSigma"
+                            label="Circumferential sigma" number_of_elements="1" default_values="0.3">
+        <DoubleRangeDomain name="range" min="0"/>
+        <Documentation>Gaussian standard deviation around the section perimeter, expressed as
+          equivalent-radius arc length. Zero disables circumferential filtering.</Documentation>
+      </DoubleVectorProperty>
+      <DoubleVectorProperty name="JunctionProtectionRadius" command="SetJunctionProtectionRadius"
+                            label="Junction protection radius" number_of_elements="1" default_values="1.5">
+        <DoubleRangeDomain name="range" min="0"/>
+        <Documentation>Frozen distance from centerline junctions, in local radii. Blanked tracts are also frozen.</Documentation>
+      </DoubleVectorProperty>
+      <DoubleVectorProperty name="TransitionRadius" command="SetTransitionRadius"
+                            label="Transition length in radii" number_of_elements="1" default_values="1">
+        <DoubleRangeDomain name="range" min="0.05"/>
+        <Documentation>Smooth transition length at openings, junctions, end caps and invalid sections.</Documentation>
+      </DoubleVectorProperty>
+      <DoubleVectorProperty name="SectionSpacing" command="SetSectionSpacing"
+                            label="Section spacing in branch radii" number_of_elements="1"
+                            default_values="0.25" panel_visibility="advanced">
+        <DoubleRangeDomain name="range" min="0.05" max="2"/>
+        <Documentation>Minimum distance between sampled sections, relative to the branch median radius estimate.
+          Sampling also follows axial mesh resolution to avoid locking in area oscillations inside coarse triangles.
+          Gaussian widths continue to use physical arc lengths.</Documentation>
+      </DoubleVectorProperty>
+      <IntVectorProperty name="AngularSamples" command="SetAngularSamples"
+                         label="Angular samples" number_of_elements="1" default_values="96"
+                         panel_visibility="advanced">
+        <IntRangeDomain name="range" min="16" max="512"/>
+      </IntVectorProperty>
+      <DoubleVectorProperty name="ConstraintTolerance" command="SetConstraintTolerance"
+                            label="Section constraint tolerance" number_of_elements="1" default_values="0.0001"
+                            panel_visibility="advanced">
+        <DoubleRangeDomain name="range" min="1e-8" max="0.01"/>
+        <Documentation>Relative area tolerance and centroid shift divided by equivalent radius.
+          Section diagnostics report measured residuals and constraint status.</Documentation>
+      </DoubleVectorProperty>
+      <Hints><ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Vessel_Smoothing.svg"/></Hints>
+    </SourceProxy>
+  </ProxyGroup>
+</ServerManagerConfiguration>

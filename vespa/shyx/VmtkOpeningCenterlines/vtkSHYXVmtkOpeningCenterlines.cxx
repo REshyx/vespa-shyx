@@ -1,9 +1,9 @@
 #include "vtkSHYXVmtkOpeningCenterlines.h"
 
+#include "vtkSHYXVmtkCenterlineAdapter.h"
 #include "vtkvmtkCenterlineAttributesFilter.h"
 #include "vtkvmtkCenterlineBranchExtractor.h"
 #include "vtkvmtkCenterlineGeometry.h"
-#include "vtkvmtkPolyDataCenterlines.h"
 #include "vtkvmtkPolyDataNetworkExtraction.h"
 
 #include <vtkAppendPolyData.h>
@@ -19,6 +19,7 @@
 #include <vtkIntArray.h>
 #include <vtkNew.h>
 #include <vtkObjectFactory.h>
+#include <vtkOutputWindow.h>
 #include <vtkPointData.h>
 #include <vtkPoints.h>
 #include <vtkPolyData.h>
@@ -26,11 +27,14 @@
 #include <vtkIdList.h>
 #include <vtkUnstructuredGrid.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <iomanip>
 #include <limits>
 #include <set>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -667,17 +671,30 @@ int vtkSHYXVmtkOpeningCenterlines::RunVoronoiCenterlines(
   }
 
   const bool reuse = this->VoronoiCacheMatches(surface);
-  vtkNew<vtkvmtkPolyDataCenterlines> centerlines;
+  using Clock = std::chrono::steady_clock;
+  const auto logTime = [](const char* stage, Clock::time_point start) {
+    const std::chrono::duration<double> elapsed = Clock::now() - start;
+    std::ostringstream message;
+    message << "[SHYX VMTK Opening Centerlines] " << stage << " = " << std::fixed
+            << std::setprecision(3) << elapsed.count() << " s\n";
+    vtkOutputWindowDisplayText(message.str().c_str());
+  };
+  std::ostringstream runInfo;
+  runInfo << "[SHYX VMTK Opening Centerlines] cache=" << (reuse ? "hit" : "miss")
+          << "  surface_points=" << surface->GetNumberOfPoints()
+          << "  surface_cells=" << surface->GetNumberOfCells()
+          << "  inlets=" << sources->GetNumberOfIds() << "  outlets=" << targets->GetNumberOfIds()
+          << '\n';
+  vtkOutputWindowDisplayText(runInfo.str().c_str());
+
+  vtkNew<vtkSHYXVmtkCenterlineAdapter> centerlines;
   centerlines->SetInputData(surface);
   centerlines->SetSourceSeedIds(sources);
   centerlines->SetTargetSeedIds(targets);
   centerlines->SetRadiusArrayName(kRadiusArrayName);
   centerlines->SetFlipNormals(this->FlipNormals);
   centerlines->SetDelaunayTolerance(1e-3);
-  centerlines->SetCenterlineResampling(0);
-  centerlines->SetResamplingStepLength(1.0);
   centerlines->SetAppendEndPointsToCenterlines(this->AppendEndPointsToCenterlines);
-  centerlines->SetSimplifyVoronoi(0);
   const int stopFM =
     (this->StopFastMarchingOnReachingTarget != 0 && targets->GetNumberOfIds() == 1) ? 1 : 0;
   centerlines->SetStopFastMarchingOnReachingTarget(stopFM);
@@ -688,12 +705,18 @@ int vtkSHYXVmtkOpeningCenterlines::RunVoronoiCenterlines(
   if (reuse)
   {
     this->SetProgressText("VMTK Fast Marching (cached Voronoi)");
+    const auto copyStart = Clock::now();
     delaunayWork->ShallowCopy(this->CachedDelaunay);
     voronoiWork->DeepCopy(this->CachedVoronoi);
     poleWork->DeepCopy(this->CachedPoleIds);
-    centerlines->GenerateDelaunayTessellationOff();
+    logTime("Cache copy (read)", copyStart);
+    std::ostringstream cacheInfo;
+    cacheInfo << "[SHYX VMTK Opening Centerlines] Reused Delaunay and Voronoi"
+              << "  internal_tetrahedra=" << delaunayWork->GetNumberOfCells()
+              << "  voronoi_points=" << voronoiWork->GetNumberOfPoints()
+              << "  voronoi_polys=" << voronoiWork->GetNumberOfPolys() << '\n';
+    vtkOutputWindowDisplayText(cacheInfo.str().c_str());
     centerlines->SetDelaunayTessellation(delaunayWork);
-    centerlines->GenerateVoronoiDiagramOff();
     centerlines->SetVoronoiDiagram(voronoiWork);
     centerlines->SetPoleIds(poleWork);
   }
@@ -703,10 +726,17 @@ int vtkSHYXVmtkOpeningCenterlines::RunVoronoiCenterlines(
     this->ClearVoronoiCache();
   }
 
+  const auto updateStart = Clock::now();
   centerlines->Update();
+  logTime("VMTK update total", updateStart);
   if (!reuse)
   {
+    const auto copyStart = Clock::now();
     this->StoreVoronoiCache(centerlines, surface);
+    if (this->CachedDelaunay)
+    {
+      logTime("Cache copy (write)", copyStart);
+    }
   }
   out->ShallowCopy(centerlines->GetOutput());
   return 1;

@@ -167,7 +167,7 @@
       </PropertyGroup>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Image_AntiAlias.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Image_AntiAlias.svg"/>
       </Hints>
     </SourceProxy>
   </ProxyGroup>

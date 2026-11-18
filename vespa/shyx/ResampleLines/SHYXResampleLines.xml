@@ -161,7 +161,7 @@
       </PropertyGroup>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Array_Curve_Mapper.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Resample_Lines.svg"/>
       </Hints>
     </SourceProxy>
   </ProxyGroup>

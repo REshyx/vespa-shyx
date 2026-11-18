@@ -20,25 +20,27 @@
 
 namespace
 {
-// Keep in sync with ParaViewPlugin/VESPAVascularCategory.xml (order + toolbar).
+// Keep in sync with ParaViewPlugin/smxml/VESPAVascularCategory.xml (order + toolbar).
 constexpr const char* kVascularFiltersXml = R"xml(
 <ServerManagerConfiguration>
   <ParaViewFilters>
     <Category name="Vascular" menu_label="Vascular" preserve_order="1" show_in_toolbar="1">
       <Proxy group="filters" name="SHYXSkeletonExtraction"
-             icon=":/VESPA/SHYX_Skeleton_Extraction.png"/>
+             icon=":/VESPA/SHYX_Skeleton_Extraction.svg"/>
       <Proxy group="filters" name="SHYXVesselEndClipper"
-             icon=":/VESPA/SHYX_Vessel_End_Clipper.png"/>
+             icon=":/VESPA/SHYX_Vessel_End_Clipper.svg"/>
+      <Proxy group="filters" name="SHYXVesselSmoothing"
+             icon=":/VESPA/SHYX_Vessel_Smoothing.svg"/>
       <Proxy group="filters" name="SHYXSelectionPlaneClipper"
-             icon=":/VESPA/SHYX_Selection_Plane_Clipper.png"/>
+             icon=":/VESPA/SHYX_Selection_Plane_Clipper.svg"/>
       <Proxy group="filters" name="SHYXRemeshWithEndpoint"
-             icon=":/VESPA/SHYX_Remesh_With_Endpoint.png"/>
+             icon=":/VESPA/SHYX_Remesh_With_Endpoint.svg"/>
       <Proxy group="filters" name="SHYXTetGen"
-             icon=":/VESPA/SHYX_TetGen.png"/>
+             icon=":/VESPA/SHYX_TetGen.svg"/>
       <Proxy group="filters" name="SHYXDataSetToPartitionedCollection"
-             icon=":/VESPA/SHYX_DataSet_To_Partitioned_Collection.png"/>
+             icon=":/VESPA/SHYX_DataSet_To_Partitioned_Collection.svg"/>
       <Proxy group="filters" name="SHYXPartitionedCollectionBoundaryAssignment"
-             icon=":/VESPA/SHYX_Partitioned_Collection_Boundary_Assignment.png"/>
+             icon=":/VESPA/SHYX_Partitioned_Collection_Boundary_Assignment.svg"/>
     </Category>
   </ParaViewFilters>
 </ServerManagerConfiguration>
@@ -49,6 +51,7 @@ constexpr auto kVascular = "Vascular";
 QStringList expectedVascularProxyNames()
 {
   return { QStringLiteral("SHYXSkeletonExtraction"), QStringLiteral("SHYXVesselEndClipper"),
+    QStringLiteral("SHYXVesselSmoothing"),
     QStringLiteral("SHYXSelectionPlaneClipper"),
     QStringLiteral("SHYXRemeshWithEndpoint"),
     QStringLiteral("SHYXTetGen"), QStringLiteral("SHYXDataSetToPartitionedCollection"),

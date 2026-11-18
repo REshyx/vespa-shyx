@@ -24,7 +24,11 @@
  *   only the (mask-region, non-constrained) vertices move, so the rest of the mesh is preserved
  *   exactly.
  *
- * Constrained vertices come from DetectFeatureEdges (default OFF). When ON:
+ * SmoothingRegion defaults to the whole mesh. Selected Cells uses an optional vtkSelection on
+ * port 1 and fixes all vertices except the interior of the selected patch. Feature constraints
+ * can further restrict the vertices that move. An empty selection passes the input through.
+ *
+ * DetectFeatureEdges is OFF by default. When ON, additional constraints come from:
  *  - sharp edges via `pmp::detect_sharp_edges(ProtectAngle)` filtered by `SharpFeatureSideFilter`
  *    (signed dihedral angle, like vtkSHYXAdaptiveIsotropicRemesher),
  *  - optional Feature Mask: tuple-magnitude threshold on a point/cell array; mask-region boundary
@@ -65,6 +69,15 @@ public:
     FAIR_ALL_NON_CONSTRAINED = 0, ///< fair every non-constrained vertex of the mesh
     FAIR_MASK_REGION_ONLY    = 1  ///< fair only mask-region vertices (requires Feature Mask ON)
   };
+
+  enum SmoothingRegionType
+  {
+    WHOLE_MESH = 0,
+    SELECTED_CELLS = 1
+  };
+
+  vtkGetMacro(SmoothingRegion, int);
+  vtkSetClampMacro(SmoothingRegion, int, WHOLE_MESH, SELECTED_CELLS);
 
   //@{
   /** Selected smoothing algorithm. Default SHAPE_MCF. */
@@ -114,9 +127,8 @@ public:
   /**
    * Master switch for sharp-edge / feature-mask constraints (mirrors
    * vtkSHYXAdaptiveIsotropicRemesher::DetectFeatureEdges). When false (default), none of
-   * those sources contribute; featureEdges and vertexConstrained stay empty, so SHAPE_MCF
-   * and ANGLE_AND_AREA run unconstrained, FAIR triggers the "every vertex would be moved"
-   * error unless the mesh has another natural boundary. When true, CGAL detect_sharp_edges
+   * those sources contribute. In Selected Cells mode the selection constraints always apply.
+   * When true, CGAL detect_sharp_edges
    * (ProtectAngle / SharpFeatureSideFilter) and feature-mask region/boundary contributions
    * populate the constrained edge map and constrained vertex map used by the smoother.
    */
@@ -256,8 +268,10 @@ protected:
   ~vtkSHYXShapeSmoothing() override;
 
   int RequestData(vtkInformation*, vtkInformationVector**, vtkInformationVector*) override;
+  int FillInputPortInformation(int port, vtkInformation* info) override;
   int FillOutputPortInformation(int port, vtkInformation* info) override;
 
+  int    SmoothingRegion        = WHOLE_MESH;
   int    SmoothingMethod        = SHAPE_MCF;
   int    NumberOfIterations     = 1;
   double ProtectAngle           = 70.0;

@@ -247,7 +247,7 @@
       </PropertyGroup>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Vmtk_Centerlines.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Vmtk_Centerline_Merge.svg"/>
       </Hints>
     </SourceProxy>
   </ProxyGroup>

@@ -127,7 +127,7 @@
       </PropertyGroup>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_SnappyHexMesh.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Extended_Feature_Edge_Mesh.svg"/>
         <RepresentationType view="RenderView" type="Wireframe"/>
       </Hints>
     </SourceProxy>

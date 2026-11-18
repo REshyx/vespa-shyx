@@ -30,6 +30,8 @@ class vtkSMProxy;
  * node it came from. Show Interactive Cut Plane displays the widget: from InteractiveCutPacked
  * when that is already set (drag / Apply / loaded .pvsm), otherwise from the copied selection.
  * It does not clip. Apply performs the clip. View selection is not cleared.
+ * UseInteractiveCutPlanes is view visibility only: toggling it must not light Apply or re-run
+ * the clip (see vtkSHYXSelectionPlaneClipper::SetUseInteractiveCutPlanes).
  */
 class pqSHYXSelectionPlaneClipperWidget : public pqPropertyGroupWidget
 {
@@ -50,6 +52,7 @@ protected:
 
 private Q_SLOTS:
   void onUseInteractiveToggled(bool on);
+  void onUseInteractivePropertyModified();
   void onCopiedSelectionChanged();
   void onPipelineDataUpdated();
   void onPlaneInteraction();
@@ -70,6 +73,8 @@ private:
   bool hasCopiedSelection() const;
   void connectCopiedSelectionWidget();
   void rememberCopiedSelectionIdentity();
+  void pushUseInteractiveCutPlanes(bool on);
+  void syncUseInteractiveCheckboxFromProperty();
   void attachPlaneWidgetsToView();
   void detachPlaneWidgetsFromView();
   void updatePlaneWidgetsVisibility();
@@ -78,9 +83,6 @@ private:
   void placePlaneBounds(vtkSMNewWidgetRepresentationProxy* wdg, const double bounds[6]);
   void syncWidgetsFromFilterState();
   void pushPackedFromWidgetsToFilter();
-  /// Copy ClipPlaneHint into InteractiveCutPacked when packed is already set or a widget exists,
-  /// so a selection-driven recompute is not overwritten by a stale SM packed string on the next Apply.
-  void writeClipHintToInteractivePackedIfLocked();
   int  planeHintCountFromOutput(vtkAlgorithm* alg, vtkPolyData* out) const;
   void stylePlaneWidget(vtkSMNewWidgetRepresentationProxy* wdg) const;
   void disconnectViewVisibilityLinks();
@@ -101,6 +103,7 @@ private:
   bool                       RecomputeFromSelectionGuard = false;
   bool                       SuppressSelectionRecompute = false;
   bool                       CopiedSelectionWidgetConnected = false;
+  bool                       PushingUseInteractive = false;
 };
 
 #endif

@@ -106,7 +106,7 @@
       </IntVectorProperty>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Boolean.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Boolean.svg"/>
       </Hints>
     </SourceProxy>
   </ProxyGroup>

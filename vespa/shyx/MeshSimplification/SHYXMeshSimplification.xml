@@ -311,7 +311,7 @@
       </IntVectorProperty>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Mesh_Simplification.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Mesh_Simplification.svg"/>
         <RepresentationType view="RenderView" type="Surface With Edges" port="0"/>
       </Hints>
 

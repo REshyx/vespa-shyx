@@ -208,7 +208,7 @@
       </PropertyGroup>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Surface_Thickness.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Surface_Thickness.svg"/>
       </Hints>
     </SourceProxy>
   </ProxyGroup>

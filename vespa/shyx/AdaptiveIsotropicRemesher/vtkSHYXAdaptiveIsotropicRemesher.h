@@ -14,7 +14,8 @@
  *
  * Remesh region: either an optional vtkSelection on port 1 (copied/active selection) or a scalar
  * value-range on the input polydata (point- or cell-centered array; same name resolution as the
- * feature mask). The rest of the surface is unchanged when the region is non-empty.
+ * feature mask). With Protect constraints enabled and Relax constraints disabled, the region
+ * boundary stays fixed.
  * Edges on the boundary between remeshed and untouched faces are also marked as
  * CGAL feature/constrained edges for isotropic_remeshing (independent of DetectFeatureEdges).
  * Angle-based sharp edges and optional FeatureMask filtering apply only when DetectFeatureEdges
@@ -38,7 +39,9 @@
  * input (`UpdateAttributes` ON) and builds dual ICC normals when evaluation succeeds.
  * (`v:vespa_icc_normal` is not exported.) Arrays on the sizing block: VespaAdaptiveSizeGlobal from
  * `v:vespa_size_global` (after optional neighbor ratio limiting), VespaIccPrincipalCurvatureMin/Max
- * and uncapped sizing from a second ICC pass. **VespaIccNonMaskVertexNormal** matches
+ * and uncapped sizing from the sizing field's ICC pass. For a local region, vertices outside
+ * the sizing field have NaN sizes and curvatures. With recomputation disabled, curvature
+ * samples are carried forward on surviving vertices. **VespaIccNonMaskVertexNormal** matches
  * `v:vespa_icc_n_nonmask`, or the area blend `v:vespa_icc_normal` when the dual bundle is absent.
  * Active scalars on that block default to **VespaAdaptiveSizeGlobal**.
  *
@@ -52,10 +55,13 @@
 
 #include "vtkSHYXAdaptiveIsotropicRemesherModule.h"
 
+#include <vtkSmartPointer.h>
+
 #include <vector>
 
 class vtkAlgorithmOutput;
 class vtkInformation;
+class vtkDoubleArray;
 
 class VTKSHYXADAPTIVEISOTROPICREMESHER_EXPORT vtkSHYXAdaptiveIsotropicRemesher : public vtkCGALPolyDataAlgorithm
 {
@@ -223,7 +229,7 @@ public:
   /**
    * When true (default), CGAL isotropic remeshing performs **one CGAL iteration per pass** and calls
    * FeatureAwareAdaptiveSizingField::recompute_curvature before each subsequent pass so ICC is
-   * re-evaluated on the updated mesh (**full surface** ICC domain; see vtkSHYXFeatureAwareAdaptiveSizingField).
+   * re-evaluated on the updated mesh using the current remesh region and ICC neighborhood.
    * When false, ICC runs in the sizing-field constructor immediately before multi-iteration remesh,
    * and splits only interpolate neighbor targets (faster when the iteration count is large).
    *
@@ -401,6 +407,10 @@ public:
   vtkBooleanMacro(EnableRemesh, bool);
   //@}
 
+  // Lightweight client-side preview. Only histogram samples are populated in this mode.
+  vtkSetMacro(HistogramOnly, bool);
+  vtkDoubleArray* GetHistogramSizes();
+
   //@{
   /**
    * Static histogram of the **pre-remesh** uncapped ICC sizing field (same formula as
@@ -460,6 +470,9 @@ protected:
   bool   RemeshRangeAllScalars   = false;
 
   bool   EnableRemesh            = true;
+
+  bool HistogramOnly = false;
+  vtkSmartPointer<vtkDoubleArray> HistogramSizes;
 
   double UncappedSizeHistCenters[UncappedSizeHistBinCount] = {};
   double UncappedSizeHistCounts[UncappedSizeHistBinCount] = {};

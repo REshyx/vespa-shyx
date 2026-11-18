@@ -25,7 +25,7 @@
       </IntVectorProperty>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Geodesic_Distance.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Geodesic_Distance.svg"/>
       </Hints>
     </SourceProxy>
   </ProxyGroup>

@@ -31,8 +31,8 @@
              to trade accuracy for speed. `v:vespa_icc_normal` stays internal. Feature-mask dual ICC normals
              on the sizing block: iterations==1 use the input mask; iterations>1 probe mask fields onto the preview
              (same mask-driven ICC prep as the remesh pass; requires **Transfer input arrays to output** / UpdateAttributes ON).
-             Capped VespaAdaptiveSizeGlobal from `v:vespa_size_global`; principal curvatures and
-             uncapped size from a second ICC pass on the preview geometry. **VespaIccNonMaskVertexNormal**
+             Capped VespaAdaptiveSizeGlobal, principal curvatures and uncapped size share the
+             remesh sizing calculation. For a local region, uncomputed values are NaN. **VespaIccNonMaskVertexNormal**
              (sizing block only) matches non-mask ICC vertex normals (`v:vespa_icc_n_nonmask`), or global blend when absent.
              Default coloring on the sizing block: **VespaAdaptiveSizeGlobal**.
 
@@ -420,11 +420,10 @@
                          panel_visibility="advanced">
         <BooleanDomain name="bool"/>
         <Documentation>
-          When ON (default), each remesh iteration runs separately with
-          FeatureAwareAdaptiveSizingField::recompute_curvature on the updated mesh (**full surface** ICC after
-          the initial pass). When OFF, ICC is computed once in the Vespa sizing constructor before remesh iterations;
-          splits inherit targets by averaging incident neighbors (`register_split_vertex`). Turning OFF can be faster
-          when Remesh iterations is large.
+          When ON (default), ICC sizing is refreshed on the updated mesh before each later
+          iteration. A local remesh computes ICC at vertices of the current region and uses the
+          configured rings or ball to gather neighboring faces. When OFF, later iterations reuse
+          the existing targets, and split vertices inherit sizes from their neighbors.
         </Documentation>
       </IntVectorProperty>
 
@@ -644,9 +643,9 @@
                          default_values="1">
         <BooleanDomain name="bool"/>
         <Documentation>
-          CGAL `protect_constraints`. When ON, feature edges are neither split nor collapsed.
-          When OFF, constrained edges may be split or collapsed per CGAL (subject to
-          Collapse constraints below).
+          CGAL `protect_constraints`. Applies to sharp features and local region boundaries.
+          When ON, constrained edges are neither split nor collapsed. When OFF, constrained
+          edges may be split or collapsed according to CGAL and Collapse constraints below.
         </Documentation>
       </IntVectorProperty>
 
@@ -760,7 +759,7 @@
       </PropertyGroup>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Adaptive_Isotropic_Remesher.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Adaptive_Isotropic_Remesher.svg"/>
         <RepresentationType view="RenderView" type="Surface With Edges" port="0"/>
         <RepresentationType view="RenderView" type="Surface" port="1"/>
       </Hints>

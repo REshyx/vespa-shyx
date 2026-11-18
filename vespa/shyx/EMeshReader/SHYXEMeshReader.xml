@@ -22,7 +22,7 @@
       <Hints>
         <ReaderFactory extensions="eMesh extendedFeatureEdgeMesh"
                        file_description="OpenFOAM feature edge mesh"/>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_SnappyHexMesh.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_EMesh_Reader.svg"/>
         <RepresentationType view="RenderView" type="Wireframe"/>
       </Hints>
     </SourceProxy>

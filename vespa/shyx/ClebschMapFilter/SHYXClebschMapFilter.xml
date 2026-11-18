@@ -64,7 +64,7 @@
       </IntVectorProperty>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Clebsch_Map_Filter.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Clebsch_Map_Filter.svg"/>
       </Hints>
     </SourceProxy>
   </ProxyGroup>

@@ -186,7 +186,7 @@
       <Hints>
         <!-- replace_input: 0 = Apply 后不隐藏上游输入；客户端再把父节点 Opacity 设为 0.5 -->
         <Visibility replace_input="0"/>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Skeleton_Extraction.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Skeleton_Extraction.svg"/>
       </Hints>
 
     </SourceProxy>

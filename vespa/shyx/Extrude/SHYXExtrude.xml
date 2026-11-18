@@ -466,7 +466,7 @@
       </PropertyGroup>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Extrude.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Extrude.svg"/>
         <InitializationHelper class="vtkSMExtractSelectionProxyInitializationHelper"/>
       </Hints>
     </SourceProxy>

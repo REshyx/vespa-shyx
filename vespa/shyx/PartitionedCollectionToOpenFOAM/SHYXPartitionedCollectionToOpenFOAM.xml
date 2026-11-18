@@ -112,7 +112,7 @@
       </PropertyGroup>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_SnappyHexMesh.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Partitioned_Collection_To_OpenFOAM.svg"/>
       </Hints>
     </SourceProxy>
   </ProxyGroup>

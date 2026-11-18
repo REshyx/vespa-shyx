@@ -146,7 +146,7 @@
       </PropertyGroup>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Subset_Coarsen.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Subset_Coarsen.svg"/>
       </Hints>
 
     </SourceProxy>

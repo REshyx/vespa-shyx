@@ -45,6 +45,13 @@ vespa_plugin_property_widget(
     widgets/pqSHYXMultiSelectionInputWidget.cxx
     widgets/pqSHYXMultiSelectionInputWidget.h)
 
+vespa_plugin_group_widget(
+  TYPE "shyx_shape_smoothing_region"
+  CLASS_NAME pqSHYXShapeSmoothingRegionWidget
+  FILES
+    widgets/pqSHYXShapeSmoothingRegionWidget.cxx
+    widgets/pqSHYXShapeSmoothingRegionWidget.h)
+
 # Read-only "pulse cycle = N frames" line for Animated Streamline (computed client-side).
 vespa_plugin_property_widget(
   TYPE "shyx_animated_streamline_timing"

@@ -109,7 +109,7 @@
       </PropertyGroup>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Disconnected_Region_Fuse.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Disconnected_Region_Fuse.svg"/>
       </Hints>
     </SourceProxy>
   </ProxyGroup>

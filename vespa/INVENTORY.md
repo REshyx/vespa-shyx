@@ -6,7 +6,7 @@
 图例：
 
 - **XML**：上游 VESPA 在 [`smxml/VESPAFilters.xml`](../ParaViewPlugin/smxml/VESPAFilters.xml)（仅 `VESPA_BUILT_WITH_CGAL` 时注册）；SHYX 各一份 `vespa/shyx/<Feature>/SHYX*.xml`，由该模块 `CMakeLists.txt` 的 `vespa_plugin_xml()` 注册。
-- **图标**：`自有` = qrc 有对应 `SHYX_*.png`；`fluent` = Vascular 管线 qrc 指向 `_fluent.png`。
+- **图标**：`SVG` = 独立的 `SHYX_*.svg` 资源，预览见 [图标一览](../icon/README.md)。
 - **GROUPS**（`vtk.module`）：`Core` / `Meshing` / `Vascular` / `Flow` / `PointCloud`；表示层保持 `ParaView`。
 - **后端**：模块 `vtk.module` 实际依赖，不是类名里的 `CGAL` 字样。
 
@@ -36,58 +36,59 @@ Kitware 原版 CGAL 滤镜，全部需 **`VESPA_USE_CGAL`**，只作保留（对
 
 | 界面标签 | 类 | 目录 | XML | 图标 | README | 后端 |
 |----------|----|------|-----|------|--------|------|
-| SHYX Mesh Checker | `vtkSHYXMeshChecker` | MeshChecker | SHYXMeshChecker.xml | 自有 | [有](shyx/MeshChecker/README.md) | CGAL |
-| SHYX Auto Mesh Repair | `vtkSHYXAutoMeshRepair` | AutoMeshRepair | SHYXAutoMeshRepair.xml | 自有（复用 Fill Alpha 图） | [有](shyx/AutoMeshRepair/README.md) | CGAL ≥ 5.5 |
-| SHYX Alpha Wrapping | `vtkSHYXAlphaWrapping` | AlphaWrapping | SHYXAlphaWrapping.xml | 复用 VESPA Alpha Wrapping 图 | [有](shyx/AlphaWrapping/README.md) | CGAL ≥ 5.5 |
-| SHYX Hole Fill (CGAL) | `vtkSHYXHoleFillFilter` | HoleFill | SHYXHoleFillFilter.xml | 自有 | [有](shyx/HoleFill/README.md) | CGAL |
-| SHYX Repair Degeneracies (CGAL) | `vtkSHYXRepairDegeneracies` | RepairDegeneracies | SHYXRepairDegeneracies.xml | 自有 | [有](shyx/RepairDegeneracies/README.md) | CGAL |
-| SHYX Boolean (CGAL, relaxed) | `vtkSHYXBooleanOperationFilter` | BooleanOperation | SHYXBooleanOperationFilter.xml | 自有 | [有](shyx/BooleanOperation/README.md) | CGAL |
-| SHYX Shape Smoothing | `vtkSHYXShapeSmoothing` | ShapeSmoothing | SHYXShapeSmoothing.xml | 自有 | [有](shyx/ShapeSmoothing/README.md) | CGAL |
-| SHYX Edge Collapse (CGAL) | `vtkSHYXEdgeCollapse` | EdgeCollapse | SHYXEdgeCollapse.xml | 自有 | [有](shyx/EdgeCollapse/README.md) | CGAL |
-| SHYX Subset Coarsen | `vtkSHYXSubsetCoarsen` | SubsetCoarsen | SHYXSubsetCoarsen.xml | 自有（复用 Edge Collapse 图） | [有](shyx/SubsetCoarsen/README.md) | CGAL |
-| SHYX Mesh Simplification | `vtkSHYXMeshSimplification` | MeshSimplification | SHYXMeshSimplification.xml | 自有（复用 Edge Collapse 图） | [有](shyx/MeshSimplification/README.md) | CGAL |
-| SHYX Adaptive Isotropic Remesher | `vtkSHYXAdaptiveIsotropicRemesher` | AdaptiveIsotropicRemesher | SHYXAdaptiveIsotropicRemesher.xml | 自有 | [有](shyx/AdaptiveIsotropicRemesher/README.md) | CGAL ≥ 6 |
-| SHYX Remesh With Endpoint | `vtkSHYXRemeshWithEndpoint` | 同上模块 | SHYXRemeshWithEndpoint.xml | fluent | （同 Remesher README） | CGAL ≥ 6 |
-| SHYX Convex Hull | `vtkSHYXConvexHullFilter` | ConvexHullFilter | SHYXConvexHullFilter.xml | 自有 | [有](shyx/ConvexHullFilter/README.md) | VTK |
-| SHYX Resample Lines | `vtkSHYXResampleLines` | ResampleLines | SHYXResampleLines.xml | 复用 Array Curve Mapper | [有](shyx/ResampleLines/README.md) | VTK |
-| SHYX Disconnected Region Fuse | `vtkSHYXDisconnectedRegionFuse` | DisconnectedRegionFuse | SHYXDisconnectedRegionFuse.xml | 自有 | [有](shyx/DisconnectedRegionFuse/README.md) | VTK |
-| SHYX Extrude | `vtkSHYXExtrudeFilter` | Extrude | SHYXExtrude.xml | 自有（复用 Point Extrude 图） | [有](shyx/Extrude/README.md) | VTK |
-| SHYX Selection Append Patches | `vtkSHYXSelectionAppendPatches` | SelectionAppendPatches | SHYXSelectionAppendPatches.xml | 自有（复用 Extrude 图） | [有](shyx/SelectionAppendPatches/README.md) | VTK |
-| SHYX Delete Selected Cells | `vtkSHYXDeleteSelectedCellsFilter` | DeleteSelectedCells | SHYXDeleteSelectedCells.xml | 自有 | [有](shyx/DeleteSelectedCells/README.md) | VTK |
-| SHYX Extract Selection | `vtkSHYXExtractSelectedCellsFilter` | ExtractSelectedCells | SHYXExtractSelectedCells.xml | 自有 | [有](shyx/ExtractSelectedCells/README.md) | VTK |
-| SHYX Flip Selected Cells Winding | `vtkSHYXFlipSelectedCellsWindingFilter` | FlipSelectedCellsWinding | SHYXFlipSelectedCellsWinding.xml | 自有 | [有](shyx/FlipSelectedCellsWinding/README.md) | VTK |
-| SHYX Selection: Fill, Alpha Wrap, Union | `vtkSHYXSelectionFillAlphaReunionFilter` | SelectionFillAlphaReunion | SHYXSelectionFillAlphaReunionFilter.xml | 自有 | [有](shyx/SelectionFillAlphaReunion/README.md) | CGAL ≥ 5.5 |
-| SHYX Minimum OBB | `vtkSHYXMinimumOBBFilter` | MinimumOBB | SHYXMinimumOBB.xml | 自有 | [有](shyx/MinimumOBB/README.md) | CGAL |
-| SHYX Enhanced Ruler | `vtkSHYXEnhancedRuler` | EnhancedRuler | SHYXEnhancedRuler.xml | 自有 | [有](shyx/EnhancedRuler/README.md) | VTK |
-| SHYX Surface Thickness | `vtkSHYXSurfaceThickness` | SurfaceThickness | SHYXSurfaceThickness.xml | 复用 Geodesic Distance | [有](shyx/SurfaceThickness/README.md) | VTK |
+| SHYX Mesh Checker | `vtkSHYXMeshChecker` | MeshChecker | SHYXMeshChecker.xml | SVG | [有](shyx/MeshChecker/README.md) | CGAL |
+| SHYX Auto Mesh Repair | `vtkSHYXAutoMeshRepair` | AutoMeshRepair | SHYXAutoMeshRepair.xml | SVG | [有](shyx/AutoMeshRepair/README.md) | CGAL ≥ 5.5 |
+| SHYX Alpha Wrapping | `vtkSHYXAlphaWrapping` | AlphaWrapping | SHYXAlphaWrapping.xml | SVG | [有](shyx/AlphaWrapping/README.md) | CGAL ≥ 5.5 |
+| SHYX Hole Fill (CGAL) | `vtkSHYXHoleFillFilter` | HoleFill | SHYXHoleFillFilter.xml | SVG | [有](shyx/HoleFill/README.md) | CGAL |
+| SHYX Repair Degeneracies (CGAL) | `vtkSHYXRepairDegeneracies` | RepairDegeneracies | SHYXRepairDegeneracies.xml | SVG | [有](shyx/RepairDegeneracies/README.md) | CGAL |
+| SHYX Boolean (CGAL, relaxed) | `vtkSHYXBooleanOperationFilter` | BooleanOperation | SHYXBooleanOperationFilter.xml | SVG | [有](shyx/BooleanOperation/README.md) | CGAL |
+| SHYX Shape Smoothing | `vtkSHYXShapeSmoothing` | ShapeSmoothing | SHYXShapeSmoothing.xml | SVG | [有](shyx/ShapeSmoothing/README.md) | CGAL |
+| SHYX Edge Collapse (CGAL) | `vtkSHYXEdgeCollapse` | EdgeCollapse | SHYXEdgeCollapse.xml | SVG | [有](shyx/EdgeCollapse/README.md) | CGAL |
+| SHYX Subset Coarsen | `vtkSHYXSubsetCoarsen` | SubsetCoarsen | SHYXSubsetCoarsen.xml | SVG | [有](shyx/SubsetCoarsen/README.md) | CGAL |
+| SHYX Mesh Simplification | `vtkSHYXMeshSimplification` | MeshSimplification | SHYXMeshSimplification.xml | SVG | [有](shyx/MeshSimplification/README.md) | CGAL |
+| SHYX Adaptive Isotropic Remesher | `vtkSHYXAdaptiveIsotropicRemesher` | AdaptiveIsotropicRemesher | SHYXAdaptiveIsotropicRemesher.xml | SVG | [有](shyx/AdaptiveIsotropicRemesher/README.md) | CGAL ≥ 6 |
+| SHYX Remesh With Endpoint | `vtkSHYXRemeshWithEndpoint` | 同上模块 | SHYXRemeshWithEndpoint.xml | SVG | （同 Remesher README） | CGAL ≥ 6 |
+| SHYX Convex Hull | `vtkSHYXConvexHullFilter` | ConvexHullFilter | SHYXConvexHullFilter.xml | SVG | [有](shyx/ConvexHullFilter/README.md) | VTK |
+| SHYX Resample Lines | `vtkSHYXResampleLines` | ResampleLines | SHYXResampleLines.xml | SVG | [有](shyx/ResampleLines/README.md) | VTK |
+| SHYX Disconnected Region Fuse | `vtkSHYXDisconnectedRegionFuse` | DisconnectedRegionFuse | SHYXDisconnectedRegionFuse.xml | SVG | [有](shyx/DisconnectedRegionFuse/README.md) | VTK |
+| SHYX Extrude | `vtkSHYXExtrudeFilter` | Extrude | SHYXExtrude.xml | SVG | [有](shyx/Extrude/README.md) | VTK |
+| SHYX Selection Append Patches | `vtkSHYXSelectionAppendPatches` | SelectionAppendPatches | SHYXSelectionAppendPatches.xml | SVG | [有](shyx/SelectionAppendPatches/README.md) | VTK |
+| SHYX Delete Selected Cells | `vtkSHYXDeleteSelectedCellsFilter` | DeleteSelectedCells | SHYXDeleteSelectedCells.xml | SVG | [有](shyx/DeleteSelectedCells/README.md) | VTK |
+| SHYX Extract Selection | `vtkSHYXExtractSelectedCellsFilter` | ExtractSelectedCells | SHYXExtractSelectedCells.xml | SVG | [有](shyx/ExtractSelectedCells/README.md) | VTK |
+| SHYX Flip Selected Cells Winding | `vtkSHYXFlipSelectedCellsWindingFilter` | FlipSelectedCellsWinding | SHYXFlipSelectedCellsWinding.xml | SVG | [有](shyx/FlipSelectedCellsWinding/README.md) | VTK |
+| SHYX Selection: Fill, Alpha Wrap, Union | `vtkSHYXSelectionFillAlphaReunionFilter` | SelectionFillAlphaReunion | SHYXSelectionFillAlphaReunionFilter.xml | SVG | [有](shyx/SelectionFillAlphaReunion/README.md) | CGAL ≥ 5.5 |
+| SHYX Minimum OBB | `vtkSHYXMinimumOBBFilter` | MinimumOBB | SHYXMinimumOBB.xml | SVG | [有](shyx/MinimumOBB/README.md) | CGAL |
+| SHYX Enhanced Ruler | `vtkSHYXEnhancedRuler` | EnhancedRuler | SHYXEnhancedRuler.xml | SVG | [有](shyx/EnhancedRuler/README.md) | VTK |
+| SHYX Surface Thickness | `vtkSHYXSurfaceThickness` | SurfaceThickness | SHYXSurfaceThickness.xml | SVG | [有](shyx/SurfaceThickness/README.md) | VTK |
 
 ### 血管 / 体积网格（含 Vascular 工具条）
 
-Vascular 顺序（[`VESPAVascularCategory.xml`](../ParaViewPlugin/smxml/VESPAVascularCategory.xml)）：骨架 → 切端 → 平面裁 → 端点重网格 → TetGen → PDC → 边界分配。
+Vascular 顺序（[`VESPAVascularCategory.xml`](../ParaViewPlugin/smxml/VESPAVascularCategory.xml)）：骨架 → 切端 → 血管平滑 → 平面裁 → 端点重网格 → TetGen → PDC → 边界分配。
 
 | 界面标签 | 类 | 目录 | XML | 图标 | README | 后端 | Vascular |
 |----------|----|------|-----|------|--------|------|----------|
-| SHYX Skeleton Extraction | `vtkCGALSkeletonExtraction` | SkeletonExtraction | SHYXSkeletonExtraction.xml | fluent | [有](shyx/SkeletonExtraction/README.md) | CGAL | 1 |
-| SHYX Vessel End Clipper | `vtkCGALVesselEndClipper` | VesselEndClipper | SHYXVesselEndClipper.xml | fluent | [有](shyx/VesselEndClipper/README.md) | CGAL | 2 |
-| SHYX Selection Plane Clipper | `vtkSHYXSelectionPlaneClipper` | SelectionPlaneClipper | SHYXSelectionPlaneClipper.xml | fluent | [有](shyx/SelectionPlaneClipper/README.md) | VTK | 3 |
-| SHYX Remesh With Endpoint | （见上） | | | fluent | | CGAL ≥ 6 | 4 |
-| SHYX Surface to Volume Mesh | `vtkCGALSurfaceToVolumeMesh` | SurfaceToVolumeMesh | SHYXSurfaceToVolumeMesh.xml | 自有 | [有](shyx/SurfaceToVolumeMesh/README.md) | CGAL | |
-| SHYX TetGen | `vtkSHYXTetGen` | TetGen | SHYXTetGen.xml | fluent | [有](shyx/TetGen/README.md) | TetGen | 5 |
-| SHYX TetGen Mesh Optimize | `vtkSHYXTetGenMeshOptimize` | 同上模块 | SHYXTetGenMeshOptimize.xml | 自有 | （同 TetGen README） | TetGen | |
-| SHYX SnappyHexMesh | `vtkSHYXSnappyHexMesh` | SnappyHexMesh | SHYXSnappyHexMesh.xml | 自有 | [有](shyx/SnappyHexMesh/README.md) | 可选 `VESPA_USE_SNAPPYHEXMESH` + `FOAM_SOURCE_DIR` | |
-| SHYX Extended Feature Edge Mesh | `vtkSHYXExtendedFeatureEdgeMesh` | ExtendedFeatureEdgeMesh | SHYXExtendedFeatureEdgeMesh.xml | 复用 Snappy | [有](shyx/ExtendedFeatureEdgeMesh/README.md) | 可选 `VESPA_USE_SNAPPYHEXMESH` + `FOAM_SOURCE_DIR` | |
-| SHYX OpenFOAM eMesh Reader | `vtkSHYXEMeshReader` | EMeshReader | SHYXEMeshReader.xml | 复用 Snappy | [有](shyx/EMeshReader/README.md) | VTK（ASCII FoamFile，无 OpenFOAM 运行时） | |
-| SHYX Tet Mesh Region Partition | `vtkSHYXTetMeshRegionPartition` | TetMeshRegionPartition | SHYXTetMeshRegionPartition.xml | 自有 | [有](shyx/TetMeshRegionPartition/README.md) | VTK | |
-| SHYX DataSet To Partitioned Collection | `vtkSHYXDataSetToPartitionedCollection` | DataSetToPartitionedCollection | SHYXDataSetToPartitionedCollection.xml | fluent | [有](shyx/DataSetToPartitionedCollection/README.md) | VTK | 6 |
-| SHYX Partitioned Collection Boundary Assignment | `vtkSHYXPartitionedCollectionBoundaryAssignment` | PartitionedCollectionBoundaryAssignment | SHYXPartitionedCollectionBoundaryAssignment.xml | fluent | [有](shyx/PartitionedCollectionBoundaryAssignment/README.md) | VTK | 7 |
-| SHYX Partitioned Collection Boundary Fields | `vtkSHYXPartitionedCollectionBoundaryFields` | PartitionedCollectionBoundaryFields | SHYXPartitionedCollectionBoundaryFields.xml | 自有 | [有](shyx/PartitionedCollectionBoundaryFields/README.md) | VTK | |
-| SHYX Partitioned Collection WSL Simulation | `vtkSHYXPartitionedCollectionWslSimulation` | PartitionedCollectionWslSimulation | SHYXPartitionedCollectionWslSimulation.xml | 自有 | [有](shyx/PartitionedCollectionWslSimulation/README.md) | VTK | |
-| SHYX Partitioned Collection To OpenFOAM | `vtkSHYXPartitionedCollectionToOpenFOAM` | PartitionedCollectionToOpenFOAM | SHYXPartitionedCollectionToOpenFOAM.xml | 复用 Snappy | [有](shyx/PartitionedCollectionToOpenFOAM/README.md) | VTK | |
-| SHYX VMTK Centerlines | `vtkSHYXVmtkPolyDataCenterlines` | VmtkPolyDataCenterlines | SHYXVmtkPolyDataCenterlines.xml | 自有 | [有](shyx/VmtkPolyDataCenterlines/README.md) | VMTK | |
-| SHYX VMTK Opening Centerlines | `vtkSHYXVmtkOpeningCenterlines` | VmtkOpeningCenterlines | SHYXVmtkOpeningCenterlines.xml | 自有 | [有](shyx/VmtkOpeningCenterlines/README.md) | VMTK | |
-| SHYX VMTK Centerline Merge | `vtkSHYXVmtkCenterlineMerge` | VmtkCenterlineMerge | SHYXVmtkCenterlineMerge.xml | 复用 Centerlines | [有](shyx/VmtkCenterlineMerge/README.md) | VMTK | |
-| SHYX Vascular Stent Placement | `vtkSHYXVascularStentPlacement` | VascularStentPlacement | SHYXVascularStentPlacement.xml | 自有 | [有](shyx/VascularStentPlacement/README.md) | VTK | |
-| SHYX Endpoint Stent Placement | `vtkSHYXEndpointStentPlacement` | EndpointStentPlacement | SHYXEndpointStentPlacement.xml | 自有 | [有](shyx/EndpointStentPlacement/README.md) | VTK | |
+| SHYX Skeleton Extraction | `vtkCGALSkeletonExtraction` | SkeletonExtraction | SHYXSkeletonExtraction.xml | SVG | [有](shyx/SkeletonExtraction/README.md) | CGAL | 1 |
+| SHYX Vessel End Clipper | `vtkCGALVesselEndClipper` | VesselEndClipper | SHYXVesselEndClipper.xml | SVG | [有](shyx/VesselEndClipper/README.md) | CGAL | 2 |
+| SHYX Vessel Smoothing | `vtkSHYXVesselSmoothing` | VesselSmoothing | SHYXVesselSmoothing.xml | SVG | [有](shyx/VesselSmoothing/README.md) | VTK | 3 |
+| SHYX Selection Plane Clipper | `vtkSHYXSelectionPlaneClipper` | SelectionPlaneClipper | SHYXSelectionPlaneClipper.xml | SVG | [有](shyx/SelectionPlaneClipper/README.md) | VTK | 4 |
+| SHYX Remesh With Endpoint | （见上） | | | SVG | | CGAL ≥ 6 | 5 |
+| SHYX Surface to Volume Mesh | `vtkCGALSurfaceToVolumeMesh` | SurfaceToVolumeMesh | SHYXSurfaceToVolumeMesh.xml | SVG | [有](shyx/SurfaceToVolumeMesh/README.md) | CGAL | |
+| SHYX TetGen | `vtkSHYXTetGen` | TetGen | SHYXTetGen.xml | SVG | [有](shyx/TetGen/README.md) | TetGen | 6 |
+| SHYX TetGen Mesh Optimize | `vtkSHYXTetGenMeshOptimize` | 同上模块 | SHYXTetGenMeshOptimize.xml | SVG | （同 TetGen README） | TetGen | |
+| SHYX SnappyHexMesh | `vtkSHYXSnappyHexMesh` | SnappyHexMesh | SHYXSnappyHexMesh.xml | SVG | [有](shyx/SnappyHexMesh/README.md) | 可选 `VESPA_USE_SNAPPYHEXMESH` + `FOAM_SOURCE_DIR` | |
+| SHYX Extended Feature Edge Mesh | `vtkSHYXExtendedFeatureEdgeMesh` | ExtendedFeatureEdgeMesh | SHYXExtendedFeatureEdgeMesh.xml | SVG | [有](shyx/ExtendedFeatureEdgeMesh/README.md) | 可选 `VESPA_USE_SNAPPYHEXMESH` + `FOAM_SOURCE_DIR` | |
+| SHYX OpenFOAM eMesh Reader | `vtkSHYXEMeshReader` | EMeshReader | SHYXEMeshReader.xml | SVG | [有](shyx/EMeshReader/README.md) | VTK（ASCII FoamFile，无 OpenFOAM 运行时） | |
+| SHYX Tet Mesh Region Partition | `vtkSHYXTetMeshRegionPartition` | TetMeshRegionPartition | SHYXTetMeshRegionPartition.xml | SVG | [有](shyx/TetMeshRegionPartition/README.md) | VTK | |
+| SHYX DataSet To Partitioned Collection | `vtkSHYXDataSetToPartitionedCollection` | DataSetToPartitionedCollection | SHYXDataSetToPartitionedCollection.xml | SVG | [有](shyx/DataSetToPartitionedCollection/README.md) | VTK | 7 |
+| SHYX Partitioned Collection Boundary Assignment | `vtkSHYXPartitionedCollectionBoundaryAssignment` | PartitionedCollectionBoundaryAssignment | SHYXPartitionedCollectionBoundaryAssignment.xml | SVG | [有](shyx/PartitionedCollectionBoundaryAssignment/README.md) | VTK | 8 |
+| SHYX Partitioned Collection Boundary Fields | `vtkSHYXPartitionedCollectionBoundaryFields` | PartitionedCollectionBoundaryFields | SHYXPartitionedCollectionBoundaryFields.xml | SVG | [有](shyx/PartitionedCollectionBoundaryFields/README.md) | VTK | |
+| SHYX Partitioned Collection WSL Simulation | `vtkSHYXPartitionedCollectionWslSimulation` | PartitionedCollectionWslSimulation | SHYXPartitionedCollectionWslSimulation.xml | SVG | [有](shyx/PartitionedCollectionWslSimulation/README.md) | VTK | |
+| SHYX Partitioned Collection To OpenFOAM | `vtkSHYXPartitionedCollectionToOpenFOAM` | PartitionedCollectionToOpenFOAM | SHYXPartitionedCollectionToOpenFOAM.xml | SVG | [有](shyx/PartitionedCollectionToOpenFOAM/README.md) | VTK | |
+| SHYX VMTK Centerlines | `vtkSHYXVmtkPolyDataCenterlines` | VmtkPolyDataCenterlines | SHYXVmtkPolyDataCenterlines.xml | SVG | [有](shyx/VmtkPolyDataCenterlines/README.md) | VMTK | |
+| SHYX VMTK Opening Centerlines | `vtkSHYXVmtkOpeningCenterlines` | VmtkOpeningCenterlines | SHYXVmtkOpeningCenterlines.xml | SVG | [有](shyx/VmtkOpeningCenterlines/README.md) | VMTK | |
+| SHYX VMTK Centerline Merge | `vtkSHYXVmtkCenterlineMerge` | VmtkCenterlineMerge | SHYXVmtkCenterlineMerge.xml | SVG | [有](shyx/VmtkCenterlineMerge/README.md) | VMTK | |
+| SHYX Vascular Stent Placement | `vtkSHYXVascularStentPlacement` | VascularStentPlacement | SHYXVascularStentPlacement.xml | SVG | [有](shyx/VascularStentPlacement/README.md) | VTK | |
+| SHYX Endpoint Stent Placement | `vtkSHYXEndpointStentPlacement` | EndpointStentPlacement | SHYXEndpointStentPlacement.xml | SVG | [有](shyx/EndpointStentPlacement/README.md) | VTK | |
 
 支架/圆柱 **widget representation** XML：与对应滤镜同目录的 `SHYXImplicitCylinderWidgetRepresentation.xml`、`SHYXEndpointStentWidgetRepresentation.xml`（非 Filters 菜单）。
 
@@ -95,33 +96,33 @@ Vascular 顺序（[`VESPAVascularCategory.xml`](../ParaViewPlugin/smxml/VESPAVas
 
 | 界面标签 | 类 | 目录 | XML | 图标 | README | 后端 |
 |----------|----|------|-----|------|--------|------|
-| SHYX Vortex Criteria | `vtkVortexCriteriaFilter` | VortexCriteria | SHYXVortexCriteria.xml | 自有 | [有](shyx/VortexCriteria/README.md) | VTK |
-| SHYX FTLE Filter | `vtkFTLEFilter` | FTLEFilter | SHYXFTLEFilter.xml | 自有 | [有](shyx/FTLEFilter/README.md) | VTK |
-| SHYX Clebsch Map Filter | `vtkSHYXClebschMapFilter` | ClebschMapFilter | SHYXClebschMapFilter.xml | 自有 | [有](shyx/ClebschMapFilter/README.md) | VTK（可选 MKL） |
-| SHYX Vector Field Topology | `vtkSHYXVectorFieldTopology` | VectorFieldTopology | SHYXVectorFieldTopology.xml | 自有 | [有](shyx/VectorFieldTopology/README.md) | VTK（包装 `vtkVectorFieldTopology`） |
-| SHYX Auto Streamline | `vtkSHYXAutoStreamline` | AutoStreamline | SHYXAutoStreamline.xml | 自有 | [有](shyx/AutoStreamline/README.md) | VTK |
-| SHYX Interactive Stream Tracer | `vtkSHYXInteractiveStreamTracer` | InteractiveStreamTracer | SHYXInteractiveStreamTracer.xml | 复用 Auto Streamline 图 | [有](shyx/InteractiveStreamTracer/README.md) | VTK |
-| SHYX Bidirectional Streamline Merge | `vtkSHYXBidirectionalStreamlineMerge` | BidirectionalStreamlineMerge | SHYXBidirectionalStreamlineMerge.xml | 自有 | [有](shyx/BidirectionalStreamlineMerge/README.md) | VTK |
+| SHYX Vortex Criteria | `vtkVortexCriteriaFilter` | VortexCriteria | SHYXVortexCriteria.xml | SVG | [有](shyx/VortexCriteria/README.md) | VTK |
+| SHYX FTLE Filter | `vtkFTLEFilter` | FTLEFilter | SHYXFTLEFilter.xml | SVG | [有](shyx/FTLEFilter/README.md) | VTK |
+| SHYX Clebsch Map Filter | `vtkSHYXClebschMapFilter` | ClebschMapFilter | SHYXClebschMapFilter.xml | SVG | [有](shyx/ClebschMapFilter/README.md) | VTK（可选 MKL） |
+| SHYX Vector Field Topology | `vtkSHYXVectorFieldTopology` | VectorFieldTopology | SHYXVectorFieldTopology.xml | SVG | [有](shyx/VectorFieldTopology/README.md) | VTK（包装 `vtkVectorFieldTopology`） |
+| SHYX Auto Streamline | `vtkSHYXAutoStreamline` | AutoStreamline | SHYXAutoStreamline.xml | SVG | [有](shyx/AutoStreamline/README.md) | VTK |
+| SHYX Interactive Stream Tracer | `vtkSHYXInteractiveStreamTracer` | InteractiveStreamTracer | SHYXInteractiveStreamTracer.xml | SVG | [有](shyx/InteractiveStreamTracer/README.md) | VTK |
+| SHYX Bidirectional Streamline Merge | `vtkSHYXBidirectionalStreamlineMerge` | BidirectionalStreamlineMerge | SHYXBidirectionalStreamlineMerge.xml | SVG | [有](shyx/BidirectionalStreamlineMerge/README.md) | VTK |
 
 ### 点云 / 采样 / 映射
 
 | 界面标签 | 类 | 目录 | XML | 图标 | README | 后端 |
 |----------|----|------|-----|------|--------|------|
-| SHYX Density-Based Volume Sampler | `vtkSHYXDensityBasedSampler` | DensityBasedSampler | SHYXDensityBasedVolumeSampler.xml | 自有 | [有](shyx/DensityBasedSampler/README.md) | VTK |
-| SHYX Array Probability Point Cull | `vtkSHYXArrayProbabilityPointCull` | ArrayProbabilityPointCull | SHYXArrayProbabilityPointCull.xml | 自有 | [有](shyx/ArrayProbabilityPointCull/README.md) | VTK |
-| SHYX Radius Neighbor Count | `vtkSHYXRadiusNeighborCount` | RadiusNeighborCount | SHYXRadiusNeighborCount.xml | 自有 | [有](shyx/RadiusNeighborCount/README.md) | VTK |
-| SHYX Point Cloud Surface SDF | `vtkSHYXPointCloudSurfaceSignedDistance` | PointCloudSurfaceSDF | SHYXPointCloudSurfaceSDF.xml | 自有 | [有](shyx/PointCloudSurfaceSDF/README.md) | **VTK only** |
-| SHYX Geodesic Distance | `vtkGeodesicDistanceFilter` | GeodesicDistance | SHYXGeodesicDistance.xml | 自有 | [有](shyx/GeodesicDistance/README.md) | VTK |
-| SHYX Surface Tip Extractor | `vtkSurfaceTipExtractor` | SurfaceTipExtractor | SHYXSurfaceTipExtractor.xml | 自有 | [有](shyx/SurfaceTipExtractor/README.md) | VTK |
-| SHYX Array Curve Mapper | `vtkArrayCurveMapper` | ArrayCurveMapper | SHYXArrayCurveMapper.xml | 自有 | [有](shyx/ArrayCurveMapper/README.md) | VTK |
+| SHYX Density-Based Volume Sampler | `vtkSHYXDensityBasedSampler` | DensityBasedSampler | SHYXDensityBasedVolumeSampler.xml | SVG | [有](shyx/DensityBasedSampler/README.md) | VTK |
+| SHYX Array Probability Point Cull | `vtkSHYXArrayProbabilityPointCull` | ArrayProbabilityPointCull | SHYXArrayProbabilityPointCull.xml | SVG | [有](shyx/ArrayProbabilityPointCull/README.md) | VTK |
+| SHYX Radius Neighbor Count | `vtkSHYXRadiusNeighborCount` | RadiusNeighborCount | SHYXRadiusNeighborCount.xml | SVG | [有](shyx/RadiusNeighborCount/README.md) | VTK |
+| SHYX Point Cloud Surface SDF | `vtkSHYXPointCloudSurfaceSignedDistance` | PointCloudSurfaceSDF | SHYXPointCloudSurfaceSDF.xml | SVG | [有](shyx/PointCloudSurfaceSDF/README.md) | **VTK only** |
+| SHYX Geodesic Distance | `vtkGeodesicDistanceFilter` | GeodesicDistance | SHYXGeodesicDistance.xml | SVG | [有](shyx/GeodesicDistance/README.md) | VTK |
+| SHYX Surface Tip Extractor | `vtkSurfaceTipExtractor` | SurfaceTipExtractor | SHYXSurfaceTipExtractor.xml | SVG | [有](shyx/SurfaceTipExtractor/README.md) | VTK |
+| SHYX Array Curve Mapper | `vtkArrayCurveMapper` | ArrayCurveMapper | SHYXArrayCurveMapper.xml | SVG | [有](shyx/ArrayCurveMapper/README.md) | VTK |
 
 ### 图像 / 体素
 
 | 界面标签 | 类 | 目录 | XML | 图标 | README | 后端 |
 |----------|----|------|-----|------|--------|------|
-| SHYX Image Morphology | `vtkSHYXImageMorphology` | ImageMorphology | SHYXImageMorphology.xml | 自有（复用 Density Sampler 图） | [有](shyx/ImageMorphology/README.md) | VTK |
-| SHYX Image AntiAlias | `vtkSHYXImageAntiAlias` | ImageAntiAlias | SHYXImageAntiAlias.xml | 自有（复用 Density Sampler 图） | [有](shyx/ImageAntiAlias/README.md) | VMTK（其安装树中的 ITK） |
-| SHYX Image TEASAR Centerlines | `vtkSHYXImageTeasarCenterline` | ImageTeasarCenterline | SHYXImageTeasarCenterline.xml | 复用 VMTK Centerlines 图 | [有](shyx/ImageTeasarCenterline/README.md) | VTK |
+| SHYX Image Morphology | `vtkSHYXImageMorphology` | ImageMorphology | SHYXImageMorphology.xml | SVG | [有](shyx/ImageMorphology/README.md) | VTK |
+| SHYX Image AntiAlias | `vtkSHYXImageAntiAlias` | ImageAntiAlias | SHYXImageAntiAlias.xml | SVG | [有](shyx/ImageAntiAlias/README.md) | VMTK（其安装树中的 ITK） |
+| SHYX Image TEASAR Centerlines | `vtkSHYXImageTeasarCenterline` | ImageTeasarCenterline | SHYXImageTeasarCenterline.xml | SVG | [有](shyx/ImageTeasarCenterline/README.md) | VTK |
 
 ### 工具
 
@@ -163,7 +164,7 @@ Vascular 顺序（[`VESPAVascularCategory.xml`](../ParaViewPlugin/smxml/VESPAVas
 | Invert Selection（选择右键，反选） | `ParaViewPlugin/selection/SelectSimilar/` + Grow controller | （无独立图标） |
 | Status notices（状态栏左侧 SHYX 提示） | `ParaViewPlugin/widgets/pqSHYXStatusNotifier.*` | （无） |
 | File → Recovery（temp 文件夹里的 `.pvsm` 下拉，一键载入；`shyx_checkpoint.pvsm` 自动维护——源进入 `MODIFIED`（每轮 Apply 的第一个待提交改动）、GUI 创建 source/filter/reader、Apply 成功（源变为 `UNMODIFIED`）、载入状态后覆盖写入（原子替换，单文件；存的是已 apply 的 checked 值；每次写成功在状态栏 **SHYX Information** 弹一条提示）；菜单顶部可取消 **Auto-save checkpoint**） | `ParaViewPlugin/Recovery/` | （无） |
-| Vascular 菜单/工具条 | `ParaViewPlugin/VascularCategory/` + [`smxml/VESPAVascularCategory.xml`](../ParaViewPlugin/smxml/VESPAVascularCategory.xml) | （各滤镜 fluent 图标） |
+| Vascular 菜单/工具条 | `ParaViewPlugin/VascularCategory/` + [`smxml/VESPAVascularCategory.xml`](../ParaViewPlugin/smxml/VESPAVascularCategory.xml) | 各滤镜的 SVG |
 
 ---
 

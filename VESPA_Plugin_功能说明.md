@@ -699,7 +699,7 @@ Python：`c = SHYXCameraAdjust(CameraNames='Front\nSide')` 后写 `CameraPositio
 | **ICC ball radius** | `IccBallRadius` | double | **-1** | 仅 Euclidean ball。`< 0` 一环邻面；`0` 极小 epsilon；`> 0` 欧氏球半径（模型单位）。 |
 | **Expansion ratio** | `AdaptiveSizingNeighborMaxRatio` | double | **1.6** | 限制相邻顶点 ICC 目标边长跳变；`≤ 1` 关闭。 |
 | **Scale to range** | `ScaleToRange` | bool | false | ON 时把 ICC 目标线性拉到 [Min, Max]。 |
-| **ICC size histogram** | （面板 widget） | — | — | Apply 前的 ICC 目标边长直方图（Min/Max clamp 后）；与 Remesh With Endpoint 同一控件，改 Tolerance / neighborhood / Min / Max 会实时刷新。 |
+| **ICC size histogram** | （面板 widget） | — | — | Apply 前的 ICC 目标边长直方图（Min/Max clamp 后）；与 Remesh With Endpoint 同一控件。**Live refresh** 默认勾选，改 Tolerance / neighborhood / Min / Max 会刷新；取消后保持上次结果，用 **Refresh** 手动更新。 |
 | **Remesh iterations** | `NumberOfIterations` | int | 3 | CGAL `isotropic_remeshing` 迭代次数。 |
 | **Relaxation steps** | `NumberOfRelaxationSteps` | int | 3 | 每轮切向松弛步数。 |
 | **Detect feature edges** | `DetectFeatureEdges` | bool | false | 默认关。打开后才跑 CGAL `detect_sharp_edges` / Feature mask 约束。 |

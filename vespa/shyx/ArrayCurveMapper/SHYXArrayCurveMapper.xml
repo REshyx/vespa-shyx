@@ -140,7 +140,7 @@
       </PropertyGroup>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Array_Curve_Mapper.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Array_Curve_Mapper.svg"/>
       </Hints>
     </SourceProxy>
   </ProxyGroup>

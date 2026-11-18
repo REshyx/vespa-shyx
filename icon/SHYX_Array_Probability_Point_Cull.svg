@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 24 24" fill="none">
+  <g stroke="#28465d" stroke-width=".95" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="2" y="3.7" width="20" height="16.6" fill="#edf5f8" rx="2"/>
+    <circle cx="5.6" cy="7.3" r="1.28" fill="#008c87" stroke="none"/>
+    <circle cx="12.8" cy="7.1" r="1.28" fill="#008c87" stroke="none"/>
+    <circle cx="18.5" cy="8" r="1.28" fill="#008c87" stroke="none"/>
+    <circle cx="9" cy="12.3" r="1.28" fill="#008c87" stroke="none"/>
+    <circle cx="16.2" cy="15.8" r="1.28" fill="#008c87" stroke="none"/>
+    <circle cx="5.7" cy="17.2" r="1.28" fill="#008c87" stroke="none"/>
+    <circle cx="8.7" cy="7.2" r="0.93" fill="none" stroke="#6a8094"/>
+    <circle cx="15.9" cy="6.8" r="0.93" fill="none" stroke="#6a8094"/>
+    <circle cx="5.5" cy="12.2" r="0.93" fill="none" stroke="#6a8094"/>
+    <circle cx="13" cy="12.2" r="0.93" fill="none" stroke="#6a8094"/>
+    <circle cx="19.4" cy="12.7" r="0.93" fill="none" stroke="#6a8094"/>
+    <circle cx="10.7" cy="17.1" r="0.93" fill="none" stroke="#6a8094"/>
+    <circle cx="19.7" cy="17.5" r="0.93" fill="none" stroke="#6a8094"/>
+  </g>
+</svg>

@@ -58,7 +58,7 @@
       </IntVectorProperty>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Array_Probability_Point_Cull.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Array_Probability_Point_Cull.svg"/>
       </Hints>
 
     </SourceProxy>

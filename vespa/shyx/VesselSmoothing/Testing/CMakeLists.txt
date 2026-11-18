@@ -1,0 +1,4 @@
+vtk_add_test_cxx(vtkSHYXVesselSmoothingCxxTests tests
+  NO_DATA NO_VALID NO_OUTPUT
+  TestVesselSmoothing.cxx)
+vtk_test_cxx_executable(vtkSHYXVesselSmoothingCxxTests tests)

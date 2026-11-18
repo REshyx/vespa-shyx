@@ -89,7 +89,7 @@
       </PropertyGroup>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Minimum_OBB.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Minimum_OBB.svg"/>
       </Hints>
     </SourceProxy>
   </ProxyGroup>

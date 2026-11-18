@@ -1,0 +1,15 @@
+NAME
+  vtkSHYXVesselSmoothing
+DESCRIPTION
+  "Centerline-guided Gaussian smoothing of squared vessel radii with fixed openings and section constraints."
+GROUPS
+  Vascular
+DEPENDS
+  VTK::FiltersCore
+PRIVATE_DEPENDS
+  VTK::CommonCore
+  VTK::CommonDataModel
+  VTK::CommonExecutionModel
+  VTK::CommonMath
+TEST_DEPENDS
+  VTK::TestingCore

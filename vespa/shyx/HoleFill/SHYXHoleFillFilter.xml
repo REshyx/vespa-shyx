@@ -69,7 +69,7 @@
       </IntVectorProperty>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Hole_Fill.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Hole_Fill.svg"/>
         <InitializationHelper class="vtkSMExtractSelectionProxyInitializationHelper"/>
       </Hints>
     </SourceProxy>

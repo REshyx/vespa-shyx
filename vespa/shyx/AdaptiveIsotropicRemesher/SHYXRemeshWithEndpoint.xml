@@ -701,7 +701,7 @@
       </PropertyGroup>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Remesh_With_Endpoint.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Remesh_With_Endpoint.svg"/>
         <RepresentationType view="RenderView" type="Surface With Edges" port="0"/>
       </Hints>
     </SourceProxy>

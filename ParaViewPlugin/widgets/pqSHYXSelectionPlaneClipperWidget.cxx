@@ -5,6 +5,7 @@
 #include "pqOutputPort.h"
 #include "pqPVApplicationCore.h"
 #include "pqPipelineSource.h"
+#include "pqProxy.h"
 #include "pqProxyWidget.h"
 #include "pqRenderView.h"
 #include "pqRepresentation.h"
@@ -25,6 +26,7 @@
 #include "vtkPolyData.h"
 #include "vtkSelection.h"
 #include "vtkSMInputProperty.h"
+#include "vtkSMIntVectorProperty.h"
 #include "vtkSMParaViewPipelineController.h"
 #include "vtkSMPropertyHelper.h"
 #include "vtkSMProxy.h"
@@ -39,12 +41,12 @@
 #include <QCheckBox>
 #include <QLabel>
 #include <QShowEvent>
+#include <QSignalBlocker>
 #include <QTimer>
 #include <QVBoxLayout>
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -111,11 +113,16 @@ pqSHYXSelectionPlaneClipperWidget::pqSHYXSelectionPlaneClipperWidget(
   this->UseInteractiveCheckbox = new QCheckBox(tr("Show interactive cut plane"), this);
   vbox->addWidget(this->UseInteractiveCheckbox);
 
-  this->SuppressSelectionRecompute = true;
-  this->addPropertyLink(this->UseInteractiveCheckbox, "UseInteractiveCutPlanes");
+  // Not a property link: pqPropertyLinks emits changeAvailable and lights Apply.
+  // SetUseInteractiveCutPlanes does not call Modified(); this is view visibility only.
+  this->syncUseInteractiveCheckboxFromProperty();
   QObject::connect(this->UseInteractiveCheckbox, &QCheckBox::toggled, this,
     &pqSHYXSelectionPlaneClipperWidget::onUseInteractiveToggled);
-  this->SuppressSelectionRecompute = false;
+  if (vtkSMProperty* showProp = proxy->GetProperty("UseInteractiveCutPlanes"))
+  {
+    pqCoreUtilities::connect(showProp, vtkCommand::ModifiedEvent, this,
+      SLOT(onUseInteractivePropertyModified()));
+  }
 
   this->rememberCopiedSelectionIdentity();
   if (vtkSMProperty* selProp = proxy->GetProperty("Selection"))
@@ -212,6 +219,7 @@ void pqSHYXSelectionPlaneClipperWidget::setView(pqView* view)
 //-----------------------------------------------------------------------------
 void pqSHYXSelectionPlaneClipperWidget::onUseInteractiveToggled(bool on)
 {
+  this->pushUseInteractiveCutPlanes(on);
   this->connectCopiedSelectionWidget();
   if (on && !this->SuppressSelectionRecompute && !this->hasInteractiveCutPacked())
   {
@@ -221,6 +229,73 @@ void pqSHYXSelectionPlaneClipperWidget::onUseInteractiveToggled(bool on)
     this->computePlaneFromCopiedSelection();
   }
   this->rebuildPlaneWidgetsIfNeeded();
+}
+
+//-----------------------------------------------------------------------------
+void pqSHYXSelectionPlaneClipperWidget::onUseInteractivePropertyModified()
+{
+  if (this->PushingUseInteractive)
+  {
+    return;
+  }
+  const bool was = this->UseInteractiveCheckbox && this->UseInteractiveCheckbox->isChecked();
+  this->syncUseInteractiveCheckboxFromProperty();
+  const bool now = this->UseInteractiveCheckbox && this->UseInteractiveCheckbox->isChecked();
+  if (was != now)
+  {
+    this->rebuildPlaneWidgetsIfNeeded();
+  }
+}
+
+//-----------------------------------------------------------------------------
+void pqSHYXSelectionPlaneClipperWidget::syncUseInteractiveCheckboxFromProperty()
+{
+  if (!this->UseInteractiveCheckbox)
+  {
+    return;
+  }
+  vtkSMProxy* px = this->proxy();
+  auto* prop = px
+    ? vtkSMIntVectorProperty::SafeDownCast(px->GetProperty("UseInteractiveCutPlanes"))
+    : nullptr;
+  const bool on = prop && prop->GetNumberOfElements() > 0 && prop->GetElement(0) != 0;
+  if (this->UseInteractiveCheckbox->isChecked() == on)
+  {
+    return;
+  }
+  QSignalBlocker block(this->UseInteractiveCheckbox);
+  this->UseInteractiveCheckbox->setChecked(on);
+}
+
+//-----------------------------------------------------------------------------
+void pqSHYXSelectionPlaneClipperWidget::pushUseInteractiveCutPlanes(bool on)
+{
+  vtkSMProxy* px = this->proxy();
+  auto* prop = px
+    ? vtkSMIntVectorProperty::SafeDownCast(px->GetProperty("UseInteractiveCutPlanes"))
+    : nullptr;
+  if (!prop)
+  {
+    return;
+  }
+  const int value = on ? 1 : 0;
+  if (prop->GetNumberOfElements() == 1 && prop->GetElement(0) == value)
+  {
+    prop->ClearUncheckedElements();
+    return;
+  }
+  const pqProxy::ModifiedState prev =
+    this->PipelineSource ? this->PipelineSource->modifiedState() : pqProxy::UNMODIFIED;
+  this->PushingUseInteractive = true;
+  prop->SetElement(0, value);
+  px->UpdateProperty("UseInteractiveCutPlanes");
+  this->PushingUseInteractive = false;
+  // Visibility is already on the VTK object and does not call Modified(). Do not leave Apply lit
+  // unless some other property was already pending.
+  if (this->PipelineSource && prev != pqProxy::MODIFIED)
+  {
+    this->PipelineSource->setModifiedState(prev);
+  }
 }
 
 //-----------------------------------------------------------------------------
@@ -853,51 +928,17 @@ void pqSHYXSelectionPlaneClipperWidget::pushPackedFromWidgetsToFilter()
 }
 
 //-----------------------------------------------------------------------------
-void pqSHYXSelectionPlaneClipperWidget::writeClipHintToInteractivePackedIfLocked()
-{
-  auto* src = vtkSMSourceProxy::SafeDownCast(this->proxy());
-  if (!src)
-  {
-    return;
-  }
-  vtkSMProperty* packedProp = src->GetProperty("InteractiveCutPacked");
-  if (!packedProp)
-  {
-    return;
-  }
-  vtkSMPropertyHelper hp(packedProp);
-  const char* current = hp.GetAsString(0);
-  const bool packedAlreadySet = current && current[0] != '\0';
-  if (!packedAlreadySet && !this->PlaneWidget)
-  {
-    return;
-  }
-  vtkAlgorithm* alg = vtkAlgorithm::SafeDownCast(src->GetClientSideObject());
-  auto* clip = vtkSHYXSelectionPlaneClipper::SafeDownCast(alg);
-  const char* hint = clip ? clip->GetClipPlaneHintPackedString() : nullptr;
-  if (!hint || hint[0] == '\0')
-  {
-    return;
-  }
-  if (current && std::strcmp(current, hint) == 0)
-  {
-    return;
-  }
-  hp.Set(0, hint);
-}
-
-//-----------------------------------------------------------------------------
 void pqSHYXSelectionPlaneClipperWidget::rebuildPlaneWidgetsIfNeeded()
 {
   if (!this->UseInteractiveCheckbox || !this->UseInteractiveCheckbox->isChecked())
   {
-    // Hide the widget only; keep the representation proxy and packed string so Apply still clips
-    // with the last interactive plane (server no longer gates on UseInteractiveCutPlanes).
+    // Hide the widget only. Do not copy ClipPlaneHint into InteractiveCutPacked: the hint is a
+    // re-encoded copy of the same plane (different precision / handle length), and writing it
+    // marks the property modified so the next Apply re-runs the clip.
     if (this->PlaneWidget)
     {
       this->detachPlaneWidgetsFromView();
     }
-    this->writeClipHintToInteractivePackedIfLocked();
     if (pqView* v = this->view())
     {
       v->render();

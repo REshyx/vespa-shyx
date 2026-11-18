@@ -417,7 +417,7 @@
       </PropertyGroup>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_SnappyHexMesh.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_SnappyHexMesh.svg"/>
       </Hints>
     </SourceProxy>
   </ProxyGroup>

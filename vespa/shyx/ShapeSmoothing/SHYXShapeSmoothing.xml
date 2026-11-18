@@ -14,13 +14,18 @@
         - Fair (bi-Laplacian fairing) on a vertex range, driven by Fairing Continuity. Vertices
           outside the chosen range act as boundary conditions, exactly preserving everything else.
 
-        Constrained vertices come from the same threshold-based feature extraction as
-        SHYX Adaptive Isotropic Remesher, but Detect feature edges is OFF by default so no
-        constraints are produced until it is turned ON. When ON: sharp edges via Protection
-        Angle (signed dihedral side filter optional), and an optional Feature Mask (point/cell
-        array threshold) which drops sharp edges leaving the mask, adds mask-region boundary
-        edges as feature edges, and contributes sharp endpoints inside the mask threshold patch
-        as anchor positions snapped within Anchor Tolerance of the bounding box length.
+        Smoothing Region defaults to Whole Mesh. Selected Cells uses a copied ParaView cell
+        selection with all three algorithms. Choosing Selected Cells in the panel automatically
+        copies the active selection; Copy Active Selection can refresh it later.
+        Vertices on the selection boundary, on mesh
+        openings, and outside the selection stay fixed. An empty selection passes the input
+        through. Selected Cells preserves connectivity and disables MCF volume rescaling and
+        Delaunay flips.
+
+        Detect feature edges is OFF by default. When ON, Protection Angle and the optional
+        signed dihedral filter identify sharp edges on the full input. An optional Feature Mask
+        (point/cell array threshold) drops sharp edges leaving the mask, protects mask-region
+        boundary edges, and contributes sharp endpoints inside the mask as anchor positions.
 
         Output port 0: smoothed surface. Output port 1: feature diagnostic (lines = feature edges,
         verts = constrained feature vertices).
@@ -40,6 +45,51 @@
         </DataTypeDomain>
         <InputArrayDomain name="feature_mask_arrays" optional="1"/>
       </InputProperty>
+
+      <IntVectorProperty name="SmoothingRegion"
+                         command="SetSmoothingRegion"
+                         label="Smoothing Region"
+                         number_of_elements="1"
+                         default_values="0"
+                         animateable="0">
+        <EnumerationDomain name="enum">
+          <Entry text="Whole Mesh" value="0"/>
+          <Entry text="Selected Cells" value="1"/>
+        </EnumerationDomain>
+        <Documentation>
+          Smooth the whole mesh or only the interior of the copied cell selection. Select cells
+          on the input surface, then choose Selected Cells to copy the active selection
+          automatically. Use Copy Active Selection to refresh it later. An empty selection
+          passes the input through.
+        </Documentation>
+      </IntVectorProperty>
+
+      <InputProperty name="Selection" label="Selection" command="SetInputConnection"
+                     port_index="1" null_on_empty="1">
+        <ProxyGroupDomain name="groups">
+          <Group name="sources"/>
+          <Group name="filters"/>
+        </ProxyGroupDomain>
+        <DataTypeDomain name="input_type">
+          <DataType value="vtkSelection"/>
+        </DataTypeDomain>
+        <Documentation>
+          Cell selection on the input surface. Its boundary stays fixed independently of Detect
+          feature edges.
+        </Documentation>
+        <Hints>
+          <SelectionInput/>
+          <PropertyWidgetDecorator type="GenericDecorator"
+                                   mode="visibility"
+                                   property="SmoothingRegion"
+                                   values="1"/>
+        </Hints>
+      </InputProperty>
+
+      <PropertyGroup label="" panel_widget="shyx_shape_smoothing_region">
+        <Property name="SmoothingRegion"/>
+        <Property name="Selection"/>
+      </PropertyGroup>
 
       <!-- Algorithm selection -->
       <IntVectorProperty command="SetSmoothingMethod"
@@ -87,9 +137,8 @@
         <BooleanDomain name="bool"/>
         <Documentation>
           Master switch for sharp-edge / feature-mask constraints (mirrors SHYX Adaptive Isotropic
-          Remesher). When OFF (default), none of those sources contribute; SHAPE_MCF and
-          ANGLE_AND_AREA run unconstrained, FAIR fails with the "every vertex would be moved"
-          error unless the input has another natural boundary condition. When ON, CGAL
+          Remesher). When OFF (default), selection constraints still apply in Selected Cells
+          mode. When ON, CGAL
           detect_sharp_edges (Protection angle / Sharp side filter) and feature-mask
           region/boundary contributions populate the constrained edge map and the constrained
           vertex map used by the smoother.
@@ -293,7 +342,7 @@
         <BooleanDomain name="bool"/>
         <Documentation>
           CGAL smooth_shape `do_scale`: rescale the mesh after each iteration to compensate for
-          the volume shrinkage of mean curvature flow.
+          the volume shrinkage of mean curvature flow. Available in Whole Mesh mode.
 
           IMPORTANT: CGAL only applies this rescaling when BOTH conditions hold:
           (1) the mesh is closed (`CGAL::is_closed`, no boundary loops); and
@@ -374,6 +423,7 @@
         <BooleanDomain name="bool"/>
         <Documentation>
           CGAL `use_Delaunay_flips`: finish each area-smoothing pass with Delaunay edge flips.
+          Available in Whole Mesh mode. Selected Cells preserves the original connectivity.
         </Documentation>
         <Hints>
           <PropertyWidgetDecorator type="GenericDecorator"
@@ -437,7 +487,8 @@
           Vertex range passed to CGAL fair. "All non-constrained" fairs every non-feature vertex
           (the mesh must have constraints, otherwise CGAL would shrink it to the origin).
           "Mask region only" fairs only vertices fully inside the Feature Mask region (requires
-          Feature Mask ON).
+          Feature Mask ON). In Selected Cells mode, these vertices must also be inside the
+          selected patch.
         </Documentation>
         <Hints>
           <PropertyWidgetDecorator type="GenericDecorator"
@@ -490,7 +541,7 @@
       </PropertyGroup>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Shape_Smoothing.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Shape_Smoothing.svg"/>
       </Hints>
 
     </SourceProxy>

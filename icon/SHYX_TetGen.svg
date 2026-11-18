@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 24 24" fill="none">
+  <g transform="translate(-.6 -.7) scale(1.05)" stroke="#28465d" stroke-width=".95"
+     stroke-linecap="round" stroke-linejoin="round">
+    <!-- A cube split into five tetrahedra, with the nearest corner cell removed. -->
+    <path d="m3 7.2 9-4.4 9 4.4" fill="#eef1f6"/>
+    <path d="M3 7.2V17l9 4.4" fill="#ccd9ea"/>
+    <path d="m12 21.4 9-4.4V7.2" fill="#9db4d0"/>
+    <g stroke="none">
+      <path d="M3 7.2h18l-9 5.4Z" fill="#f5d1aa"/>
+      <path d="m3 7.2 9 5.4v8.8Z" fill="#edab6c"/>
+      <path d="m21 7.2-9 5.4v8.8Z" fill="#ce8351"/>
+    </g>
+    <path d="M3 7.2h18l-9 14.2Z" stroke-width=".8"/>
+    <path d="m3 7.2 9 5.4 9-5.4m-9 5.4v8.8" stroke="#713f37" stroke-width=".68"/>
+  </g>
+</svg>

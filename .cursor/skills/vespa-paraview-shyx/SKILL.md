@@ -82,7 +82,7 @@ description: >-
    - `Set*` / `Get*` 与 XML 里 `command="Set..."` 一致；多输出端口在 XML 中声明 `<OutputPort ... index="N"/>`。
 5. **Server-manager XML** `vespa/shyx/<YourName>/SHYX<YourName>.xml`：`<SourceProxy class="vtkSHYX<YourName>" label="...">`，`Input` / 属性与 Hints 与现有一致风格。布局上按功能切 `<PropertyGroup>` 分节、把整组次要项压到 `panel_visibility="advanced"`、条件性子项用 `GenericDecorator`（`enabled_state` 或 `visibility`，按 §8.6.3 的取舍）。多算法 single-proxy 走 §8.6.5 模板。
 6. **注册 XML**：在该模块 `CMakeLists.txt` 写 `vespa_plugin_xml(SHYX<YourName>.xml)`。模块被根 CMake 排除（CGAL / VMTK / Snappy / 非 ParaView 的 Representation）时 XML 不会注册。**不要**改 `ParaViewPlugin/CMakeLists.txt` 的 `SERVER_MANAGER_XML`，也**不要**写入 `smxml/VESPAFilters.xml`。新的 `pq*` / dock / 无 proxy 工具才改 `ParaViewPlugin/cmake/PropertyWidgets.cmake` 或 `ClientInterfaces.cmake`。新建子目录时还要把该目录加进 `ParaViewPlugin/CMakeLists.txt` 的 `target_include_directories(VESPAPlugin ...)`，否则生成的 `VESPAPluginPlugin.cxx` 找不到头文件。
-7. **若需图标**：`VESPAIcons.qrc` 增加资源并在 XML `ShowInMenu` 里引用 `:/...` 路径（对照已有条目）。
+7. **图标**：先读仓库根目录 `AGENTS.md` 与 `icon/README.md` 的「新增节点的图标约定」。专属图标待设计时，XML `ShowInMenu` 直接用共享资源 `:/VESPA/SHYX_Default.svg`，并在图标文档的临时使用清单登记节点。正式图标按源码、XML 和模块 README 的功能设计，沿用现有细线透明 SVG 风格，在 16 px / 24 px 下渲染检查，再注册到 `VESPAIcons.qrc` 并更新菜单入口。
 8. **若根 CMake 有条件排除**：如果新目录名命中 `list(FILTER ... EXCLUDE` 的规则，或依赖可选组件（VMTK/CGAL 6），在根 `CMakeLists.txt` 的注释与逻辑中保持一致，并在 README 里说明开启方式。
 9. **AI Assistant（必做，见 §9）**：UI 进插件 ≠ 助手能列出或查出参数。普通 filter 一般能被 `describe_proxy` 扫到；**Display 表示、无 proxy 的客户端工具、以及需要用法备注的 filter 必须在 `pqSHYXAIAgentTools.cxx` 里补上**，并改 `kSystemPrompt`。漏了助手就只看得到 Filters。
 10. **对照表**：`vespa/INVENTORY.md`（及 shyx README / 根目录功能说明，若该功能要出现在文档里）。

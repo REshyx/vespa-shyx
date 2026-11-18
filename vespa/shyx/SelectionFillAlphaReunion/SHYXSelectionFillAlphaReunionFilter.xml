@@ -475,7 +475,7 @@
       </PropertyGroup>
 
       <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Selection_Fill_Alpha_Reunion.png"/>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Selection_Fill_Alpha_Reunion.svg"/>
       </Hints>
     </SourceProxy>
   </ProxyGroup>
