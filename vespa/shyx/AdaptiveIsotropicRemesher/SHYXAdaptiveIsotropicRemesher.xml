@@ -37,6 +37,14 @@
              Default coloring on the sizing block: **VespaAdaptiveSizeGlobal**.
 
         Requires CGAL 6.0+.
+        ICC face/vertex calculations use the VTK SMP backend when available. The histogram
+        preview runs in a background worker and caches input conversion and raw curvatures;
+        changing sizing controls reuses ICC, while geometry, neighborhood, region and mask
+        changes invalidate the affected cache. The CGAL topology-editing pass remains sequential.
+        VESPA_LOG_ENABLED=1 enables diagnostic file logs (default off). Phase timings in milliseconds
+        append to remesh.log in the shared UTC-time/PID session directory under VESPA_LOG_DIR
+        (default Windows root: %LOCALAPPDATA%/VESPA/logs). Each computation has a distinct run ID.
+        Legacy VESPA_REMESH_TIMING=1 still enables remesh only unless the new global switch is set.
       </Documentation>
 
       <OutputPort name="Remeshed surface" index="0" id="port0"/>

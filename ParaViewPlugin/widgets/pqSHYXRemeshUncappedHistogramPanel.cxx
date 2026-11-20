@@ -19,6 +19,10 @@
 #include "vtkPolyData.h"
 #include "vtkSelection.h"
 #include "vtkSMInputProperty.h"
+#include "vtkSMDoubleVectorProperty.h"
+#include "vtkSMIntVectorProperty.h"
+#include "vtkSMStringVectorProperty.h"
+#include "vtkWeakPointer.h"
 #include "vtkSMProperty.h"
 #include "vtkSMPropertyGroup.h"
 #include "vtkSMPropertyHelper.h"
@@ -33,6 +37,8 @@
 #include <QPushButton>
 #include <QSizePolicy>
 #include <QTimer>
+#include <QThread>
+#include <QDataStream>
 #include <QVector>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -41,6 +47,8 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
+#include <exception>
 #include <limits>
 #include <vector>
 
@@ -144,6 +152,14 @@ vtkDataObject* fetchConnectedInput(vtkSMProxy* filterProxy, const char* property
   {
     return nullptr;
   }
+  if (useUnchecked && inputProp->GetNumberOfUncheckedProxies() == 0)
+  {
+    if (std::strcmp(propertyName, "Input") != 0)
+      return nullptr;
+    useUnchecked = false;
+  }
+  if (!useUnchecked && inputProp->GetNumberOfProxies() == 0)
+    return nullptr;
   auto* sourceProxy = vtkSMSourceProxy::SafeDownCast(
     useUnchecked ? inputProp->GetUncheckedProxy(0) : inputProp->GetProxy(0));
   if (!sourceProxy)
@@ -166,7 +182,7 @@ vtkDataObject* fetchConnectedInput(vtkSMProxy* filterProxy, const char* property
 
 vtkPolyData* fetchInputPolyData(vtkSMProxy* filterProxy, bool updateUpstream)
 {
-  return vtkPolyData::SafeDownCast(fetchConnectedInput(filterProxy, "Input", updateUpstream));
+  return vtkPolyData::SafeDownCast(fetchConnectedInput(filterProxy, "Input", updateUpstream, true));
 }
 
 vtkSelection* fetchSelection(vtkSMProxy* filterProxy)
@@ -267,6 +283,24 @@ bool histogramFromSizeArray(vtkDataArray* sizeArr, int nBins, int uncappedSample
 }
 
 } // namespace
+
+struct pqSHYXRemeshUncappedHistogramPanel::PreviewState
+{
+  vtkSmartPointer<vtkSHYXAdaptiveIsotropicRemesher> Adaptive =
+    vtkSmartPointer<vtkSHYXAdaptiveIsotropicRemesher>::New();
+  vtkSmartPointer<vtkSHYXRemeshWithEndpoint> Endpoint =
+    vtkSmartPointer<vtkSHYXRemeshWithEndpoint>::New();
+  vtkWeakPointer<vtkPolyData> InputSource;
+  vtkMTimeType InputTime = 0;
+  vtkSmartPointer<vtkPolyData> InputSnapshot;
+  vtkWeakPointer<vtkSelection> SelectionSource;
+  vtkMTimeType SelectionTime = 0;
+  vtkSmartPointer<vtkSelection> SelectionSnapshot;
+  QPointer<QThread> Worker;
+  QByteArray CompletedKey;
+  unsigned long long Revision = 0;
+  bool Requested = false;
+};
 
 //------------------------------------------------------------------------------
 class pqSHYXRemeshUncappedHistogramPanel::Canvas : public QWidget
@@ -379,6 +413,7 @@ pqSHYXRemeshUncappedHistogramPanel::pqSHYXRemeshUncappedHistogramPanel(
   this->Chart = new Canvas(this);
   vbox->addWidget(this->Chart);
 
+  this->Preview = std::make_shared<PreviewState>();
   this->DebounceTimer = new QTimer(this);
   this->DebounceTimer->setSingleShot(true);
   this->DebounceTimer->setInterval(350);
@@ -390,7 +425,7 @@ pqSHYXRemeshUncappedHistogramPanel::pqSHYXRemeshUncappedHistogramPanel(
     { "AdaptiveTolerance", "MinEdgeLength", "MaxEdgeLength", "ScaleToRange",
       "IccNeighborhoodMode", "IccNeighborhoodRings", "IccBallRadius",
       "AdaptiveSizingNeighborMaxRatio", "RemeshRangeMin", "RemeshRangeMax", "SizingFieldScale",
-      "FeatureMaskThreshold" })
+      "FeatureMaskThreshold", "BoundarySizeScale", "OpeningBoundaryScales" })
   {
     if (vtkSMProperty* p = smproxy->GetProperty(name))
     {
@@ -404,7 +439,7 @@ pqSHYXRemeshUncappedHistogramPanel::pqSHYXRemeshUncappedHistogramPanel(
     { "Input", "EnableEndpointCull", "EndpointIndexArrayName", "LargestConnectedRegionOnly",
       "EndpointIndexAllScalars", "Selection", "RemeshRegionMode", "RemeshRangeArrayName",
       "RemeshRangeAllScalars", "FeatureMaskEnabled", "FeatureMaskArrayName",
-      "FeatureMaskAllScalars" })
+      "FeatureMaskAllScalars", "AnchorBoundarySize", "RemeshProtectConstraints" })
   {
     if (vtkSMProperty* p = smproxy->GetProperty(name))
     {
@@ -448,6 +483,7 @@ bool pqSHYXRemeshUncappedHistogramPanel::liveRefreshEnabled() const
 //------------------------------------------------------------------------------
 void pqSHYXRemeshUncappedHistogramPanel::schedulePreview()
 {
+  ++this->Preview->Revision;
   if (!this->liveRefreshEnabled())
   {
     return;
@@ -470,6 +506,7 @@ void pqSHYXRemeshUncappedHistogramPanel::schedulePreview()
 //------------------------------------------------------------------------------
 void pqSHYXRemeshUncappedHistogramPanel::schedulePreviewDebounced()
 {
+  ++this->Preview->Revision;
   if (!this->liveRefreshEnabled())
   {
     return;
@@ -488,6 +525,7 @@ void pqSHYXRemeshUncappedHistogramPanel::schedulePreviewDebounced()
 //------------------------------------------------------------------------------
 void pqSHYXRemeshUncappedHistogramPanel::onRefreshClicked()
 {
+  ++this->Preview->Revision;
   if (this->DebounceTimer && this->DebounceTimer->isActive())
   {
     this->DebounceTimer->stop();
@@ -501,6 +539,8 @@ void pqSHYXRemeshUncappedHistogramPanel::onLiveRefreshToggled(bool checked)
 {
   if (!checked)
   {
+    ++this->Preview->Revision;
+    this->Preview->Requested = false;
     if (this->DebounceTimer && this->DebounceTimer->isActive())
     {
       this->DebounceTimer->stop();
@@ -582,54 +622,101 @@ bool pqSHYXRemeshUncappedHistogramPanel::computePreviewFromInput()
 {
   vtkSMProxy* filterProxy = this->proxy();
   if (!filterProxy)
-  {
     return false;
+  auto state = this->Preview;
+  if (state->Worker)
+  {
+    // Coalesce edits while the worker runs. Only the newest settings are read
+    // when it finishes; no proxy or live pipeline object is accessed off-thread.
+    state->Requested = true;
+    return true;
   }
+  state->Requested = false;
 
-  // updateUpstream=false on purpose: fetching data from the upstream port must
-  // not execute the pipeline. A remesh upstream would otherwise re-run CGAL just
-  // because this panel was built (e.g. right after loading a recovery state).
-  // onPipelineDataUpdated() refreshes the preview once the user applies.
   vtkPolyData* inputPd = fetchInputPolyData(filterProxy, /*updateUpstream=*/false);
   if (!inputPd || inputPd->GetNumberOfPoints() < 1 || inputPd->GetNumberOfCells() < 1)
-  {
     return false;
-  }
+  const char* xmlName = filterProxy->GetXMLName();
+  const bool isAdaptive = xmlName && std::strcmp(xmlName, "SHYXAdaptiveIsotropicRemesher") == 0;
+  vtkSelection* selection = isAdaptive &&
+      readIntUnchecked(filterProxy->GetProperty("RemeshRegionMode"), 0) == 0
+    ? fetchSelection(filterProxy) : nullptr;
 
-  double tol = readDoubleUnchecked(filterProxy->GetProperty("AdaptiveTolerance"), 0.01);
-  if (!(tol > 0.0))
+  QByteArray key;
+  QDataStream keyStream(&key, QIODevice::WriteOnly);
+  keyStream << quint64(reinterpret_cast<quintptr>(inputPd)) << quint64(inputPd->GetMTime())
+            << quint64(reinterpret_cast<quintptr>(selection))
+            << quint64(selection ? selection->GetMTime() : 0) << isAdaptive;
+  for (const char* name : { "AdaptiveTolerance", "MinEdgeLength", "MaxEdgeLength", "ScaleToRange",
+         "IccNeighborhoodMode", "IccNeighborhoodRings", "IccBallRadius",
+         "AdaptiveSizingNeighborMaxRatio", "SizingFieldScale", "FeatureMaskEnabled",
+         "FeatureMaskArrayName", "FeatureMaskThreshold", "FeatureMaskAllScalars",
+         "RemeshRegionMode", "RemeshRangeArrayName", "RemeshRangeMin", "RemeshRangeMax",
+         "RemeshRangeAllScalars", "EnableEndpointCull", "EndpointIndexArrayName",
+         "EndpointIndexAllScalars", "LargestConnectedRegionOnly", "AnchorBoundarySize",
+         "BoundarySizeScale", "OpeningBoundaryScales", "RemeshProtectConstraints" })
   {
-    return false;
-  }
-
-  const bool scaleToRange =
-    readIntUnchecked(filterProxy->GetProperty("ScaleToRange"), 0) != 0;
-  const double neighborRatio =
-    readDoubleUnchecked(filterProxy->GetProperty("AdaptiveSizingNeighborMaxRatio"), 1.6);
-  const double iccBallRadius =
-    readDoubleUnchecked(filterProxy->GetProperty("IccBallRadius"), -1.0);
-  const int iccNeighborhoodMode =
-    readIntUnchecked(filterProxy->GetProperty("IccNeighborhoodMode"), 0);
-  const int iccNeighborhoodRings =
-    readIntUnchecked(filterProxy->GetProperty("IccNeighborhoodRings"), 1);
-
-  double b[6];
-  inputPd->GetBounds(b);
-  vtkBoundingBox box;
-  box.SetBounds(b);
-  const double L = box.GetMaxLength();
-  double fallbackMin = 1.0e-6;
-  double fallbackMax = 1.0e6;
-  if (L > 0.0)
-  {
-    fallbackMin = 0.001 * L;
-    fallbackMax = 0.1 * L;
-    if (!(fallbackMax > fallbackMin))
+    if (vtkSMProperty* property = filterProxy->GetProperty(name))
     {
-      fallbackMax = fallbackMin * 10.0;
+      vtkSMPropertyHelper helper(property);
+      helper.SetUseUnchecked(true);
+      if (helper.GetNumberOfElements() == 0 && std::strcmp(name, "OpeningBoundaryScales") != 0)
+        helper.SetUseUnchecked(false);
+      const unsigned int count = helper.GetNumberOfElements();
+      keyStream << QString::fromUtf8(name) << count;
+      for (unsigned int i = 0; i < count; ++i)
+      {
+        if (vtkSMDoubleVectorProperty::SafeDownCast(property))
+          keyStream << helper.GetAsDouble(i);
+        else if (vtkSMIntVectorProperty::SafeDownCast(property))
+          keyStream << helper.GetAsInt(i);
+        else if (vtkSMStringVectorProperty::SafeDownCast(property))
+          keyStream << QString::fromUtf8(helper.GetAsString(i));
+      }
     }
   }
+  // dataUpdated after Apply often has exactly the same preview inputs.
+  if (key == state->CompletedKey)
+    return true;
 
+  if (state->InputSource != inputPd || state->InputTime != inputPd->GetMTime())
+  {
+    state->InputSnapshot = vtkSmartPointer<vtkPolyData>::New();
+    state->InputSnapshot->DeepCopy(inputPd);
+    state->InputSource = inputPd;
+    state->InputTime = inputPd->GetMTime();
+  }
+  if (selection)
+  {
+    if (state->SelectionSource != selection || state->SelectionTime != selection->GetMTime())
+    {
+      state->SelectionSnapshot = vtkSmartPointer<vtkSelection>::New();
+      state->SelectionSnapshot->DeepCopy(selection);
+      state->SelectionSource = selection;
+      state->SelectionTime = selection->GetMTime();
+    }
+  }
+  else
+  {
+    state->SelectionSource = nullptr;
+    state->SelectionSnapshot = nullptr;
+    state->SelectionTime = 0;
+  }
+
+  const double tol = readDoubleUnchecked(filterProxy->GetProperty("AdaptiveTolerance"), 0.01);
+  if (!(tol > 0.0))
+    return false;
+  const bool scaleToRange = readIntUnchecked(filterProxy->GetProperty("ScaleToRange"), 0) != 0;
+  const double neighborRatio = readDoubleUnchecked(filterProxy->GetProperty("AdaptiveSizingNeighborMaxRatio"), 1.6);
+  const double iccBallRadius = readDoubleUnchecked(filterProxy->GetProperty("IccBallRadius"), -1.0);
+  const int iccNeighborhoodMode = readIntUnchecked(filterProxy->GetProperty("IccNeighborhoodMode"), 0);
+  const int iccNeighborhoodRings = readIntUnchecked(filterProxy->GetProperty("IccNeighborhoodRings"), 1);
+  double bounds[6];
+  inputPd->GetBounds(bounds);
+  vtkBoundingBox box(bounds);
+  const double length = box.GetMaxLength();
+  const double fallbackMin = length > 0.0 ? 0.001 * length : 1.0e-6;
+  const double fallbackMax = length > 0.0 ? 0.1 * length : 1.0e6;
   double minLen = readDoubleUnchecked(filterProxy->GetProperty("MinEdgeLength"), fallbackMin);
   double maxLen = readDoubleUnchecked(filterProxy->GetProperty("MaxEdgeLength"), fallbackMax);
   if (!(minLen > 0.0 && maxLen > minLen))
@@ -638,25 +725,20 @@ bool pqSHYXRemeshUncappedHistogramPanel::computePreviewFromInput()
     maxLen = fallbackMax;
   }
 
-  constexpr int nBinsEndpoint = vtkSHYXRemeshWithEndpoint::UncappedSizeHistBinCount;
-  constexpr int nBinsAdaptive = vtkSHYXAdaptiveIsotropicRemesher::UncappedSizeHistBinCount;
-
-  QVector<double> countVec;
-  double rangeMin = 0.0;
-  double rangeMax = 0.0;
-  int sampleCount = 0;
-  double uncappedMin = 0.0;
-  double uncappedMax = 0.0;
-  bool hasUncapped = false;
-
-  const char* xmlName = filterProxy->GetXMLName();
-  const bool isAdaptive =
-    xmlName && std::strcmp(xmlName, "SHYXAdaptiveIsotropicRemesher") == 0;
-
+  struct Result
+  {
+    QVector<double> Counts;
+    double Min = 0.0, Max = 0.0, UncappedMin = 0.0, UncappedMax = 0.0;
+    int Samples = 0;
+    bool HasUncapped = false;
+    bool Success = false;
+  };
+  auto result = std::make_shared<Result>();
+  std::function<bool()> compute;
   if (isAdaptive)
   {
-    vtkNew<vtkSHYXAdaptiveIsotropicRemesher> preview;
-    preview->SetInputData(inputPd);
+    auto preview = state->Adaptive;
+    preview->SetInputData(state->InputSnapshot);
     preview->SetAdaptiveTolerance(tol);
     preview->SetMinEdgeLength(minLen);
     preview->SetMaxEdgeLength(maxLen);
@@ -665,60 +747,31 @@ bool pqSHYXRemeshUncappedHistogramPanel::computePreviewFromInput()
     preview->SetIccNeighborhoodRings(iccNeighborhoodRings);
     preview->SetIccBallRadius(iccBallRadius);
     preview->SetScaleToRange(scaleToRange);
-    preview->SetSizingFieldScale(
-      readDoubleUnchecked(filterProxy->GetProperty("SizingFieldScale"), 1.0));
+    preview->SetSizingFieldScale(readDoubleUnchecked(filterProxy->GetProperty("SizingFieldScale"), 1.0));
     preview->SetHistogramOnly(true);
     preview->EnableRemeshOff();
     preview->UpdateAttributesOff();
-
-    preview->SetRemeshRegionMode(
-      readIntUnchecked(filterProxy->GetProperty("RemeshRegionMode"), 0));
-    preview->SetRemeshRangeMin(
-      readDoubleUnchecked(filterProxy->GetProperty("RemeshRangeMin"), 0.0));
-    preview->SetRemeshRangeMax(
-      readDoubleUnchecked(filterProxy->GetProperty("RemeshRangeMax"), 1.0));
-    preview->SetRemeshRangeAllScalars(
-      readIntUnchecked(filterProxy->GetProperty("RemeshRangeAllScalars"), 0) != 0);
+    preview->SetRemeshRegionMode(readIntUnchecked(filterProxy->GetProperty("RemeshRegionMode"), 0));
+    preview->SetRemeshRangeMin(readDoubleUnchecked(filterProxy->GetProperty("RemeshRangeMin"), 0.0));
+    preview->SetRemeshRangeMax(readDoubleUnchecked(filterProxy->GetProperty("RemeshRangeMax"), 1.0));
+    preview->SetRemeshRangeAllScalars(readIntUnchecked(filterProxy->GetProperty("RemeshRangeAllScalars"), 0) != 0);
     applyRemeshRangeArray(preview, filterProxy->GetProperty("RemeshRangeArrayName"));
-
-    if (preview->GetRemeshRegionMode() == 0)
-    {
-      if (vtkSelection* sel = fetchSelection(filterProxy))
-        preview->SetInputData(1, sel);
-    }
-
-    preview->SetFeatureMaskEnabled(
-      readIntUnchecked(filterProxy->GetProperty("FeatureMaskEnabled"), 0) != 0);
-    preview->SetFeatureMaskThreshold(
-      readDoubleUnchecked(filterProxy->GetProperty("FeatureMaskThreshold"), 0.0));
-    preview->SetFeatureMaskAllScalars(
-      readIntUnchecked(filterProxy->GetProperty("FeatureMaskAllScalars"), 0) != 0);
-    if (const char* maskName = firstStringUnchecked(filterProxy->GetProperty("FeatureMaskArrayName")))
-    {
-      preview->SetFeatureMaskArrayName(maskName);
-    }
-
-    preview->Update();
-
-    vtkDataArray* sizeArr = preview->GetHistogramSizes();
-    if (!histogramFromSizeArray(sizeArr, nBinsAdaptive, preview->GetUncappedSizeHistSampleCount(),
-          preview->GetUncappedSizeHistRange(), countVec, rangeMin, rangeMax, sampleCount,
-          uncappedMin, uncappedMax, hasUncapped))
-    {
-      return false;
-    }
+    preview->SetInputData(1, state->SelectionSnapshot);
+    preview->SetFeatureMaskEnabled(readIntUnchecked(filterProxy->GetProperty("FeatureMaskEnabled"), 0) != 0);
+    preview->SetFeatureMaskThreshold(readDoubleUnchecked(filterProxy->GetProperty("FeatureMaskThreshold"), 0.0));
+    preview->SetFeatureMaskAllScalars(readIntUnchecked(filterProxy->GetProperty("FeatureMaskAllScalars"), 0) != 0);
+    preview->SetFeatureMaskArrayName(firstStringUnchecked(filterProxy->GetProperty("FeatureMaskArrayName")));
+    compute = [preview, result]() {
+      preview->Update();
+      return histogramFromSizeArray(preview->GetHistogramSizes(), preview->UncappedSizeHistBinCount,
+        preview->GetUncappedSizeHistSampleCount(), preview->GetUncappedSizeHistRange(), result->Counts,
+        result->Min, result->Max, result->Samples, result->UncappedMin, result->UncappedMax, result->HasUncapped);
+    };
   }
   else
   {
-    const bool largestOnly =
-      readIntUnchecked(filterProxy->GetProperty("LargestConnectedRegionOnly"), 1) != 0;
-    const bool enableEndpointCull =
-      readIntUnchecked(filterProxy->GetProperty("EnableEndpointCull"), 1) != 0;
-    const bool allScalars =
-      readIntUnchecked(filterProxy->GetProperty("EndpointIndexAllScalars"), 0) != 0;
-
-    vtkNew<vtkSHYXRemeshWithEndpoint> preview;
-    preview->SetInputData(inputPd);
+    auto preview = state->Endpoint;
+    preview->SetInputData(state->InputSnapshot);
     preview->SetAdaptiveTolerance(tol);
     preview->SetMinEdgeLength(minLen);
     preview->SetMaxEdgeLength(maxLen);
@@ -726,35 +779,61 @@ bool pqSHYXRemeshUncappedHistogramPanel::computePreviewFromInput()
     preview->SetIccNeighborhoodMode(iccNeighborhoodMode);
     preview->SetIccNeighborhoodRings(iccNeighborhoodRings);
     preview->SetIccBallRadius(iccBallRadius);
-    preview->SetLargestConnectedRegionOnly(largestOnly);
-    preview->SetEnableEndpointCull(enableEndpointCull);
-    preview->SetEndpointIndexAllScalars(allScalars);
+    preview->SetLargestConnectedRegionOnly(readIntUnchecked(filterProxy->GetProperty("LargestConnectedRegionOnly"), 1) != 0);
+    preview->SetEnableEndpointCull(readIntUnchecked(filterProxy->GetProperty("EnableEndpointCull"), 1) != 0);
+    preview->SetEndpointIndexAllScalars(readIntUnchecked(filterProxy->GetProperty("EndpointIndexAllScalars"), 0) != 0);
     preview->SetScaleToRange(scaleToRange);
+    preview->SetSizingFieldScale(readDoubleUnchecked(filterProxy->GetProperty("SizingFieldScale"), 1.0));
+    preview->SetAnchorBoundarySize(readIntUnchecked(filterProxy->GetProperty("AnchorBoundarySize"), 0) != 0);
+    preview->SetBoundarySizeScale(readDoubleUnchecked(filterProxy->GetProperty("BoundarySizeScale"), 1.0));
+    preview->SetRemeshProtectConstraints(readIntUnchecked(filterProxy->GetProperty("RemeshProtectConstraints"), 0) != 0);
+    if (vtkSMProperty* property = filterProxy->GetProperty("OpeningBoundaryScales"))
+    {
+      vtkSMPropertyHelper helper(property);
+      helper.SetUseUnchecked(true);
+      const unsigned int count = helper.GetNumberOfElements() / 5;
+      preview->SetNumberOfOpeningBoundaryScales(static_cast<int>(count));
+      for (unsigned int i = 0; i < count; ++i)
+        preview->SetOpeningBoundaryScale(i, helper.GetAsDouble(i * 5), helper.GetAsDouble(i * 5 + 1),
+          helper.GetAsDouble(i * 5 + 2), helper.GetAsDouble(i * 5 + 3), helper.GetAsDouble(i * 5 + 4));
+    }
+    preview->SetEndpointIndexArrayName(firstStringUnchecked(filterProxy->GetProperty("EndpointIndexArrayName")));
+    preview->SetHistogramOnly(true);
     preview->EnableWallRemeshOff();
     preview->EnableCapRemeshOff();
-
-    if (const char* epName = firstStringUnchecked(filterProxy->GetProperty("EndpointIndexArrayName")))
-    {
-      preview->SetEndpointIndexArrayName(epName);
-    }
-
-    preview->Update();
-
-    vtkPolyData* outPd = vtkPolyData::SafeDownCast(preview->GetOutputDataObject(0));
-    if (!outPd)
-    {
-      return false;
-    }
-    vtkDataArray* sizeArr = outPd->GetPointData()->GetArray("VespaSizeGlobal");
-    if (!histogramFromSizeArray(sizeArr, nBinsEndpoint, preview->GetUncappedSizeHistSampleCount(),
-          preview->GetUncappedSizeHistRange(), countVec, rangeMin, rangeMax, sampleCount,
-          uncappedMin, uncappedMax, hasUncapped))
-    {
-      return false;
-    }
+    preview->UpdateAttributesOff();
+    compute = [preview, result]() {
+      preview->Update();
+      return histogramFromSizeArray(preview->GetHistogramSizes(), preview->UncappedSizeHistBinCount,
+        preview->GetUncappedSizeHistSampleCount(), preview->GetUncappedSizeHistRange(), result->Counts,
+        result->Min, result->Max, result->Samples, result->UncappedMin, result->UncappedMax, result->HasUncapped);
+    };
   }
 
-  this->setHistogramDisplay(
-    countVec, rangeMin, rangeMax, sampleCount, uncappedMin, uncappedMax, hasUncapped);
+  const auto revision = state->Revision;
+  auto* worker = QThread::create([compute, result]() {
+    try { result->Success = compute(); }
+    catch (const std::exception&) { result->Success = false; }
+    catch (...) { result->Success = false; }
+  });
+  state->Worker = worker;
+  QObject::connect(worker, &QThread::finished, this, [this, state, result, key, revision]() {
+    state->Worker = nullptr;
+    if (revision == state->Revision)
+    {
+      if (result->Success)
+      {
+        state->CompletedKey = key;
+        this->setHistogramDisplay(result->Counts, result->Min, result->Max, result->Samples,
+          result->UncappedMin, result->UncappedMax, result->HasUncapped);
+      }
+      else
+        this->setHistogramDisplay({}, 0.0, 0.0, 0, 0.0, 0.0, false);
+    }
+    if (state->Requested)
+      this->executePreview();
+  });
+  QObject::connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+  worker->start();
   return true;
 }

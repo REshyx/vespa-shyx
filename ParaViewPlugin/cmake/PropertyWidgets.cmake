@@ -182,6 +182,12 @@ vespa_plugin_group_widget(
 
 if (VESPA_USE_VMTK)
   vespa_plugin_group_widget(
+    TYPE "shyx_inner_seed_paths"
+    CLASS_NAME pqSHYXInnerSeedPathsWidget
+    FILES
+      widgets/pqSHYXInnerSeedPathsWidget.cxx
+      widgets/pqSHYXInnerSeedPathsWidget.h)
+  vespa_plugin_group_widget(
     TYPE "shyx_openings_table"
     CLASS_NAME pqSHYXOpeningTable
     FILES
@@ -223,3 +229,17 @@ if (VESPA_USE_SNAPPYHEXMESH)
       widgets/SnappyHexMesh/pqSHYXSnappyBlockVariablesWidget.cxx
       widgets/SnappyHexMesh/pqSHYXSnappyBlockVariablesWidget.h)
 endif()
+
+vespa_plugin_group_widget(
+  TYPE "shyx_hole_fill_openings"
+  CLASS_NAME pqSHYXHoleFillOpeningTable
+  FILES
+    widgets/pqSHYXHoleFillOpeningTable.cxx
+    widgets/pqSHYXHoleFillOpeningTable.h)
+
+vespa_plugin_group_widget(
+  TYPE "shyx_hole_fill_selection"
+  CLASS_NAME pqSHYXHoleFillSelectionWidget
+  FILES
+    widgets/pqSHYXHoleFillSelectionWidget.cxx
+    widgets/pqSHYXHoleFillSelectionWidget.h)

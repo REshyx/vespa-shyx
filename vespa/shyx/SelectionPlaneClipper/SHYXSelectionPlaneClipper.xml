@@ -156,7 +156,8 @@
                             panel_visibility="advanced">
         <DoubleRangeDomain name="range" min="0.0" max="1e12"/>
         <Documentation>
-          Maximum boundary edge length considered for filling (vtkFillHolesFilter hole size). Zero (default)
+          Maximum approximate bounding-sphere radius of a hole considered for filling
+          (vtkFillHolesFilter HoleSize), not a boundary edge-length limit. Zero (default)
           selects automatically from the clipped mesh bounding diagonal (about 35 percent).
         </Documentation>
       </DoubleVectorProperty>

@@ -1,4 +1,5 @@
 #include "vtkSHYXClebschMapFilter.h"
+#include "vespaLog.h"
 
 #include <vtkCell.h>
 #include <vtkCellType.h>
@@ -13,7 +14,6 @@
 #include <vtkPointData.h>
 
 #ifdef VESPA_USE_SMP
-#include <vtkSMPThreadLocal.h>
 #include <vtkSMPTools.h>
 #endif
 
@@ -26,40 +26,17 @@
 #include <Eigen/IterativeLinearSolvers>
 #include <Eigen/Sparse>
 
+#include <algorithm>
 #include <cstdlib>
 #include <cmath>
 #include <complex>
-#include <fstream>
+#include <cstdint>
 #include <functional>
-#include <random>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 VTK_ABI_NAMESPACE_BEGIN
-
-namespace
-{
-std::string ClebschLogPath()
-{
-#ifdef _WIN32
-    const char* tmp = std::getenv("TEMP");
-    return tmp ? (std::string(tmp) + "\\clebsch_matrix_log.txt") : "clebsch_matrix_log.txt";
-#else
-    const char* tmp = std::getenv("TMPDIR");
-    return (tmp ? std::string(tmp) : "/tmp") + "/clebsch_matrix_log.txt";
-#endif
-}
-void ClebschLog(const std::string& msg)
-{
-    std::ofstream f(ClebschLogPath(), std::ios::app);
-    if (f)
-    {
-        f << msg << "\n";
-        f.flush();
-    }
-}
-}
 
 using Complex = std::complex<double>;
 using SparseMatrixC = Eigen::SparseMatrix<Complex>;
@@ -74,6 +51,32 @@ struct CgSolveResult
 
 namespace
 {
+// A point owns its random stream. Neither SMP grain boundaries nor the number
+// of worker threads affect the initial wave function.
+void InitialWaveFunction(int seed, vtkIdType pointId, Complex& p1, Complex& p2)
+{
+    std::uint64_t state = static_cast<std::uint32_t>(seed) ^
+        (static_cast<std::uint64_t>(pointId) * UINT64_C(0x9e3779b97f4a7c15));
+    auto uniform = [&]() {
+        std::uint64_t z = (state += UINT64_C(0x9e3779b97f4a7c15));
+        z = (z ^ (z >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)) * UINT64_C(0x94d049bb133111eb);
+        z ^= z >> 31;
+        return std::max(1.0 / 9007199254740992.0,
+            static_cast<double>(z >> 11) / 9007199254740992.0);
+    };
+    auto normalPair = [&]() {
+        const double radius = std::sqrt(-2.0 * std::log(uniform()));
+        const double angle = 2.0 * vtkMath::Pi() * uniform();
+        return Complex(radius * std::cos(angle), radius * std::sin(angle));
+    };
+    p1 = normalPair();
+    p2 = normalPair();
+    const double norm = std::sqrt(std::norm(p1) + std::norm(p2));
+    p1 /= norm;
+    p2 /= norm;
+}
+
 void SolveHermitianSystemManual(int num_rows, const SparseMatrixC& A, const Eigen::VectorXcd& b,
     Eigen::Ref<Eigen::VectorXcd> x, double tol, int max_iter, CgSolveResult& result,
     std::function<void(int iter, double residual)> iter_cb)
@@ -270,34 +273,23 @@ int vtkSHYXClebschMapFilter::RequestData(
     int numPoints = input->GetNumberOfPoints();
     vtkIdType numCells = input->GetNumberOfCells();
 
-    std::ofstream(ClebschLogPath()).close();
+    vespa::LogRun logRun(vespa::LogChannel::Clebsch, "Clebsch Map");
+    const auto ClebschLog = [&logRun](const std::string& message) { logRun.Write(message); };
     ClebschLog("[1] Start: numPoints=" + std::to_string(numPoints) +
                ", numCells=" + std::to_string(numCells));
 
     std::vector<Complex> psi(numPoints * 2);
 #ifdef VESPA_USE_SMP
     vtkSMPTools::For(0, numPoints, [&](vtkIdType begin, vtkIdType end) {
-        std::mt19937 gen(this->RandomSeed + static_cast<unsigned>(begin));
-        std::normal_distribution<double> dist(0.0, 1.0);
         for (vtkIdType i = begin; i < end; ++i)
         {
-            Complex p1(dist(gen), dist(gen));
-            Complex p2(dist(gen), dist(gen));
-            double norm = std::sqrt(std::norm(p1) + std::norm(p2));
-            psi[2 * i] = p1 / norm;
-            psi[2 * i + 1] = p2 / norm;
+            InitialWaveFunction(this->RandomSeed, i, psi[2 * i], psi[2 * i + 1]);
         }
     });
 #else
-    std::mt19937 gen(this->RandomSeed);
-    std::normal_distribution<double> dist(0.0, 1.0);
     for (int i = 0; i < numPoints; ++i)
     {
-        Complex p1(dist(gen), dist(gen));
-        Complex p2(dist(gen), dist(gen));
-        double norm = std::sqrt(std::norm(p1) + std::norm(p2));
-        psi[2 * i] = p1 / norm;
-        psi[2 * i + 1] = p2 / norm;
+        InitialWaveFunction(this->RandomSeed, i, psi[2 * i], psi[2 * i + 1]);
     }
 #endif
     ClebschLog("[2] Psi init done");
@@ -428,81 +420,53 @@ int vtkSHYXClebschMapFilter::RequestData(
             std::vector<TripletC> A_triplets;
             std::vector<Complex> b(numPoints * 2);
 
-#ifdef VESPA_USE_SMP
-            vtkSMPThreadLocal<std::vector<TripletC>> threadMassTriplets;
-            vtkSMPThreadLocal<std::vector<TripletC>> threadEdgeTriplets;
-            vtkSMPTools::For(0, numPoints, [&](vtkIdType begin, vtkIdType end) {
-                auto& local = threadMassTriplets.Local();
+            // Fixed slots keep duplicate-triplet reduction in a stable order,
+            // independent of how SMP schedules the point and edge ranges.
+            A_triplets.resize(static_cast<size_t>(numPoints) * 2 + edges.size() * 16);
+            auto assembleMass = [&](vtkIdType begin, vtkIdType end) {
                 for (vtkIdType i = begin; i < end; ++i)
                 {
-                    local.push_back(TripletC(2 * i, 2 * i, M_V[i]));
-                    local.push_back(TripletC(2 * i + 1, 2 * i + 1, M_V[i]));
+                    A_triplets[2 * i] = TripletC(2 * i, 2 * i, M_V[i]);
+                    A_triplets[2 * i + 1] = TripletC(2 * i + 1, 2 * i + 1, M_V[i]);
                     b[2 * i] = M_V[i] * psi[2 * i];
                     b[2 * i + 1] = M_V[i] * psi[2 * i + 1];
                 }
-            });
-            for (auto it = threadMassTriplets.begin(); it != threadMassTriplets.end(); ++it)
-                A_triplets.insert(A_triplets.end(), it->begin(), it->end());
-
-            double c1 = 0.5 * (1.0 - epsilon);
-            double c2 = 0.5 * (1.0 + epsilon);
-            vtkSMPTools::For(0, static_cast<vtkIdType>(edges.size()), [&](vtkIdType begin, vtkIdType end) {
-                auto& local = threadEdgeTriplets.Local();
+            };
+            const double c1 = 0.5 * (1.0 - epsilon);
+            const double c2 = 0.5 * (1.0 + epsilon);
+            auto assembleEdges = [&](vtkIdType begin, vtkIdType end) {
                 for (vtkIdType e = begin; e < end; ++e)
                 {
-                    int i = edges[e].first;
-                    int j = edges[e].second;
-                    Eigen::Vector3d sij = (get_s(i) + get_s(j)).normalized();
-                    Complex P2[2][2] = { { c2 + c1 * sij[2], c1 * Complex(sij[0], -sij[1]) },
-                        { c1 * Complex(sij[0], sij[1]), c2 - c1 * sij[2] } };
-                    Complex phase = std::exp(I * (eta0[e] / this->Hbar));
-                    Complex phase_conj = std::conj(phase);
-                    double weight = w_ij[e] * this->DeltaT;
-                    int r_i[2] = { 2 * i, 2 * i + 1 }, r_j[2] = { 2 * j, 2 * j + 1 };
+                    const int i = edges[e].first;
+                    const int j = edges[e].second;
+                    const Eigen::Vector3d sij = (get_s(i) + get_s(j)).normalized();
+                    const Complex P2[2][2] = {
+                        { c2 + c1 * sij[2], c1 * Complex(sij[0], -sij[1]) },
+                        { c1 * Complex(sij[0], sij[1]), c2 - c1 * sij[2] }
+                    };
+                    const Complex phase = std::exp(I * (eta0[e] / this->Hbar));
+                    const Complex phaseConj = std::conj(phase);
+                    const double weight = w_ij[e] * this->DeltaT;
+                    const int ri[2] = { 2 * i, 2 * i + 1 };
+                    const int rj[2] = { 2 * j, 2 * j + 1 };
+                    size_t slot = static_cast<size_t>(numPoints) * 2 + static_cast<size_t>(e) * 16;
                     for (int row = 0; row < 2; ++row)
                         for (int col = 0; col < 2; ++col)
                         {
-                            Complex val = weight * P2[row][col];
-                            local.push_back(TripletC(r_i[row], r_i[col], val));
-                            local.push_back(TripletC(r_j[row], r_j[col], val));
-                            local.push_back(TripletC(r_i[row], r_j[col], -val * phase_conj));
-                            local.push_back(TripletC(r_j[row], r_i[col], -val * phase));
+                            const Complex value = weight * P2[row][col];
+                            A_triplets[slot++] = TripletC(ri[row], ri[col], value);
+                            A_triplets[slot++] = TripletC(rj[row], rj[col], value);
+                            A_triplets[slot++] = TripletC(ri[row], rj[col], -value * phaseConj);
+                            A_triplets[slot++] = TripletC(rj[row], ri[col], -value * phase);
                         }
                 }
-            });
-            for (auto it = threadEdgeTriplets.begin(); it != threadEdgeTriplets.end(); ++it)
-                A_triplets.insert(A_triplets.end(), it->begin(), it->end());
+            };
+#ifdef VESPA_USE_SMP
+            vtkSMPTools::For(0, numPoints, assembleMass);
+            vtkSMPTools::For(0, static_cast<vtkIdType>(edges.size()), assembleEdges);
 #else
-            for (int i = 0; i < numPoints; ++i)
-            {
-                A_triplets.push_back(TripletC(2 * i, 2 * i, M_V[i]));
-                A_triplets.push_back(TripletC(2 * i + 1, 2 * i + 1, M_V[i]));
-                b[2 * i] = M_V[i] * psi[2 * i];
-                b[2 * i + 1] = M_V[i] * psi[2 * i + 1];
-            }
-            double c1 = 0.5 * (1.0 - epsilon);
-            double c2 = 0.5 * (1.0 + epsilon);
-            for (size_t e = 0; e < edges.size(); ++e)
-            {
-                int i = edges[e].first;
-                int j = edges[e].second;
-                Eigen::Vector3d sij = (get_s(i) + get_s(j)).normalized();
-                Complex P2[2][2] = { { c2 + c1 * sij[2], c1 * Complex(sij[0], -sij[1]) },
-                    { c1 * Complex(sij[0], sij[1]), c2 - c1 * sij[2] } };
-                Complex phase = std::exp(I * (eta0[e] / this->Hbar));
-                Complex phase_conj = std::conj(phase);
-                double weight = w_ij[e] * this->DeltaT;
-                int r_i[2] = { 2 * i, 2 * i + 1 }, r_j[2] = { 2 * j, 2 * j + 1 };
-                for (int row = 0; row < 2; ++row)
-                    for (int col = 0; col < 2; ++col)
-                    {
-                        Complex val = weight * P2[row][col];
-                        A_triplets.push_back(TripletC(r_i[row], r_i[col], val));
-                        A_triplets.push_back(TripletC(r_j[row], r_j[col], val));
-                        A_triplets.push_back(TripletC(r_i[row], r_j[col], -val * phase_conj));
-                        A_triplets.push_back(TripletC(r_j[row], r_i[col], -val * phase));
-                    }
-            }
+            assembleMass(0, numPoints);
+            assembleEdges(0, static_cast<vtkIdType>(edges.size()));
 #endif
 
             if (outer == 0 && inner == 0)
@@ -515,11 +479,11 @@ int vtkSHYXClebschMapFilter::RequestData(
             std::string innerTag = " outer=" + std::to_string(outer) + " inner=" +
                 std::to_string(inner);
             ClebschLog("[7]" + innerTag + " assembly done, solving...");
-            auto cgIterCb = [&innerTag](int iter, double residual) {
+            auto cgIterCb = [&innerTag, &ClebschLog](int iter, double residual) {
                 ClebschLog("  CG iter=" + std::to_string(iter) +
                     " residual=" + std::to_string(residual));
             };
-            auto logFn = [&innerTag](const std::string& msg) {
+            auto logFn = [&innerTag, &ClebschLog](const std::string& msg) {
                 ClebschLog(innerTag + " " + msg);
             };
             CgSolveResult cgResult = SolveHermitianSystem(

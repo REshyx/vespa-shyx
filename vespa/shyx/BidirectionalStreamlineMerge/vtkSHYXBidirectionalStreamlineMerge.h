@@ -5,10 +5,11 @@
  * Bidirectional stream tracing usually emits two polylines per seed (forward and backward integration
  * order in the file). This filter groups \c LINE / \c POLY_LINE cells by a \c SeedIds array (cell data
  * by default, or point data sampled at the first point of each polyline). For each seed that has
- * exactly two segments, the **second** segment in input cell order is treated as the backward branch:
+ * at least two segments, the **second** segment in input cell order is treated as the backward branch:
  * it is reversed, concatenated with the first segment, and the duplicate seed vertex (shared endpoint)
  * is removed when point ids match or when the two junction points have identical coordinates (strict \c == per
- * component; forward segment drops its first point). Single-segment seeds are copied unchanged.
+ * component; forward segment drops its first point). Additional segments for the same seed are
+ * discarded with a warning. Single-segment seeds are copied unchanged.
  *
  * Optionally runs vtkGenerateIds to add a point-data array of output point indices (0 .. N-1).
  * Optionally computes a cumulative sum along each merged polyline (vertex order) from a chosen

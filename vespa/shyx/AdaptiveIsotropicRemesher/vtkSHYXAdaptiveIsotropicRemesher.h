@@ -58,10 +58,12 @@
 #include <vtkSmartPointer.h>
 
 #include <vector>
+#include <memory>
 
 class vtkAlgorithmOutput;
 class vtkInformation;
 class vtkDoubleArray;
+class vtkSHYXRemeshSizingCache;
 
 class VTKSHYXADAPTIVEISOTROPICREMESHER_EXPORT vtkSHYXAdaptiveIsotropicRemesher : public vtkCGALPolyDataAlgorithm
 {
@@ -128,7 +130,8 @@ public:
 
   //@{
   /**
-   * Minimum allowed edge length after remeshing. Must be strictly positive.
+   * Lower bound for the ICC target field before subsequent field adjustments. Must be
+   * strictly positive; this is not a hard lower bound on realized output edge lengths.
    * ParaView exposes BoundsDomain (scaled_extent 0.001) on this property for suggested values.
    */
   vtkGetMacro(MinEdgeLength, double);
@@ -137,7 +140,8 @@ public:
 
   //@{
   /**
-   * Maximum allowed edge length after remeshing. Must be greater than MinEdgeLength.
+   * Upper bound for the ICC target field before subsequent field adjustments. Must be
+   * greater than MinEdgeLength; this is not a hard upper bound on output edge lengths.
    * ParaView exposes BoundsDomain (scaled_extent 0.1) on this property for suggested values.
    */
   vtkGetMacro(MaxEdgeLength, double);
@@ -410,6 +414,7 @@ public:
   // Lightweight client-side preview. Only histogram samples are populated in this mode.
   vtkSetMacro(HistogramOnly, bool);
   vtkDoubleArray* GetHistogramSizes();
+  unsigned long GetSizingCurvatureBuildCount() const;
 
   //@{
   /**
@@ -473,6 +478,7 @@ protected:
 
   bool HistogramOnly = false;
   vtkSmartPointer<vtkDoubleArray> HistogramSizes;
+  std::unique_ptr<vtkSHYXRemeshSizingCache> SizingCache;
 
   double UncappedSizeHistCenters[UncappedSizeHistBinCount] = {};
   double UncappedSizeHistCounts[UncappedSizeHistBinCount] = {};

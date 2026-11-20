@@ -5,6 +5,7 @@ DESCRIPTION
 GROUPS
   Meshing
 DEPENDS
+  vtkVESPACore
   vtkCGALAlgorithm
   VTK::FiltersCore
 PRIVATE_DEPENDS
@@ -13,3 +14,6 @@ PRIVATE_DEPENDS
   VTK::CommonExecutionModel
   VTK::FiltersExtraction
   VTK::FiltersGeometry
+TEST_DEPENDS
+  VTK::FiltersSources
+  VTK::IOXML

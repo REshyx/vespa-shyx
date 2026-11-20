@@ -32,8 +32,10 @@
 #include <Eigen/Eigenvalues>
 
 #include "vtkCGALHelper.h"
+#include "vtkSHYXRemeshExecution.h"
 
 #include <numeric>
+#include <cstdint>
 #include <queue>
 #include <unordered_map>
 #include <unordered_set>
@@ -873,6 +875,32 @@ private:
   bool measure_faces_on_demand = false;
   std::vector<Vector_3> face_points;
   std::vector<Vector_3> face_normals;
+  std::vector<Vector_3> ball_points;
+  std::vector<std::pair<face_descriptor, int>> neighborhood_queue;
+  using VisitMap = typename boost::property_map<PolygonMesh,
+    CGAL::dynamic_face_property_t<std::uint32_t>>::const_type;
+  VisitMap neighborhood_visits;
+  std::uint32_t neighborhood_stamp = 0;
+
+  void begin_neighborhood()
+  {
+    neighborhood_queue.clear();
+    if (++neighborhood_stamp == 0 || neighborhood_stamp == 1)
+    {
+      neighborhood_visits = get(CGAL::dynamic_face_property_t<std::uint32_t>(), pmesh);
+      neighborhood_stamp = 1;
+    }
+  }
+
+  bool visit_face(face_descriptor f, int hop)
+  {
+    if (f == boost::graph_traits<PolygonMesh>::null_face() ||
+        get(neighborhood_visits, f) == neighborhood_stamp)
+      return false;
+    put(neighborhood_visits, f, neighborhood_stamp);
+    neighborhood_queue.emplace_back(f, hop);
+    return true;
+  }
 
   void set_named_params(const NamedParameters& np)
   {
@@ -945,8 +973,17 @@ public:
       else
       {
         face_measures = get(FaceMeasureTag(), pmesh);
+        std::vector<face_descriptor> face_list;
         for (face_descriptor f : faces(pmesh))
-          put(face_measures, f, compute_face_measures(f));
+          face_list.push_back(f);
+        vespa_shyx_air_remesh_internals::RemeshFor(
+          static_cast<vtkIdType>(face_list.size()), [&](vtkIdType begin, vtkIdType end) {
+            auto worker = *this;
+            worker.face_points.reserve(3);
+            worker.face_normals.reserve(3);
+            for (vtkIdType i = begin; i < end; ++i)
+              put(face_measures, face_list[i], worker.compute_face_measures(face_list[i]));
+          });
         compute_selected_curvatures(vertices(pmesh));
       }
     }
@@ -1037,8 +1074,7 @@ private:
     if (neighborhood_rings <= 1)
       return expand_interpolated_corrected_measure_vertex_no_radius(v);
 
-    std::queue<std::pair<face_descriptor, int>> bfs_queue;
-    std::unordered_set<face_descriptor> bfs_visited;
+    begin_neighborhood();
     Vertex_measures<GT> vertex_measures;
 
     const VespaIccDualNormalBundle* dual_corner =
@@ -1048,15 +1084,13 @@ private:
     {
       if (f == boost::graph_traits<PolygonMesh>::null_face())
         continue;
-      bfs_queue.push(std::make_pair(f, 1));
-      bfs_visited.insert(f);
+      visit_face(f, 1);
     }
 
-    while (!bfs_queue.empty())
+    for (std::size_t cursor = 0; cursor < neighborhood_queue.size(); ++cursor)
     {
-      const face_descriptor fi = bfs_queue.front().first;
-      const int hop = bfs_queue.front().second;
-      bfs_queue.pop();
+      const face_descriptor fi = neighborhood_queue[cursor].first;
+      const int hop = neighborhood_queue[cursor].second;
 
       if (!VespaIccSkipMaskedFaceForVertexAggregate(dual_corner, fi))
         accumulate_face_measures(vertex_measures, fi);
@@ -1066,12 +1100,7 @@ private:
 
       for (face_descriptor fj : faces_around_face(halfedge(fi, pmesh), pmesh))
       {
-        if (fj == boost::graph_traits<PolygonMesh>::null_face())
-          continue;
-        if (bfs_visited.find(fj) != bfs_visited.end())
-          continue;
-        bfs_visited.insert(fj);
-        bfs_queue.push(std::make_pair(fj, hop + 1));
+        visit_face(fj, hop + 1);
       }
     }
 
@@ -1082,8 +1111,7 @@ private:
   Vertex_measures<GT> expand_interpolated_corrected_measure_vertex(vertex_descriptor v)
   {
     // the ball expansion is done using a BFS traversal from the vertex
-    std::queue<face_descriptor> bfs_queue;
-    std::unordered_set<face_descriptor> bfs_visited;
+    begin_neighborhood();
 
     const Point_3& vp = get(vpm, v);
     const Vector_3& c = Vector_3(vp.x(), vp.y(), vp.z());
@@ -1097,24 +1125,22 @@ private:
     for (face_descriptor f : faces_around_target(halfedge(v, pmesh), pmesh)) {
       if (f != boost::graph_traits<PolygonMesh>::null_face())
       {
-        bfs_queue.push(f);
-        bfs_visited.insert(f);
+        visit_face(f, 1);
       }
     }
-    while (!bfs_queue.empty()) {
-      face_descriptor fi = bfs_queue.front();
-      bfs_queue.pop();
+    for (std::size_t cursor = 0; cursor < neighborhood_queue.size(); ++cursor) {
+      face_descriptor fi = neighborhood_queue[cursor].first;
 
       // looping over vertices in face to get point coordinates
-      std::vector<Vector_3> x;
+      ball_points.clear();
       for (vertex_descriptor vi : vertices_around_face(halfedge(fi, pmesh), pmesh))
       {
         const Point_3& pi = get(vpm, vi);
-        x.push_back(Vector_3(pi.x(), pi.y(), pi.z()));
+        ball_points.push_back(Vector_3(pi.x(), pi.y(), pi.z()));
       }
 
       // compute the inclusion ratio of the face in the ball
-      const FT f_ratio = face_in_ball_ratio<GT>(x, ball_radius, c);
+      const FT f_ratio = face_in_ball_ratio<GT>(ball_points, ball_radius, c);
 
       // if the face is inside the ball, add the measures
       // only add the measures for the selected curvatures (area measure is always added)
@@ -1125,55 +1151,87 @@ private:
 
         for (face_descriptor fj : faces_around_face(halfedge(fi, pmesh), pmesh))
         {
-          if (bfs_visited.find(fj) == bfs_visited.end() && fj != boost::graph_traits<PolygonMesh>::null_face())
-          {
-            bfs_queue.push(fj);
-            bfs_visited.insert(fj);
-          }
+          visit_face(fj, 1);
         }
       }
     }
     return vertex_measures;
   }
 
+  struct CurvatureResult
+  {
+    FT mean = 0;
+    FT gaussian = 0;
+    Custom_principal_curvatures_and_directions<GT> principal;
+  };
+
+  CurvatureResult compute_curvature(vertex_descriptor v)
+  {
+    CurvatureResult result;
+    // expand the computed measures (on faces) to the vertices
+    Vertex_measures<GT> vertex_measures = (neighborhood_rings >= 1) ?
+      expand_interpolated_corrected_measure_vertex_k_ring(v) :
+      ((is_negative(ball_radius)) ?
+        expand_interpolated_corrected_measure_vertex_no_radius(v) :
+        expand_interpolated_corrected_measure_vertex(v));
+
+    // compute the selected curvatures from the expanded measures and store them in the property maps
+    // if the area measure is zero, the curvature is set to zero
+    if (is_mean_curvature_selected) {
+      result.mean = !is_zero(vertex_measures.area_measure) ?
+        0.5 * vertex_measures.mean_curvature_measure / vertex_measures.area_measure : FT(0);
+    }
+
+    if (is_Gaussian_curvature_selected) {
+      result.gaussian = !is_zero(vertex_measures.area_measure) ?
+        vertex_measures.gaussian_curvature_measure / vertex_measures.area_measure : FT(0);
+    }
+
+    if (is_principal_curvatures_and_directions_selected) {
+      // compute the principal curvatures and directions from the anisotropic measure
+      const Vector_3 v_normal = VespaIccVertexNormalForPrincipalSolve<GT>(
+        vespa_dual_bundle_.active ? &vespa_dual_bundle_ : nullptr, vnm, v);
+      const Custom_principal_curvatures_and_directions<GT> principal_curvatures_and_directions = principal_curvatures_and_directions_from_anisotropic_measures<GT>(
+        vertex_measures.anisotropic_measure,
+        vertex_measures.area_measure,
+        v_normal,
+        avg_edge_length
+        );
+      result.principal = principal_curvatures_and_directions;
+    }
+    return result;
+  }
+
   template <typename VertexRange>
   void compute_selected_curvatures(const VertexRange& target_vertices)
   {
+    std::vector<vertex_descriptor> vertex_list;
     for (vertex_descriptor v : target_vertices)
+      vertex_list.push_back(v);
+    std::vector<CurvatureResult> results(vertex_list.size());
+    vespa_shyx_air_remesh_internals::RemeshFor(
+      static_cast<vtkIdType>(vertex_list.size()), [&](vtkIdType begin, vtkIdType end) {
+        // Maps holding face measures are read-only here. Each worker owns the
+        // on-demand patch cache, normal/point buffers, BFS queue and visit stamps.
+        auto worker = *this;
+        worker.face_points.reserve(3);
+        worker.face_normals.reserve(3);
+        worker.ball_points.reserve(3);
+        worker.neighborhood_queue.reserve(32);
+        for (vtkIdType i = begin; i < end; ++i)
+          results[i] = worker.compute_curvature(vertex_list[i]);
+      });
+    // The public ICC API also accepts associative property maps. Commit outside
+    // workers so those maps never receive concurrent insertions.
+    for (std::size_t i = 0; i < vertex_list.size(); ++i)
     {
-      // expand the computed measures (on faces) to the vertices
-      Vertex_measures<GT> vertex_measures = (neighborhood_rings >= 1) ?
-        expand_interpolated_corrected_measure_vertex_k_ring(v) :
-        ((is_negative(ball_radius)) ?
-          expand_interpolated_corrected_measure_vertex_no_radius(v) :
-          expand_interpolated_corrected_measure_vertex(v));
-
-      // compute the selected curvatures from the expanded measures and store them in the property maps
-      // if the area measure is zero, the curvature is set to zero
-      if (is_mean_curvature_selected) {
-        !is_zero(vertex_measures.area_measure) ?
-          put(mean_curvature_map, v, 0.5 * vertex_measures.mean_curvature_measure / vertex_measures.area_measure) :
-          put(mean_curvature_map, v, 0);
-      }
-
-      if (is_Gaussian_curvature_selected) {
-        !is_zero(vertex_measures.area_measure) ?
-          put(gaussian_curvature_map, v, vertex_measures.gaussian_curvature_measure / vertex_measures.area_measure) :
-          put(gaussian_curvature_map, v, 0);
-      }
-
-      if (is_principal_curvatures_and_directions_selected) {
-        // compute the principal curvatures and directions from the anisotropic measure
-        const Vector_3 v_normal = VespaIccVertexNormalForPrincipalSolve<GT>(
-          vespa_dual_bundle_.active ? &vespa_dual_bundle_ : nullptr, vnm, v);
-        const Custom_principal_curvatures_and_directions<GT> principal_curvatures_and_directions = principal_curvatures_and_directions_from_anisotropic_measures<GT>(
-          vertex_measures.anisotropic_measure,
-          vertex_measures.area_measure,
-          v_normal,
-          avg_edge_length
-          );
-        put(principal_curvatures_and_directions_map, v, principal_curvatures_and_directions);
-      }
+      const auto v = vertex_list[i];
+      if (is_mean_curvature_selected)
+        put(mean_curvature_map, v, results[i].mean);
+      if (is_Gaussian_curvature_selected)
+        put(gaussian_curvature_map, v, results[i].gaussian);
+      if (is_principal_curvatures_and_directions_selected)
+        put(principal_curvatures_and_directions_map, v, results[i].principal);
     }
   }
 };

@@ -10,8 +10,9 @@
  * - LocalEdgeLength: mean incident edge length (always written)
  *
  * Method 0 (default) Self-proximity does not ray-cast: it takes the nearest Euclidean
- * neighbor that is outside a small geodesic ring and, optionally, in the inward
- * half-space. That still works when faces cross. Methods 1–2 shoot inward rays and
+ * neighbor that is outside a small shared-cell ring and, optionally, within 75 degrees
+ * of the inward axis. This samples vertices, so crossing faces need not yield zero.
+ * Methods 1–2 shoot inward rays and
  * fail or read ~0 on self-intersections.
  *
  * MaxDistance <= 0 uses 0.05 times the longest AABB side (same scale as the
@@ -46,7 +47,8 @@ public:
   vtkSetClampMacro(Method, int, 0, 2);
 
   /**
-   * Search / ray length. <= 0 means 0.05 * longest AABB side.
+   * Self-proximity radius, or ray length from the offset origin. Ray results include
+   * RayOffset and can exceed this length by that offset. <= 0 means 0.05 * longest AABB side.
    */
   vtkGetMacro(MaxDistance, double);
   vtkSetMacro(MaxDistance, double);
@@ -57,7 +59,8 @@ public:
   vtkBooleanMacro(FlipNormals, bool);
 
   /**
-   * Self-proximity: drop vertices within this many edge hops (same wall).
+   * Self-proximity: drop vertices within this many shared-cell hops (same wall).
+   * This equals edge hops for triangles; every polygon corner is a one-hop neighbor.
    * Keep small (default 2) so a coarse tube's opposite wall is not excluded.
    */
   vtkGetMacro(GeodesicRings, int);

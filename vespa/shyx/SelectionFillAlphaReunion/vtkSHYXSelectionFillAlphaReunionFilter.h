@@ -6,8 +6,10 @@
  * Port 0 accepts one or more vtkDataSet connections (repeatable). Each non-PolyData input is
  * converted to a surface with vtkGeometryFilter, then all connections are merged with
  * vtkAppendPolyData (same as ParaView Append Geometry) before the rest of the pipeline runs.
- * Port 1 is a matching optional/repeatable vtkSelection: connection i is extracted against
- * input i (cell ids stay local to that producer), then remapped by the append cell offset.
+ * Port 1 is a matching optional/repeatable vtkSelection: connection i is evaluated on original
+ * input i. Original cell ids map selected volume cells to their exterior faces on the full
+ * input surface. Append remapping respects verts/lines/polys/strips ordering. Non-surface
+ * cells are discarded before hole filling; volume cells with no exterior faces add no patch.
  * After union, faces imported from the Alpha-Wrapped mesh are marked exactly via a corefinement
  * visitor (no distance heuristic). By default that AW
  * region is dilated by a few face rings; optionally the cleanup seed is only the AW/original
@@ -15,6 +17,8 @@
  * a local CGAL isotropic remesh (with relaxation) and/or a constrained smooth_shape / MCF or fair
  * (C0–C2) can run on that patch. Output cell array SHYXBridgeCleanupMask (1 = cleanup patch) is
  * always attached when a cleanup mask exists; after remesh it tracks the remeshed cleanup region.
+ * When wrapping runs, field arrays SHYXSelectionFillAlpha / SHYXSelectionFillOffset record
+ * the resolved absolute lengths used by that execution.
  *
  * @sa vtkSHYXHoleFillFilter, vtkCGALAlphaWrapping, vtkSHYXBooleanOperationFilter
  */
@@ -57,7 +61,10 @@ public:
   //@{
   /**
    * Maximum circumradius of wrap faces on the selected part (absolute length).
-   * <= 0 means 0.1 times the longest AABB side of the selected cells.
+   * <= 0 means 0.1 times the longest AABB side of the original selection extraction,
+   * matching panel Copy/Reset. A zero-extent selection uses 0.1, like scaled_extent.
+   * Without valid extraction bounds, a cell-mask fallback uses the original masked-cell
+   * bounds before surface conversion, matching the domain.
    */
   vtkGetMacro(Alpha, double);
   vtkSetMacro(Alpha, double);
@@ -66,7 +73,8 @@ public:
   //@{
   /**
    * Dilatation of the wrap relative to the selected part (absolute length, must stay > 0
-   * after auto-resolve). <= 0 means 0.1 times the longest AABB side of the selected cells.
+   * after auto-resolve). <= 0 follows the same original-selection bounds and zero-extent
+   * fallback as Alpha, matching the panel Copy/Reset suggestion.
    */
   vtkGetMacro(Offset, double);
   vtkSetMacro(Offset, double);

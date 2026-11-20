@@ -1,0 +1,18 @@
+cmake_minimum_required(VERSION 3.26)
+project(SHYXRemeshPreviewTests LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 17)
+find_package(Qt6 REQUIRED COMPONENTS OpenGL OpenGLWidgets)
+find_package(ParaView REQUIRED COMPONENTS RemotingApplication RemotingViews pqApplicationComponents)
+add_executable(TestRemeshPreview TestRemeshPreview.cxx)
+target_link_libraries(TestRemeshPreview PRIVATE ParaView::pqApplicationComponents
+  ParaView::RemotingApplication ParaView::RemotingViews VTK::FiltersSources)
+if(MSVC)
+  target_compile_options(TestRemeshPreview PRIVATE /utf-8)
+endif()
+enable_testing()
+set(VESPA_PLUGIN "" CACHE FILEPATH "Built VESPAPlugin.dll")
+if(VESPA_PLUGIN)
+  add_test(NAME RemeshPreviewBackgroundAndLifetime COMMAND TestRemeshPreview "${VESPA_PLUGIN}")
+  set_tests_properties(RemeshPreviewBackgroundAndLifetime PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()

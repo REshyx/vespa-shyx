@@ -18,6 +18,7 @@ SHYX 是本仓库里 **一个作者命名空间**（[`vespa/shyx/`](.)），不�
 * [**Disconnected Region Fuse**](./DisconnectedRegionFuse/README.md)
 * [**Extrude**](./Extrude/README.md) / [**Selection Append Patches**](./SelectionAppendPatches/README.md) / [**Delete Selected Cells**](./DeleteSelectedCells/README.md) / [**Extract Selection**](./ExtractSelectedCells/README.md) / [**Flip Selected Cells Winding**](./FlipSelectedCellsWinding/README.md)
 * [**Selection: Fill, Alpha Wrap, Union**](./SelectionFillAlphaReunion/README.md) — CGAL ≥ 5.5；Alpha/Offset 默认 0 = 选区 AABB 最长边的 10%；Reset 按选区（[`SelectionBoundsDomain`](./SelectionBoundsDomain/README.md)）
+* [**Mesh Simplification**](./MeshSimplification/README.md) — 子集约束、端点可移/不可移的多种简化策略
 * [**Minimum OBB**](./MinimumOBB/README.md)
 * [**Enhanced Ruler**](./EnhancedRuler/README.md)
 * [**Surface Thickness**](./SurfaceThickness/README.md) — 顶点壁厚（默认自邻近，交叉面也可用；可选法向射线 / Shape Diameter）
@@ -28,6 +29,7 @@ SHYX 是本仓库里 **一个作者命名空间**（[`vespa/shyx/`](.)），不�
 
 * [**Skeleton Extraction**](./SkeletonExtraction/README.md) — **Vascular**
 * [**Vessel End Clipper**](./VesselEndClipper/README.md) — **Vascular**
+* [**Vessel Smoothing**](./VesselSmoothing/README.md) — **Vascular**
 * [**Selection Plane Clipper**](./SelectionPlaneClipper/README.md) — **Vascular**
 * [**TetGen**](./TetGen/README.md) — **Vascular**；同模块含 **TetGen Mesh Optimize**
 * [**DataSet To Partitioned Collection**](./DataSetToPartitionedCollection/README.md) — **Vascular**
@@ -46,11 +48,11 @@ SHYX 是本仓库里 **一个作者命名空间**（[`vespa/shyx/`](.)），不�
 ## 流场
 
 * [**Vortex Criteria**](./VortexCriteria/README.md)
-* [**FTLE Filter**](./FTLEFilter/README.md)
+* [**FTLE Filter**](./FTLEFilter/README.md) — Streamline 冻结当前帧；Pathline 对固定网格离散时间片做时域插值，输出 FTLE/FTLEValid
 * [**Clebsch Map Filter**](./ClebschMapFilter/README.md) — 可选 MKL
 * [**Vector Field Topology**](./VectorFieldTopology/README.md) — 包装 VTK `vtkVectorFieldTopology`
 * [**Auto Streamline**](./AutoStreamline/README.md)
-* [**Interactive Stream Tracer**](./InteractiveStreamTracer/README.md) — Line / Sphere / Rectangle（平面）种子；端点 / 球心 / 矩形中心释放时吸附表面顶点（Snap target 可选其它节点，默认父节点）；球中键调半径
+* [**Interactive Stream Tracer**](./InteractiveStreamTracer/README.md) — Line / Sphere / Rectangle（平面）种子；端点 / 球心 / 矩形中心释放时吸附表面顶点（Snap target 可选其它节点，默认父节点）；球在面板或右键拖动调半径
 * [**Bidirectional Streamline Merge**](./BidirectionalStreamlineMerge/README.md)
 
 ## 点云 / 采样 / 映射
@@ -71,6 +73,7 @@ SHYX 是本仓库里 **一个作者命名空间**（[`vespa/shyx/`](.)），不�
 
 ## 工具
 
+* [**Camera Landmarks**](./CameraAdjust/CameraLandmarks.md) — **Sources → SHYX**：记录相机并用小球标记焦点；首列眼睛逐行或统一显隐，行末按钮快速恢复视角和旋转中心，预设随工程保存
 * [**Camera Adjust**](./CameraAdjust/README.md) — **Sources → SHYX**（源节点，无输入）：命名相机预设存在节点自己的属性里，不占用全局视图相机；Cameras 表 **Add**（抓当前 RenderView）/ **Update** / **Delete** / **Apply**。输出每个预设一个点（Point Gaussian），点数组 `CameraIndex` / `CameraName`
 * [**AI Assistant**](./AIAssistant/README.md) — **View → SHYX AI Assistant** 可勾选停靠窗口；Send / Run script 跑 ParaView Python（需 ParaView 开启 Python）
 * **Proximity Gap Selection** — RenderView 标题栏：按 ε 选出不同连通域（含封闭壳体）的近距接触带。按钮为开关：打开后才计算；打开时在按钮上滚轮改 ε。默认 **Single nearest region**。可选 **Toward opposite center**（默认关）。结果可交给 [**Selection: Fill, Alpha Wrap, Union**](./SelectionFillAlphaReunion/README.md)。`ParaViewPlugin/selection/ProximityGapSelection/`
@@ -81,6 +84,8 @@ SHYX 是本仓库里 **一个作者命名空间**（[`vespa/shyx/`](.)），不�
 * **Invert Selection** — 有 cell 选择时右键 **Invert Selection**，反选当前数据集上的 cell
 
 ## 表示
+
+* [**Graph Representation**](./GraphRepresentation/README.md) — Display `Graph`，绘制顶点/线/面/体及标签；助手支持 Display 参数与当前值查询
 
 * [**Pulse Glyph Representation**](./PulseGlyphRepresentation/README.md) — 动画管理器在 `ParaViewPlugin/Representations/pqPulseGlyphAnimationManager`
 * [**Animated Streamline Representation**](./AnimatedStreamlineRepresentation/README.md) — 动画管理器在 `ParaViewPlugin/Representations/pqAnimatedStreamlineAnimationManager`

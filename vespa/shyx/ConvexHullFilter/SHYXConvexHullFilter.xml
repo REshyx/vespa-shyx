@@ -7,7 +7,9 @@
         Builds the convex hull of input vertex positions using vtkDelaunay3D with Alpha = 0 and
         vtkDataSetSurfaceFilter (VTK does not provide a vtkConvexHullFilter class). Optional
         vtkCleanPolyData merges coincident points first. Requires at least four non-degenerate points
-        after cleaning; output is a closed vtkPolyData surface.
+        after cleaning. All input point positions participate, including points unused by input cells;
+        a pure coordinate cloud does not need vertex cells upstream. The normal 3D result
+        is a closed vtkPolyData surface; degenerate inputs can produce empty output.
       </Documentation>
 
       <InputProperty name="Input" command="SetInputConnection">
@@ -37,6 +39,10 @@
                             panel_visibility="advanced"
                             animateable="0">
         <DoubleRangeDomain name="range" min="0.0" max="1e12"/>
+        <Documentation>
+          Merge tolerance in input length units when Clean Tolerance Is Absolute is ON;
+          otherwise a fraction of the input point bounding-box diagonal.
+        </Documentation>
       </DoubleVectorProperty>
 
       <IntVectorProperty name="CleanInputToleranceIsAbsolute"

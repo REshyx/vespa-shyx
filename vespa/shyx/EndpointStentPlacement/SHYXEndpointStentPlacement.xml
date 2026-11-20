@@ -118,7 +118,8 @@
         </EnumerationDomain>
         <Documentation>
           Coronary stent nominal diameter. Custom keeps the measured diameter from interaction; a catalog entry
-          sets StentDiameter to the listed value.
+          sets StentDiameter to the listed value. Catalog values are millimeters and are used
+          directly in input coordinates, so catalog use requires millimeter geometry.
         </Documentation>
       </IntVectorProperty>
 
@@ -146,7 +147,8 @@
           Coronary stent nominal length. Custom keeps both endpoints from 3D interaction; a catalog entry
           moves both endpoints outward (if too short) or inward (if too long) one centerline vertex at a
           time until path length first exceeds or falls below the listed value. StentLength stores the
-          achieved path length, which may differ slightly from the catalog nominal.
+          achieved path length, which may differ slightly from the catalog nominal. Catalog values
+          are millimeters and are used directly in input coordinates without unit conversion.
         </Documentation>
       </IntVectorProperty>
 
@@ -171,7 +173,7 @@
                          animateable="0">
         <BooleanDomain name="bool"/>
         <Documentation>
-          When on, use the input surface point-data Normals array if present; otherwise vtkPolyDataNormals
+          When on, use the input surface active point normals attribute if present; otherwise vtkPolyDataNormals
           is run on the surface.
         </Documentation>
       </IntVectorProperty>
@@ -206,7 +208,8 @@
                             default_values="StentPlacementAffectMask"
                             animateable="0"
                             panel_visibility="never">
-        <Documentation>Output int array: 0 strict region, -1 elsewhere.</Documentation>
+        <Documentation>Output int array: 0 classified in the strict region before deformation,
+          -1 elsewhere. It does not measure displacement; mask -1 vertices may move in the band pass.</Documentation>
       </StringVectorProperty>
 
       <StringVectorProperty name="GeodesicToZeroRegionArrayName"
@@ -216,7 +219,8 @@
                             default_values="StentGeodesicToZeroRegion"
                             animateable="0"
                             panel_visibility="never">
-        <Documentation>Weighted surface geodesic distance to mask-0 vertices.</Documentation>
+        <Documentation>Weighted surface graph distance to mask-0 vertices, using undeformed input
+          edge lengths. Zero on mask-0 vertices, -1 when unreachable.</Documentation>
       </StringVectorProperty>
 
       <DoubleVectorProperty name="GeodesicSmoothInfluenceRange"

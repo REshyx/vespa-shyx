@@ -1,4 +1,5 @@
 #include "pqSHYXAIAgentTools.h"
+#include "pqSHYXProxyNames.h"
 
 #include "pqSHYXAIMemory.h"
 #include "pqSHYXAIOutputLog.h"
@@ -56,6 +57,7 @@
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QList>
+#include <QMap>
 #include <QPair>
 #include <QSize>
 #include <QStringList>
@@ -694,8 +696,7 @@ QString displayInfo()
         continue;
       }
       const QString k = QString::fromUtf8(key);
-      if (!k.startsWith(QLatin1String("PG_")) && !k.startsWith(QLatin1String("AS_")) &&
-        !k.startsWith(QLatin1String("PL_")) && !k.startsWith(QLatin1String("HG_")) &&
+      if (!pqSHYXProxyNames::isDisplayProperty(k) &&
         !k.startsWith(QLatin1String("PulseGlyph_")))
       {
         continue;
@@ -1098,7 +1099,8 @@ bool looksLikeSpecificProxyQuery(const QString& s)
     s.contains(QLatin1String("Animated Streamline"), Qt::CaseInsensitive) ||
     s.contains(QLatin1String("PointLabel"), Qt::CaseInsensitive) ||
     s.contains(QLatin1String("Point Label"), Qt::CaseInsensitive) ||
-    s.contains(QLatin1String("Hologram"), Qt::CaseInsensitive);
+    s.contains(QLatin1String("Hologram"), Qt::CaseInsensitive) ||
+    s.compare(QLatin1String("Graph"), Qt::CaseInsensitive) == 0;
 }
 
 bool isCatalogQuery(const QString& q)
@@ -1127,31 +1129,12 @@ bool isCatalogQuery(const QString& q)
 
 bool isShyxDisplayRepresentation(const QString& xml)
 {
-  return xml == QLatin1String("PulseGlyphRepresentation") ||
-    xml == QLatin1String("AnimatedStreamlineRepresentation") ||
-    xml == QLatin1String("PointLabelRepresentation") ||
-    xml == QLatin1String("HologramRepresentation");
+  return !pqSHYXProxyNames::displayName(xml).isEmpty();
 }
 
 QString representationDisplayName(const QString& xml)
 {
-  if (xml == QLatin1String("PulseGlyphRepresentation"))
-  {
-    return QStringLiteral("Pulse Glyphs");
-  }
-  if (xml == QLatin1String("AnimatedStreamlineRepresentation"))
-  {
-    return QStringLiteral("Animated Streamline");
-  }
-  if (xml == QLatin1String("PointLabelRepresentation"))
-  {
-    return QStringLiteral("Point Label");
-  }
-  if (xml == QLatin1String("HologramRepresentation"))
-  {
-    return QStringLiteral("Hologram");
-  }
-  return {};
+  return pqSHYXProxyNames::displayName(xml);
 }
 
 void collectExposedFromElement(vtkPVXMLElement* el, const QString& wantProxy,
@@ -1295,11 +1278,13 @@ int hitScore(const QString& query, const QString& xml, const QString& label, con
   }
   const QString spacedXml = spacedIdentifier(xml);
   const QString spacedLabel = spacedIdentifier(label);
+  const QString python = pqSHYXProxyNames::pythonIdentifier(label);
   int s = 0;
   int matched = 0;
   for (const QString& tok : tokenizeQuery(query))
   {
     int nameScore = tokenTextScore(tok, xml, 100, 60, 30);
+    nameScore = std::max(nameScore, tokenTextScore(tok, python, 100, 60, 30));
     nameScore = std::max(nameScore, tokenTextScore(tok, spacedXml, 50, 40, 28));
     nameScore = std::max(nameScore, tokenTextScore(tok, label, 80, 40, 25));
     nameScore = std::max(nameScore, tokenTextScore(tok, spacedLabel, 50, 35, 22));
@@ -1379,7 +1364,7 @@ QString listFilters(const QString& queryRaw)
     {
       continue;
     }
-    if (!queryHits(query, { xml, label, menu, docFull, display, spacedIdentifier(xml),
+    if (!queryHits(query, { xml, label, pqSHYXProxyNames::pythonIdentifier(label), menu, docFull, display, spacedIdentifier(xml),
           spacedIdentifier(label), extra }))
     {
       continue;
@@ -1397,7 +1382,7 @@ QString listFilters(const QString& queryRaw)
       {
         line += QStringLiteral("  display='%1'  kind=display  "
                                "python: GetDisplayProperties().Representation = '%2'  "
-                               "then describe_proxy for PG_/AS_/PL_/HG_ names")
+                               "then describe_proxy for PG_/AS_/PL_/HG_/GR_ names")
                   .arg(display, display);
       }
       else if (xml.contains(QLatin1String("WidgetRepresentation")))
@@ -1411,7 +1396,8 @@ QString listFilters(const QString& queryRaw)
     }
     else
     {
-      line = QStringLiteral("- %1()  label=%2  group=%3").arg(xml, label, groupStr);
+      line = QStringLiteral("- %1()  sm=%2  label=%3  group=%4")
+        .arg(pqSHYXProxyNames::pythonIdentifier(label), xml, label, groupStr);
       if (!menu.isEmpty())
       {
         line += QStringLiteral("  menu=%1").arg(menu);
@@ -1458,7 +1444,7 @@ QString listFilters(const QString& queryRaw)
   else if (query.isEmpty())
   {
     out += QStringLiteral(
-      "Representations: (none loaded; expect Pulse Glyphs / Animated Streamline / Point Label / Hologram)\n");
+      "Representations: (none loaded; expect Pulse Glyphs / Animated Streamline / Point Label / Hologram / Graph)\n");
   }
   out += QStringLiteral("Filters/sources:\n");
   const int n = std::min(static_cast<int>(filterHits.size()), kMaxFilterHits);
@@ -1479,7 +1465,7 @@ QString listFilters(const QString& queryRaw)
     }
   }
   out += QStringLiteral(
-    "Python filters/sources: from paraview.simple import *; Name(Input=..., registrationName='...')\n"
+    "Python filters/sources: constructors shown here derive from XML labels; sm= shows the XML identifier. describe_proxy lists Python property names with SM keys (also usable through SetPropertyWithName/GetPropertyValue).\n"
     "Python display representations: GetDisplayProperties().Representation = 'Pulse Glyphs' "
     "(do not call PulseGlyphRepresentation() as a filter).\n");
   if (query.isEmpty())
@@ -1677,7 +1663,7 @@ void describeOneProperty(QString& out, vtkSMProperty* prop, const char* pname, i
         {
           continue;
         }
-        describeOneProperty(out, cp, cn, indent + 4);
+        describeOneProperty(out, cp, cn, indent + 4, pqSHYXProxyNames::property(cit));
         ++nleaf;
       }
     }
@@ -1900,16 +1886,28 @@ QString describeClientTool(const QString& query)
       "File → Recovery lists *.pvsm files in the OS temp folder (%TEMP% on Windows, $TMPDIR or "
       "/tmp otherwise), newest first.\n"
       "Temp folder: %1\n"
-      "Known entries: shyx_checkpoint.pvsm is kept up to date automatically and shown as "
-      "'Latest checkpoint - shyx_checkpoint.pvsm'. It is rewritten when a pipeline source becomes "
+      "Each ParaView process keeps its own shyx_checkpoint_<UTC time>_<PID>_<UUID>_<node name>.pvsm, "
+      "whose suffix is the Pipeline Browser name of the node that last triggered the save "
+      "(LoadedState after loading a state). Custom/Chinese names are supported; unsafe characters "
+      "become underscores and the suffix is capped at 64 characters. The state still contains the "
+      "entire pipeline. The suffix updates after successful saves without keeping history, "
+      "shown as 'Current session checkpoint' for this process. It is rewritten when a pipeline source becomes "
       "MODIFIED (the first pending change of an Apply cycle, so it holds the last successfully "
       "applied parameter values), when the GUI creates a source/filter/reader, shortly after an "
-      "Apply finishes, and shortly after a state is loaded. Only one checkpoint is kept; each "
-      "write replaces it atomically, and each successful write posts a short 'checkpoint saved' "
+      "Apply finishes, and shortly after a state is loaded. One file is kept per process; "
+      "old inactive checkpoints are pruned after saves and shutdown to retain at most 10. "
+      "Normal shutdown deletes this process's checkpoint; a crash leaves it for recovery. "
+      "Live instances are protected by locks, so more than 10 simultaneous instances can "
+      "temporarily exceed the limit. Older names without a node suffix and the legacy "
+      "shyx_checkpoint.pvsm are still listed and included in retention. Each "
+      "write stages a complete state, then atomically replaces the checkpoint through QSaveFile (direct-write fallback disabled). Failure preserves the previous file. Each successful write posts a short 'checkpoint saved' "
       "notice on the SHYX status chip (left of the status bar). Uncheck 'Auto-save checkpoint' "
       "at the top of the Recovery menu to stop the updates.\n"
       "Menu actions: click a file to load that state; Auto-save checkpoint toggle; Open Temp "
-      "Folder...; Refresh.\n"
+      "Folder...; Refresh; Clear. Clear deletes all .pvsm files directly in the temp folder, "
+      "including manual states and active checkpoints, then refreshes the menu. It cancels this "
+      "process's pending save but keeps auto-save enabled and session locks intact; the next "
+      "pipeline change can create a new checkpoint.\n"
       "Loading re-executes the visible pipeline. A checkpoint stores the last applied values, not "
       "the parameters that were still waiting for Apply, but an expensive filter can still take "
       "long on the current data. Loading skips the Load State Options dialog. If the state's data "
@@ -1941,7 +1939,7 @@ QString describeClientTool(const QString& query)
       "SHYX quick filter wheel (RenderView; hold ` / · ; client Qt, no SM proxy of its own)\n"
       "Hold the backtick key (` on a US layout, · on a Chinese layout) over a 3D view for "
       "~200 ms: a radial quick-filter menu opens under the cursor.\n"
-      "No mouse movement is needed; the key state is polled, so keyboard focus does not matter.\n"
+      "No mouse movement is needed; the key state is polled, so focus need not belong to the view. Text fields and modal dialogs suppress the wheel.\n"
       "  Move over a sector and release the key: run that filter (no click needed)\n"
       "  Left-click a sector: also runs it, for people used to the old gesture\n"
       "  Center hole, releasing the key over the hole or outside the ring, Esc, or a click "
@@ -2036,8 +2034,8 @@ QString describeProxy(const QString& query)
     {
       out += QStringLiteral(
         "Display type (not a pipeline filter): GetDisplayProperties().Representation = '%1'\n"
-        "Do not call %2() as a filter. Python names are the exposed names below (disp.PG_Animate), "
-        "not the sm= names.\n")
+        "Do not call %2() as a filter. The first names below are exposed SM keys; use disp.SetPropertyWithName(key, value) or disp.GetPropertyValue(key), "
+        "rather than the subproxy sm= names. Exposed Display keys also work as dot attributes; ordinary filter labels may generate different names or collide.\n")
                .arg(display, xml);
     }
     else
@@ -2048,7 +2046,8 @@ QString describeProxy(const QString& query)
   }
   else
   {
-    out = QStringLiteral("Proxy %1  group=%2\nPython: %3()\n").arg(xml, group, xml);
+    out = QStringLiteral("Proxy %1  group=%2\nPython constructor: %3()  (SM XML identifier: %1)\n")
+      .arg(xml, group, pqSHYXProxyNames::constructor(proto));
   }
   const char* label = proto->GetXMLLabel();
   if (label && label[0])
@@ -2087,7 +2086,7 @@ QString describeProxy(const QString& query)
     }
     else
     {
-      out += QStringLiteral("SHYX Display properties (use the first name in Python):\n");
+      out += QStringLiteral("SHYX Display SM keys (use the first name with SetPropertyWithName/GetPropertyValue):\n");
       int n = 0;
       for (const auto& pair : exposed)
       {
@@ -2106,9 +2105,10 @@ QString describeProxy(const QString& query)
     }
   }
 
-  out += QStringLiteral("Properties (skip Input / never / information_only):\n");
+  out += QStringLiteral("Properties (Python names with sm= keys; never / information_only / internal properties omitted):\n");
   vtkSmartPointer<vtkSMPropertyIterator> it;
   it.TakeReference(proto->NewPropertyIterator());
+  QMap<QString, QStringList> pythonBindings;
   int n = 0;
   for (it->Begin(); !it->IsAtEnd() && n < kMaxPropLines; it->Next())
   {
@@ -2118,12 +2118,25 @@ QString describeProxy(const QString& query)
     {
       continue;
     }
-    describeOneProperty(out, prop, pname, 2);
+    const QString python = pqSHYXProxyNames::property(it);
+    if (!python.isEmpty())
+    {
+      pythonBindings[python].append(QString::fromUtf8(pname));
+    }
+    describeOneProperty(out, prop, pname, 2, python);
     ++n;
   }
   if (n >= kMaxPropLines)
   {
     out += QStringLiteral("  ... truncated\n");
+  }
+  for (auto binding = pythonBindings.cbegin(); binding != pythonBindings.cend(); ++binding)
+  {
+    if (binding.value().size() > 1)
+    {
+      out += QStringLiteral("Python name collision: %1 maps to SM keys [%2]; use SetPropertyWithName/GetPropertyValue with the SM key.\n")
+        .arg(binding.key(), binding.value().join(QStringLiteral(", ")));
+    }
   }
   return out;
 }
@@ -2298,10 +2311,22 @@ const ShyxExtra kShyxExtra[] = {
     "UseAbsoluteThresholds / percent-of-diagonal mode. Field data SHYXAlphaWrappingAlpha and "
     "SHYXAlphaWrappingOffset record the values used." },
   { "SHYXHoleFillFilter",
-    "SHYX hole fill; new pipelines prefer this over VESPA Hole Filling. RepairPolygonSoup "
-    "(default on) is the same orient+repair_polygon_soup path as Mesh Checker port 0; raw "
-    "duplicate-vertex rims otherwise often fill nothing with no error. Selection is copied at "
-    "create (InitializationHelper)." },
+    "SHYX Hole Fill fills all boundary openings by default, including when both optional "
+    "checkboxes are off. With only Remove selection (UseSelection=1) on, remove and fill "
+    "only that selected region, leaving existing openings unchanged without global discovery. "
+    "With both options on, remove before discovering/selecting openings; user-checking copies the active selection, while Reset/state loading "
+    "preserve the saved snapshot. Detect all openings (EnableOpeningSelection=1) enables "
+    "fine-grained row choices: immediate metadata-only preview, then Apply fills only checked "
+    "OpeningStatus rows; no checks means no filling. With it off, fill all openings only if "
+    "UseSelection is also off; otherwise repair only the selected region, without "
+    "altering saved row choices. Fairing Continuity is always visible, independent of both "
+    "checkboxes and row checks. Select all/Clear all edit rows. Refresh openings forces "
+    "read-only rediscovery, preserving unchanged-rim checks. Area sorting and Zoom to Data "
+    "use stable geometry keys and do not execute the filter. Normal triangles use exact VTK "
+    "welding and local CGAL patches with three support rings, caching topology between "
+    "continuity/row-check changes. Input, effective Selection and repair changes invalidate "
+    "the cache; ambiguous topology uses full CGAL soup repair. New patches do not interpolate "
+    "attributes. Stable SM keys: UseSelection and EnableOpeningSelection, both default 0." },
   { "SHYXShapeSmoothing",
     "Three algorithms (MCF / Angle&Area / Fair). VESPA Shape Smoothing is MCF only. "
     "SmoothingRegion 0 Whole Mesh (default), 1 Selected Cells. Choosing Selected Cells in "
@@ -2334,13 +2359,23 @@ const ShyxExtra kShyxExtra[] = {
     "1 Euclidean ball (IccBallRadius). Mutually exclusive. "
     "DetectFeatureEdges is OFF by default (no detect_sharp_edges / feature-mask constraints). "
     "Properties panel ICC size histogram is a pre-remesh preview (same widget as SHYXRemeshWithEndpoint). "
+    "It runs in the background with cached input geometry and raw ICC; only the newest settings are displayed. "
+    "VESPA_LOG_ENABLED=1 enables shared diagnostic file logs (default off). Remesh phase timings "
+    "append to remesh.log in a UTC-time/PID session directory under VESPA_LOG_DIR "
+    "(Windows default root %LOCALAPPDATA%/VESPA/logs); centerlines.log and clebsch.log share that directory. "
+    "Records use UTC, pid/tid/run IDs and duration_ms. Explicit global disable overrides legacy VESPA_REMESH_TIMING. "
     "Live refresh is on by default; uncheck it and click Refresh to update only on demand. "
     "SizingFieldScale multiplies the final ICC field after clamp / expansion / ScaleToRange "
     "(default 1; not re-clamped). "
     "Uniform target edge length: VESPA Isotropic Remesher." },
   { "SHYXRemeshWithEndpoint",
-    "Vascular step 4: optional endpoint cull then ICC remesh / cap. Filled caps are retagged on "
-    "cell EndpointIndex (wall -1, patches 1..n by area). Wall ICC neighborhood same as "
+    "Vascular step 4: optional endpoint cull then ICC remesh / cap. "
+    "EnableWallRemesh and EnableCapRemesh are independent: wall OFF/cap ON rebuilds and remeshes "
+    "all extracted wall openings with fixed wall triangles and pinned seam vertices/edges, even "
+    "if CapRemeshProtectConstraints is OFF. Both OFF exports wall ICC diagnostics only. "
+    "Keep endpoint cull ON with the correct marker array to remove old tagged caps first; disable "
+    "LargestConnectedRegionOnly to retain all disconnected walls and their openings. "
+    "Filled caps are retagged on cell EndpointIndex (wall -1, patches 1..n by area). Wall ICC neighborhood same as "
     "SHYXAdaptiveIsotropicRemesher (mesh rings vs Euclidean ball). "
     "SizingFieldScale multiplies the final wall ICC field after clamp / expansion / ScaleToRange "
     "(default 1; not re-clamped; cap remesh unchanged). "
@@ -2364,6 +2399,12 @@ const ShyxExtra kShyxExtra[] = {
     ">1 coarsens, <1 refines. "
     "Expansion ratio <= 1 only rewrites the boundary vertices. "
     "Properties panel ICC size histogram previews the pre-remesh wall sizing field. "
+    "The background histogram skips surface/attribute export and reuses raw ICC for sizing edits. "
+    "Protected caps are remeshed on independent local meshes; the fixed seam is stitched back to the wall. "
+    "VESPA_LOG_ENABLED=1 enables shared diagnostic file logs (default off). Remesh phase timings "
+    "append to remesh.log in a UTC-time/PID session directory under VESPA_LOG_DIR "
+    "(Windows default root %LOCALAPPDATA%/VESPA/logs); centerlines.log and clebsch.log share that directory. "
+    "Records use UTC, pid/tid/run IDs and duration_ms. Explicit global disable overrides legacy VESPA_REMESH_TIMING. "
     "Live refresh is on by default; uncheck it and click Refresh to update only on demand." },
   { "SHYXSkeletonExtraction",
     "Vascular step 1. Input must be watertight triangle mesh. Optional AppendCapEndpoints: "
@@ -2403,12 +2444,28 @@ const ShyxExtra kShyxExtra[] = {
     "in-plane distance to that boundary. The rim counts as inside. The clip is unchanged." },
   { "SHYXVmtkOpeningCenterlines",
     "Threshold cell array (default EndpointIndex > 0) -> openings, port1 seeds (Point Label). "
+    "Opening table auto-detects at panel creation without Apply. Refresh forces detection from "
+    "pending Input/Threshold array settings on an unregistered probe with CalculateCenterline=0, "
+    "without changing actual outputs or computing VMTK. Choose roles then Apply once. Same-array "
+    "refresh retains surviving Inlet/Remove/Extra names; changing the threshold clears old roles. "
     "CalculateCenterline + CenterlineMethod: 0 Voronoi vtkvmtkPolyDataCenterlines on the closed "
     "surface (checked inlets / unchecked outlets; loops keep only the cheaper arm). "
     "Add Extra / Remove Extra: Extra_1 … Extra_n columns (—— / in / out); "
     "each Extra_n is an independent many-to-many extra group after the tree "
     "(every extra inlet to every extra outlet in that column); Delaunay/Voronoi "
-    "are cached so extra traces and later Applies on the same surface only rerun Fast Marching. "
+    "are cached so extra traces and later Applies reuse geometry. Extra-only edits also reuse the raw main-tree output; independent Extra solves share half of current available RAM, capped at four workers. "
+    "AddExtraInnerSeedPoint enables a list of fixed three-point A/P/B inner guide paths. "
+    "Calculate Voronoi centerlines first, then Add path / Remove path and select an item to highlight it "
+    "and show its three handles. A/B snap to existing centerline samples on release; P is free while "
+    "editing and maps to the nearest valid Voronoi node only on Apply. InnerSeedPaths packs nine "
+    "coordinates per item (A xyz, P xyz, B xyz). Requested P is preserved; InnerSeedPathResults "
+    "reports status and resolved positions. Inner-only edits reuse the geometry and raw main tree. "
+    "Disabling preserves the list but omits its paths. Cell InnerSeedPathId identifies added paths "
+    "by zero-based list index (-1 for originals). Unreachable items are skipped independently. "
+    "DelaunayBackend: 0 VTK, 1 CGAL parallel (default with CGAL + TBB; otherwise VTK; check "
+    "CGALParallelDelaunayAvailable). UseOctreeDelaunay accelerates only VTK and is disabled "
+    "for CGAL. CGAL preserves surface point IDs, maps exact duplicates to their representative "
+    "pole, and may produce different tetrahedra/centerlines. Switching backend rebuilds cache. "
     "1 Network: delete those threshold cells so each cap becomes a boundary ring, then "
     "vtkvmtkPolyDataNetworkExtraction (keeps loops; inlet checks unused). AdvancementRatio "
     "is Network-only. Optional post-process (CalculateCenterline on): "
@@ -2418,7 +2475,11 @@ const ShyxExtra kShyxExtra[] = {
     "Order is attributes then branches then geometry. "
     "Openings table Inlet/Remove column headers have a tri-state checkbox "
     "(none / mixed / all); click to select or clear the column. "
-    "Inlet header select-all skips removed rows; Remove select-all unchecks those inlets." },
+    "Inlet header select-all skips removed rows; Remove select-all unchecks those inlets. "
+    "Each row ends with Zoom to Data: face the opening along its oriented patch normal, "
+    "focus and rotate around its centroid, and fit its diameter to about 60% of the shorter "
+    "view side (perspective or parallel). Removed rows remain locatable. Reads preview or last-Apply "
+    "OpeningCameraFrames metadata without recalculating centerlines." },
   { "SHYXVmtkCenterlineMerge",
     "One output port. Centerline polylines only (no vessel surface). Point radius array default "
     "MaximumInscribedSphereRadius. Three independent steps; all off = passthrough. "
@@ -2699,7 +2760,7 @@ const ShyxExtra kShyxExtra[] = {
     "FixBorders (default on) first connects contacts on the volume boundary. "
     "Loops are cut into a tree. Internal holes pull the path; close them with "
     "SHYXImageMorphology first. Does not need VESPA_USE_VMTK. "
-    "Python: SHYXImageTeasarCenterline()." },
+    "Python constructor: SHYXImageTEASARCenterlines(); SM XML name: SHYXImageTeasarCenterline." },
   { "PulseGlyphRepresentation",
     "Display representation, not a filter. Display dropdown 'Pulse Glyphs'. "
     "Python: GetDisplayProperties().Representation = 'Pulse Glyphs'. Never call PulseGlyphRepresentation(). "
@@ -2712,6 +2773,12 @@ const ShyxExtra kShyxExtra[] = {
     "Display representation, not a filter. Display dropdown 'Point Label'. "
     "Python: GetDisplayProperties().Representation = 'Point Label'. "
     "Call describe_proxy('Point Label') for PL_* names (PL_ShowPointLabels, PL_PointLabelArray, PL_VertexOnly, ...)." },
+  { "SHYXGraphRepresentation",
+    "Display representation, not a filter. Display dropdown 'Graph'. "
+    "Python: GetDisplayProperties().Representation = 'Graph'. Never call SHYXGraphRepresentation(). "
+    "Draw labeled vertices, lines, faces, and volumes. Call describe_proxy('Graph') for exposed GR_* "
+    "properties (GR_ShowVertex, GR_AllPoint, GR_ShowLine, GR_ShowFace, GR_ShowVolume, ...). "
+    "inspect_view reports the current GR_* values." },
   { "HologramRepresentation",
     "Display representation, not a filter. Display dropdown 'Hologram'. "
     "Python: GetDisplayProperties().Representation = 'Hologram'. Never call HologramRepresentation(). "
@@ -2792,9 +2859,10 @@ const ShyxExtra kShyxExtra[] = {
     "Call describe_proxy('pick center')." },
   { "SHYXRecovery",
     "Not a filter and not a proxy. File → Recovery lists *.pvsm files in the OS temp folder "
-    "(newest first) and loads one with a click; shyx_checkpoint.pvsm is kept up to date "
+    "(newest first) and loads one with a click; each ParaView process keeps a separate checkpoint "
     "automatically (before an Apply cycle's pending change is applied, after a source/filter/"
-    "reader is created, after an Apply finishes, and after a state load). "
+    "reader is created, after an Apply finishes, and after a state load). Retain up to 10 "
+    "checkpoints, protecting running instances even if they exceed that limit. "
     "Call describe_proxy('recovery')." },
   { "SHYXQuickFilterWheel",
     "Not a filter and not a proxy. Hold the backtick key (` on a US layout, · on a Chinese "
@@ -2816,6 +2884,17 @@ const ShyxExtra kShyxExtra[] = {
     "group (key items). "
     "Ctrl is not involved, so Ctrl+click and Ctrl shortcuts are unaffected. "
     "Call describe_proxy('quick filter wheel')." },
+  { "SHYXCameraLandmarks",
+    "Source (Sources → SHYX), no input: named camera presets with spheres at CameraFocalPoints. "
+    "Add captures the active RenderView; Update preserves name and visibility; Delete supports "
+    "multiple rows. First-column eyes toggle individual markers; the header toggles all. "
+    "Each row's right-hand Apply button restores that camera immediately and sets CenterOfRotation "
+    "to its focal point, even for hidden markers, without executing the source. Table edits and "
+    "visibility use Properties Apply/Reset. CameraNames, CameraPositions, CameraFocalPoints, "
+    "CameraViewUps, CameraLens and CameraVisibilities (newline-separated 0/1, missing means visible) "
+    "are saved with the node/state. MarkerRadius is in world units; 0 uses 1% of each camera-to-focus "
+    "distance. Surface output has CameraIndex/CameraName point/cell arrays and complete preset field "
+    "data including hidden rows. Call describe_proxy('SHYXCameraLandmarks')." },
   { "SHYXCameraAdjust",
     "Source (Filters → SHYX), not a filter and not a Display representation: named camera presets "
     "stored in this node, so a camera configuration belongs to the pipeline branch instead of the "
@@ -2852,7 +2931,7 @@ QString lookupShyxDocs(const QString& queryRaw)
     query.contains(QLatin1String("pipeline"), Qt::CaseInsensitive))
   {
     out += QStringLiteral(
-      "Vascular menu order: SHYXSkeletonExtraction -> SHYXVesselEndClipper -> "
+      "Vascular menu order: SHYXSkeletonExtraction -> SHYXVesselEndClipper -> SHYXVesselSmoothing -> "
       "SHYXSelectionPlaneClipper -> SHYXRemeshWithEndpoint -> "
       "SHYXTetGen -> SHYXDataSetToPartitionedCollection -> "
       "SHYXPartitionedCollectionBoundaryAssignment\n");
@@ -2865,8 +2944,10 @@ QString lookupShyxDocs(const QString& queryRaw)
       "Live XML names: list_filters with empty query. "
       "SHYXCameraAdjust is a source that stores named camera presets in the node itself "
       "(Cameras table: Add / Update / Delete / Apply; not a filter and not a Display type).\n"
+      "SHYXCameraLandmarks (Sources → SHYX) records camera presets with focal-point spheres, "
+      "per-row and header visibility eyes and a right-hand Apply button for each camera.\n"
       "2) Display representations (Display panel Representation dropdown; NOT pipeline nodes):\n"
-      "   Pulse Glyphs, Animated Streamline, Point Label, Hologram. "
+      "   Pulse Glyphs, Animated Streamline, Point Label, Hologram, Graph. "
       "Python: GetDisplayProperties().Representation = 'Pulse Glyphs'.\n"
       "3) RenderView title-bar selection tools (client Qt; no SM proxy / no Python constructor):\n"
       "   Sphere cell selection; Polygon cell selection (click vertices; not the freehand lasso); "
@@ -2894,16 +2975,16 @@ QString lookupShyxDocs(const QString& queryRaw)
       "4) Widget representations (stent placement 3D widgets, not Display dropdown): "
       "SHYXImplicitCylinderWidgetRepresentation, SHYXEndpointStentWidgetRepresentation.\n"
       "5) File → Recovery (client Qt; not a pipeline filter): submenu listing *.pvsm in the OS "
-      "temp folder, e.g. shyx_checkpoint.pvsm (rewritten automatically before an Apply cycle's "
+      "temp folder, including a separate checkpoint per ParaView process (rewritten before an Apply cycle's "
       "pending change runs, after a source/filter/reader is created, after an Apply finishes, and "
-      "after a state load). "
+      "after a state load; retain up to 10, protecting running instances). "
       "describe_proxy('recovery').\n"
       "6) View → SHYX AI Assistant: this dock, not a pipeline filter. "
       "Memory stores Agent.md and skill files under %APPDATA%/SHYX/AIAssistant/memory "
       "(not the registry). describe_proxy('memory').\n"
       "Pass a name/topic (remesh, clip, representation, selection, sphere, glyph, ...) to filter notes.\n"
       "For parameter names/defaults: describe_proxy('Pulse Glyphs'), describe_proxy('Animated Streamline'), "
-      "describe_proxy('Point Label'), describe_proxy('Hologram'), describe_proxy('sphere'), "
+      "describe_proxy('Point Label'), describe_proxy('Hologram'), describe_proxy('Graph'), describe_proxy('sphere'), "
       "describe_proxy('polygon'), describe_proxy('grow'), "
       "describe_proxy('proximity gap'), describe_proxy('select block'), describe_proxy('select similar'), "
       "describe_proxy('fill interior'), describe_proxy('select connected'), "
@@ -2953,7 +3034,7 @@ QString lookupShyxDocs(const QString& queryRaw)
         {
           continue;
         }
-        if (!queryHits(query, { xml, label, menu, doc, display, spacedIdentifier(xml),
+        if (!queryHits(query, { xml, label, pqSHYXProxyNames::pythonIdentifier(label), menu, doc, display, spacedIdentifier(xml),
               spacedIdentifier(label) }))
         {
           continue;
@@ -3851,7 +3932,7 @@ QJsonArray pqSHYXAIAgentTools::schema(bool allowCaptureScreenshot)
     "(truncated), field type. Use after title-bar/context-menu selection tools and before "
     "SHYX Delete/Extrude/Flip/Fill/Plane Clipper scripts."));
   tools.append(fn("inspect_view",
-    "Active representation (type, visibility, opacity, ColorArrayName, PG_/AS_/PL_/HG_ values), "
+    "Active representation (type, visibility, opacity, ColorArrayName, PG_/AS_/PL_/HG_/GR_ values), "
     "lookup table (range, log, vector mode), camera, and animation time/timesteps. "
     "Use before Display / LUT / camera / FTLE / streamline edits. Prefer this over a screenshot "
     "when pixels are not needed."));
@@ -3990,16 +4071,16 @@ QJsonArray pqSHYXAIAgentTools::schema(bool allowCaptureScreenshot)
         strArg("Regular expression. Only matching lines are returned. Example: ^ep1") } }));
   tools.append(fn("list_filters",
     "Search registered ParaView proxies. Empty query (or features/catalog) lists SHYX/VESPA "
-    "filters/sources AND Display representations (Pulse Glyphs, Animated Streamline, Point Label, Hologram) "
+    "filters/sources AND Display representations (Pulse Glyphs, Animated Streamline, Point Label, Hologram, Graph) "
     "plus a reminder of title-bar selection tools. Non-empty query: several keywords separated by "
     "spaces or commas; ALL keywords must match (AND) across XML name, label, menu, short docs, "
     "display name, and SHYX usage notes. Representations are not python constructors.",
     QJsonObject{ { QStringLiteral("query"),
       strArg("Keywords (AND): remesh clip, mesh repair, Point Label, SHYXMeshChecker. Empty = catalog.") } }));
   tools.append(fn("describe_proxy",
-    "Property schema: types, defaults, enums, docs. For filters: XML/python name. "
-    "For SHYX Display types pass 'Pulse Glyphs', 'Animated Streamline', 'Point Label', or 'Hologram' "
-    "(returns exposed Python names PG_*/AS_*/PL_*/HG_*). "
+    "Property schema: types, defaults, enums, docs, actual label-derived Python constructor and property names with SM keys. "
+    "For SHYX Display types pass 'Pulse Glyphs', 'Animated Streamline', 'Point Label', 'Hologram', or 'Graph' "
+    "(returns exposed SM keys PG_*/AS_*/PL_*/HG_*/GR_*; these also work as Display dot attributes, or through SetPropertyWithName/GetPropertyValue). "
     "For title-bar tools pass 'sphere', 'polygon', 'grow', or 'proximity gap' (no SM proxy). "
     "For the block context-menu action pass 'select block'. "
     "For the right-click Pick Center (center of rotation at that click, no second left-click) pass 'pick center'. "
@@ -4008,7 +4089,7 @@ QJsonArray pqSHYXAIAgentTools::schema(bool allowCaptureScreenshot)
     "For Select Connected (connected points/lines/faces/volumes) pass 'select connected'. "
     "For Invert Selection pass 'invert'. "
     "For the File → Recovery submenu (temp-folder .pvsm list, including the automatic "
-    "shyx_checkpoint.pvsm) pass 'recovery' or 'checkpoint'. "
+    "the per-process automatic checkpoints) pass 'recovery' or 'checkpoint'. "
     "For the RenderView Delete-key shortcut that creates and applies SHYX Delete Selected Cells, pass 'delete shortcut' or 'delete key'. "
     "For the quick-filter wheel (radial menu in the RenderView, opened by holding ` / ·; the first sector is Last recent, the last filter created that takes an Input; its trailing \"+\" sector opens a checklist of every SHYX and ParaView / VESPA built-in filter with an Input, and the checked set persists), pass 'quick filter wheel'. "
     "For the assistant Memory button (Agent.md and skill files) pass 'memory'.",

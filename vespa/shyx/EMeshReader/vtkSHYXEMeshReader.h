@@ -4,7 +4,7 @@
  *
  * Parses ASCII FoamFile class featureEdgeMesh, edgeMesh, extendedFeatureEdgeMesh, or
  * extendedEdgeMesh (typical extensions .eMesh / .extendedFeatureEdgeMesh). Gzip-compressed
- * files are rejected (no VTK::zlib, so official ParaView does not need vtkzlib DLL).
+ * files are rejected; this reader does not link VTK::zlib or decompress its input.
  * Binary Foam format is also rejected.
  *
  * Output is vtkPolyData lines. When the file is extendedFeatureEdgeMesh, cell/point arrays

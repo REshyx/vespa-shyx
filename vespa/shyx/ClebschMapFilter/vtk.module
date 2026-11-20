@@ -5,6 +5,7 @@ DESCRIPTION
 GROUPS
   Flow
 DEPENDS
+  vtkVESPACore
   VTK::CommonCore
   VTK::CommonDataModel
   VTK::CommonExecutionModel

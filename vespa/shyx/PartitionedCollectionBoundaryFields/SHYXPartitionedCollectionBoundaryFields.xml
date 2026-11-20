@@ -5,7 +5,7 @@
                  label="SHYX Partitioned Collection Boundary Fields">
       <Documentation
           short_help="SHYX Partitioned Collection Boundary Fields: Modify boundary radial/normal/variable fields and block names on an existing partitioned collection."
-          long_help="Accepts vtkPartitionedDataSetCollection (e.g. from SHYX DataSet To Partitioned Collection). For each side set: optionally computes BoundaryRadialValue = 1 - x^a, writes BoundaryRadialValueNormal and BoundaryVariable* point/cell arrays (overwriting same-named arrays), mirrors point data onto paired node sets, and optionally accumulates normals / variables onto the tetrahedra element block. Block names and vtkDataAssembly labels can be edited in the Partitioned block names panel."/>
+          long_help="Accepts vtkPartitionedDataSetCollection (e.g. from SHYX DataSet To Partitioned Collection). For each side set: optionally computes BoundaryRadialValue = 1 - x^a, writes BoundaryRadialValueNormal and BoundaryVariable* point/cell arrays (overwriting same-named arrays), mirrors point data onto paired node sets, and optionally accumulates normals / variables onto the volume element block. Block names and vtkDataAssembly labels can be edited in the Partitioned block names panel."/>
 
       <OutputPort name="Partitioned collection" index="0" id="port0"/>
 
@@ -49,7 +49,7 @@
       <StringVectorProperty name="BlockNames" label="Block Names" command="SetBlockNames"
           number_of_elements="1" default_values="" animateable="0">
         <Documentation>
-          Newline-separated names in Partitioned block names panel order: tetrahedra (if present),
+          Newline-separated names in Partitioned block names panel order: volume (if present),
           all side sets, then mirrored node sets. Only side-set rows are editable in the custom widget;
           node-set names are refreshed from the corresponding side-set name with a node_ prefix.
         </Documentation>
@@ -62,7 +62,7 @@
           Newline-separated rows aligned with the Partitioned block names panel order; values in each
           row are tab-separated Variable1, Variable2, ... entries. Side set rows are used by the filter,
           and node set rows mirror the corresponding side row in the widget. Finite values are written
-          to tetrahedra point-data scalars BoundaryVariable1, BoundaryVariable2, ... (initialized to
+          to volume point-data scalars BoundaryVariable1, BoundaryVariable2, ... (initialized to
           NaN; empty / NaN cells are not written). Repeated writes to the same volume node are warned
           and averaged.
         </Documentation>
@@ -74,7 +74,7 @@
         <Documentation>
           Newline-separated 0/1 flags aligned with the Partitioned block names panel order. Only side
           set rows are used. When non-zero, that side's BoundaryRadialValueNormal is accumulated onto
-          tetrahedra volume points (independent of BoundaryVariables). Repeated writes to the same volume
+          volume points (independent of BoundaryVariables). Repeated writes to the same volume
           node are warned and averaged.
         </Documentation>
       </StringVectorProperty>

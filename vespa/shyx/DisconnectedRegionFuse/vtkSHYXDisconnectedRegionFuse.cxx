@@ -634,8 +634,9 @@ int vtkSHYXDisconnectedRegionFuse::RequestData(
         BuildPointHints(pdIn, ptOffset, nInputs, nPoints, globalPos, pointHints);
     }
 
-    // Closest (or compliance-blended) gap per region pair, then Kruskal.
-    // Raising T keeps already-accepted welds; it only adds farther region-region joins.
+    // Reduce per-point foreign candidates by region pair, then keep a Kruskal forest.
+    // T bounds candidate distances and also scales the compliance term; changing it can
+    // change accepted pairs, and new joins can enlarge a welded point equivalence class.
     std::vector<std::pair<vtkIdType, vtkIdType>> mergePairs;
     if (nComponents > 1 && this->FuseThreshold > 0.0)
     {

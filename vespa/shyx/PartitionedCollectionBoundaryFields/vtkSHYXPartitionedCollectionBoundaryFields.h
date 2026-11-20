@@ -6,7 +6,7 @@
  * vtkPartitionedDataSetCollection input). For each side set: optionally compute
  * BoundaryRadialValue, write BoundaryRadialValueNormal and BoundaryVariable* point arrays
  * (overwriting same-named arrays), mirror point data onto paired node sets, and optionally
- * accumulate normals / variables onto the tetrahedra element block. Block names and assembly
+ * accumulate normals / variables onto the volume element block. Block names and assembly
  * labels can be edited via the Partitioned block names panel.
  *
  * Inlet OPT / boundary-assignment text belongs in vtkSHYXPartitionedCollectionBoundaryAssignment.
@@ -40,7 +40,7 @@ public:
   vtkGetMacro(BoundaryRadialNormalFalloffFactor, double);
 
   /**
-   * Newline-separated values aligned with the Partitioned block names panel order (tetrahedra,
+   * Newline-separated values aligned with the Partitioned block names panel order (volume,
    * side sets, mirrored node sets). Values in each row are tab-separated Variable1, Variable2, ...
    * entries. Only side-set entries are used. Finite side values accumulate onto volume points as
    * BoundaryVariable1, BoundaryVariable2, ... (initialized to NaN; NaN / empty cells are not written;
@@ -53,7 +53,7 @@ public:
   /**
    * Newline-separated 0/1 flags aligned with the Partitioned block names panel order. Only side-set
    * rows are used. When non-zero, that side's BoundaryRadialValueNormal is accumulated onto
-   * tetrahedra volume points (independent of BoundaryVariables). Volume normals are initialized to
+   * volume points (independent of BoundaryVariables). Volume normals are initialized to
    * NaN; unchecked sides leave those points empty.
    */
   vtkSetStringMacro(BoundaryWriteNormals);
@@ -61,7 +61,7 @@ public:
 
   /**
    * Newline-separated names aligned with the Partitioned block names panel order:
-   * tetrahedra (when present), all side sets, then mirrored node sets. Only side-set names are
+   * volume (when present), all side sets, then mirrored node sets. Only side-set names are
    * editable in the custom widget; corresponding node sets use the same base name with a \c node_
    * prefix.
    */

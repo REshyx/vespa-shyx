@@ -9,7 +9,8 @@
         ThicknessValid, and LocalEdgeLength. Color by Thickness (or ThicknessOverEdgeLength for
         collapse relative to the mesh size). Thickness = 0 with ThicknessValid = 1 is coincident
         kissing / crossing; Thickness = -1 with ThicknessValid = 0 means no opposite was found
-        inside Max Distance.
+        by the configured search. Self-proximity measures vertex-to-vertex distance; crossing
+        faces do not guarantee a zero value unless eligible sampled vertices coincide.
 
         Self-proximity (default) does not ray-cast, so crossing faces still give a usable value
         (nearest Euclidean neighbor outside a small geodesic ring, optionally in the inward
@@ -60,7 +61,9 @@
           </RequiredProperties>
         </BoundsDomain>
         <Documentation>
-          Search / ray length. 0 (default) uses 0.05 times the longest side of the input
+          Self-proximity search radius, or ray length measured from the offset ray origin.
+          Ray results include Ray Offset and may exceed this value by that offset.
+          0 (default) uses 0.05 times the longest side of the input
           axis-aligned bounding box (BoundsDomain scaled_extent). The panel Scale/Reset
           controls fill that suggestion.
         </Documentation>
@@ -87,9 +90,10 @@
                          animateable="0">
         <IntRangeDomain name="range" min="1" max="32"/>
         <Documentation>
-          Self-proximity: ignore vertices within this many edge hops so the same wall is not
-          treated as the opposite wall. Keep small (2) so a coarse tube's opposite side is
-          not excluded.
+          Self-proximity: ignore vertices within this many shared-cell hops so the same wall
+          is not treated as the opposite wall. On triangles these are edge hops; for polygons
+          all corners of an incident cell count as one hop. Keep small (2) so a coarse tube's
+          opposite side is not excluded.
         </Documentation>
         <Hints>
           <PropertyWidgetDecorator type="GenericDecorator"
@@ -107,9 +111,10 @@
                          animateable="0">
         <BooleanDomain name="bool"/>
         <Documentation>
-          Self-proximity: only accept neighbors in the inward half-space (within 75 degrees of
-          the inward axis). Turns off if normals are unusable; then coincident / kissing
-          points still report Thickness 0.
+          Self-proximity: only accept neighbors within 75 degrees of the inward axis.
+          If the accumulated point normal vanishes, its outward fallback is +Z and this
+          filter remains enabled. Eligible coincident points bypass the direction test and
+          still report Thickness 0.
         </Documentation>
         <Hints>
           <PropertyWidgetDecorator type="GenericDecorator"

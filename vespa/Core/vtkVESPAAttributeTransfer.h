@@ -25,7 +25,10 @@ public:
 
   /**
    * Probe input point arrays onto \a output points. Map input cell arrays onto output cells by
-   * nearest input cell to each output centroid. Safe when output is vertices-only (cell pass no-ops).
+   * nearest input cell to each output centroid. Cell mapping is skipped when the output has
+   * no cells; VTK vertex cells are still cells and are mapped when input cell arrays exist.
+   * Batch queries reuse thread-local search buffers; equal-distance cases use the stock
+   * vtkStaticCellLocator to preserve its choice of source cell.
    */
   static bool Interpolate(vtkPolyData* input, vtkPolyData* output);
 

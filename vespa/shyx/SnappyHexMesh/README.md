@@ -37,6 +37,6 @@ Properties 三张表（Add partition 从 Input 分块名下拉，不是 3D 选�
 
 示例 dict 与笔记：
 
-- `example/snappyHexMeshDict`：与当前滤镜默认接近的可跑配置（可含多张 STL）。
+- `example/snappyHexMeshDict`：接近当前默认的示例配置，但显式关闭了 addLayers（滤镜默认开启）；使用前需准备背景网格及引用的 STL。
 - `example/snappyHexMeshDict.official.zh`：OpenFOAM-v2412 官方 `etc/caseDicts/annotated/snappyHexMeshDict` 的中文注释译本（关键字仍是英文）。
 - `example/snappyHexMesh.pipeline.zh.md`：三阶段、开口/孔洞、refinementSurfaces vs Regions、特征边与质量迭代（对照 v2412 源码）。

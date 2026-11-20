@@ -4,7 +4,7 @@ ParaView **View → SHYX AI Assistant**：可勾选的停靠窗口（默认停�
 
 面板：
 
-- **Question**：本轮问题。点 **Send** 发给 OpenAI 兼容接口（不跑脚本）。**Model** 在 Send 同一行；刷新从 `{Base URL}/models` 拉列表，**+** 可手写添加。**Effort** 只调推理强度：Low / Medium / High / Max，默认 Medium。思考始终打开，每次请求都带 `enable_thinking: true` 和对应的 `reasoning_effort`。不是每个模型都接受每一档，接口报不支持时改相邻一档。
+- **Question**：本轮问题。点 **Send** 发给 OpenAI 兼容接口（不跑脚本）。**Model** 在 Send 同一行；刷新从 `{Base URL}/models` 拉列表，**+** 可手写添加。**Effort** 控制推理强度及每次 Send 的 Agent 工具轮数上限：Low / Medium / High / Max 分别为 10 / 20 / 30 / 40 轮（一次带工具调用的模型回复算一轮），默认 Medium。思考始终打开，每次请求都带 `enable_thinking: true` 和对应的 `reasoning_effort`。不是每个模型都接受每一档，接口报不支持时改相邻一档。
 - **Code**：默认 ParaView Python（`paraview.simple`）。**Run script** 在 Code 标题右侧，只执行这个框。
 - **Dialog**：当前会话里已完成的回合会发给模型。请求大约超过 12.8 万 token 的七成时，先把这次发送里较早的工具结果收成首行摘要（最近约 48000 字的工具结果保留原文，摘要里留着 stdout 那一行和总长度），并丢掉较早的截图。仍放不下就把保护尾巴之前的对话折成一份滚动摘要，状态栏显示已压缩。接口若返回上下文超限，会再压一次并重发。**Memory** 打开本机技能列表。**Reset** 停止进行中的请求，并清空问题、截图、对话、Agent 轮次、压缩摘要、上次脚本输出缓存和代码框（恢复默认模板）。API Key / Base URL / Model 和 Memory 文件保留。
 - **API (URL / Key)**：默认折叠。
@@ -28,7 +28,7 @@ HTTPS 走静态链进 `VESPAPlugin.dll` 的 **libcurl**（Windows 上 TLS 为系
 
 ## Agent 工具（`pqSHYXAIAgentTools.cxx`）
 
-目录：空查询 `lookup_shyx_docs`、`list_filters`。参数：`describe_proxy('XML名')`。Display：`describe_proxy('Pulse Glyphs'|'Animated Streamline'|'Point Label')`，再用 `GetDisplayProperties().Representation = '…'` 与 `disp.PG_*` / `AS_*` / `PL_*`（不要 representation 构造函数）。标题栏：`describe_proxy('sphere'|'grow')`；grow 的 `DihedralThresholdDegrees` 默认 15；选完后 `inspect_selection`。
+目录：空查询 `lookup_shyx_docs`、`list_filters`。参数：`describe_proxy('XML名')`。Display：`describe_proxy('Pulse Glyphs'|'Animated Streamline'|'Point Label'|'Hologram'|'Graph')`，再用 `GetDisplayProperties().Representation = '…'`，参数按 SM exposed 键访问，例如 `disp.SetPropertyWithName('PG_Animate', 1)`（exposed 键也可直接用 `disp.PG_Animate` 等点属性；不要调用 representation 构造函数）。`Graph` 已与其它表示一致接入：`describe_proxy('Graph')` 返回 `GR_*` 属性，`inspect_view` 返回当前值。普通滤镜的查询还会给出按 label 生成的实际 Python 构造器/属性名及 SM 键；重名时使用 SM-key helper。标题栏：`describe_proxy('sphere'|'grow')`；grow 的 `DihedralThresholdDegrees` 默认 15；选完后 `inspect_selection`。
 
 现场状态：`inspect_pipeline`（无 name 看树，有 name 看该节点数据/属性/blocks）、`inspect_selection`、`inspect_view`（Display + LUT / 相机 / 时间）、`get_output_window`。其它：`capture_screenshot(camera={focal_point, position, view_angle}, targets=[源名或 {name, position}], label=true)`（相机写在这次调用里；省略 camera 保持当前视角；label 默认把目标名字画到 JPEG 上）、`pick_world_point`、`get_code_script`、`set_code_script`、`run_code_script`（`include_pipeline=false` 时不附 Active data / Pipeline，stdout 多留约 1400 字；超长打印保留头和尾，第一行写出 lines/chars）、`get_last_output`（读上次运行缓存的完整 stdout：`offset`+`count`、`tail_lines` 或 `grep`，不重跑脚本）。长期记忆：`read_skill`、`save_skill`、`update_skill`、`write_agent_memory`；`describe_proxy('memory')` 说明文件位置。
 

@@ -21,10 +21,13 @@ class vtkSMProxy;
  * Add captures the active RenderView camera into a new row, Update overwrites the selected row
  * from the current camera, Delete removes the selected rows, and Apply sets Position /
  * FocalPoint / ViewUp / ViewAngle / ParallelScale / ParallelProjection on the active RenderView
- * camera. Double-clicking a non-Name cell applies that row.
+ * camera. Per-row Apply buttons also restore a camera; double-clicking a value cell applies it.
+ * SHYX Camera Landmarks also uses this widget, with a first-column visibility eye and compact
+ * focal-point columns. Marker visibility follows the panel Apply/Reset workflow.
  *
  * Rows are stored in the source properties (CameraNames, CameraPositions, CameraFocalPoints,
- * CameraViewUps, CameraLens) so the presets are saved with the pipeline object and the state.
+ * CameraViewUps, CameraLens, and optionally CameraVisibilities) so the presets are saved with
+ * the pipeline object and the state.
  */
 class pqSHYXCameraAdjustWidget : public pqPropertyWidget
 {
@@ -35,6 +38,7 @@ public:
   struct CameraRow
   {
     QString Name;
+    bool    Visible           = true;
     double  Position[3]        = { 0.0, 0.0, 0.0 };
     double  FocalPoint[3]      = { 0.0, 0.0, -1.0 };
     double  ViewUp[3]          = { 0.0, 1.0, 0.0 };
@@ -71,6 +75,9 @@ private:
   int              nextCameraIndex() const;
   int              selectedRow() const;
   void             setStatus(const QString& text, bool error);
+  void             applyRow(int row);
+  void             updateVisibilityHeader();
+  void             toggleVisibility(int row);
   bool             captureCamera(CameraRow& row, QString& error) const;
   bool             applyCamera(const CameraRow& row, QString& error) const;
 
@@ -82,6 +89,7 @@ private:
   QString             FocalPointsPropertyName;
   QString             ViewUpsPropertyName;
   QString             LensPropertyName;
+  QString             VisibilitiesPropertyName;
   bool                UpdatingFromProperty = false;
   bool                UpdatingFromUI       = false;
   bool                Applying             = false;

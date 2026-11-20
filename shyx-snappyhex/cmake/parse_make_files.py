@@ -1,8 +1,8 @@
 """Expand OpenFOAM Make/files into a newline-separated list of source paths.
 
 On Windows, Ninja cannot see files in NTFS case-sensitive trees when
-lduMatrix/ and LduMatrix/ coexist. Copies are hashed into a case-insensitive
-ofsrc/ folder; the original directory is kept as a per-file include.
+lduMatrix/ and LduMatrix/ coexist. Source copies use hashed names in ofsrc/ to
+avoid those path conflicts; the original directory is kept as a per-file include.
 """
 from __future__ import annotations
 

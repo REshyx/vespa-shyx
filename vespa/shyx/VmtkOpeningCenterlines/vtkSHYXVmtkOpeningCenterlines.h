@@ -13,7 +13,7 @@
  * vtkDataArraySelection \c InletSelection — checked entries are VMTK source seeds (inlets);
  * unchecked entries are targets (outlets). \c ExcludedOpeningSelection — checked entries are omitted
  * from seed output and from centerline seeds (deleted openings). Changing the threshold array
- * clears prior checks and rebuilds the lists on the next RequestData.
+ * clears prior checks when pushed; the UI can refresh and assign new roles before a single Apply.
  * ExtraColumnCount / ExtraRoles: optional Extra_1 … Extra_n columns. Each column is an
  * independent many-to-many extra Voronoi group (in × out). Delaunay/Voronoi are cached.
  *
@@ -32,7 +32,8 @@
  *
  * Outputs:
  * - Port 0: centerline/network polydata when CalculateCenterline is on and the chosen method
- *   has valid input; otherwise empty. Voronoi shallow-copies the input with point GlobalIds.
+ *   has valid input; otherwise empty. Voronoi seed resolution uses an internal shallow copy
+ *   of the input surface carrying point GlobalIds; that surface is not the port-0 output.
  * - Port 1: one vertex per non-excluded opening with PointData OpeningArrayValue (mean magnitude),
  *   OpeningIndex (0-based among emitted openings after SurfacePointId sort), SurfacePointId, IsInlet.
  */
@@ -44,15 +45,18 @@
 #include "vtkSHYXVmtkOpeningCenterlinesModule.h"
 
 #include <string>
+#include <array>
+#include <memory>
 #include <vector>
 
 #include <vtkIdList.h>
 #include <vtkPolyData.h>
 #include <vtkSmartPointer.h>
-#include <vtkUnstructuredGrid.h>
 
 class vtkDataArraySelection;
-class vtkvmtkPolyDataCenterlines;
+class vtkSHYXVmtkCenterlineAdapter;
+class SHYXVmtkTimingLog;
+struct SHYXVmtkVoronoiData;
 
 VTK_ABI_NAMESPACE_BEGIN
 
@@ -62,6 +66,10 @@ public:
   static vtkSHYXVmtkOpeningCenterlines* New();
   vtkTypeMacro(vtkSHYXVmtkOpeningCenterlines, vtkPolyDataAlgorithm);
   void PrintSelf(ostream& os, vtkIndent indent) override;
+
+  using Superclass::SetInputArrayToProcess;
+  void SetInputArrayToProcess(
+    int idx, int port, int connection, int fieldAssociation, const char* name) override;
 
   vtkSetMacro(CalculateCenterline, int);
   vtkGetMacro(CalculateCenterline, int);
@@ -74,6 +82,15 @@ public:
   vtkSetMacro(FlipNormals, int);
   vtkGetMacro(FlipNormals, int);
   vtkBooleanMacro(FlipNormals, int);
+
+  vtkSetMacro(UseOctreeDelaunay, int);
+  vtkGetMacro(UseOctreeDelaunay, int);
+  vtkBooleanMacro(UseOctreeDelaunay, int);
+
+  /** 0 = VTK; 1 = CGAL parallel (default when CGAL + TBB are available). */
+  vtkSetClampMacro(DelaunayBackend, int, 0, 1);
+  vtkGetMacro(DelaunayBackend, int);
+  int GetCGALParallelDelaunayAvailable();
 
   vtkSetMacro(StopFastMarchingOnReachingTarget, int);
   vtkGetMacro(StopFastMarchingOnReachingTarget, int);
@@ -111,8 +128,23 @@ public:
   void RemoveAllExtraRoles();
   void SetExtraRole(const char* columnIndex, const char* openingName, const char* role);
 
+  vtkSetMacro(AddExtraInnerSeedPoint, int);
+  vtkGetMacro(AddExtraInnerSeedPoint, int);
+  vtkBooleanMacro(AddExtraInnerSeedPoint, int);
+  void RemoveAllInnerSeedPaths();
+  void AddInnerSeedPath(double ax, double ay, double az, double px, double py, double pz,
+    double bx, double by, double bz);
+  const char* GetInnerSeedPathResults() { return this->InnerSeedPathResults.c_str(); }
+  /** Last raw tree + opening Extra paths, used by the editor without executing the pipeline. */
+  vtkPolyData* GetInnerSeedAnchorCenterlines();
+  /** Raw added paths retain list identities even when optional branch processing replaces cells. */
+  vtkPolyData* GetInnerSeedPreviewCenterlines();
+
   /** Monotonic counter bumped whenever opening names / selections are rebuilt (ParaView domain refresh). */
   vtkGetMacro(OpeningListRevision, int);
+
+  /** Read-only camera frames for all openings, including excluded ones (last execution). */
+  const char* GetOpeningCameraFrames() { return this->OpeningCameraFrames.c_str(); }
 
   vtkMTimeType GetMTime() override;
 
@@ -132,10 +164,14 @@ private:
   void InvalidateInletSelectionIfOpeningThresholdChanged();
   void ApplyCenterlinePostProcess(vtkPolyData* centerlines);
   void ClearVoronoiCache();
+  void ClearTreeCache();
+  bool TreeCacheMatches(vtkIdList* sources, vtkIdList* targets) const;
+  void StoreTreeCache(vtkPolyData* tree, vtkIdList* sources, vtkIdList* targets);
   bool VoronoiCacheMatches(vtkPolyData* surface) const;
-  void StoreVoronoiCache(vtkvmtkPolyDataCenterlines* centerlines, vtkPolyData* surface);
+  void StoreVoronoiCache(vtkSHYXVmtkCenterlineAdapter* centerlines, vtkPolyData* surface);
   int RunVoronoiCenterlines(
-    vtkPolyData* surface, vtkIdList* sources, vtkIdList* targets, vtkPolyData* out);
+    vtkPolyData* surface, vtkIdList* sources, vtkIdList* targets, vtkPolyData* out,
+    const std::shared_ptr<SHYXVmtkTimingLog>& timingLog);
 
   int CalculateCenterline = 0;
   int CenterlineMethod = 0;
@@ -143,6 +179,8 @@ private:
   int FlipNormals = 0;
   int StopFastMarchingOnReachingTarget = 0;
   int AppendEndPointsToCenterlines = 1;
+  int UseOctreeDelaunay = 0;
+  int DelaunayBackend = 0;
   double AdvancementRatio = 1.02;
 
   int ComputeCenterlineAttributes = 0;
@@ -161,18 +199,34 @@ private:
   };
   std::vector<ExtraRoleEntry> ExtraRoles;
 
-  vtkSmartPointer<vtkUnstructuredGrid> CachedDelaunay;
-  vtkSmartPointer<vtkPolyData> CachedVoronoi;
-  vtkSmartPointer<vtkIdList> CachedPoleIds;
+  int AddExtraInnerSeedPoint = 0;
+  std::vector<std::array<double, 9>> InnerSeedPaths;
+  std::string InnerSeedPathResults;
+  vtkSmartPointer<vtkPolyData> InnerSeedAnchorCenterlines;
+  vtkSmartPointer<vtkPolyData> InnerSeedPreviewCenterlines;
+
+  std::shared_ptr<const SHYXVmtkVoronoiData> CachedVoronoiData;
   vtkIdType CachedSurfaceNPoints = -1;
   vtkIdType CachedSurfaceNCells = -1;
   vtkMTimeType CachedPointsMTime = 0;
+  vtkMTimeType CachedTopologyMTime = 0;
   int CachedFlipNormals = -1;
+  int CachedUseOctreeDelaunay = -1;
+  int CachedDelaunayBackend = -1;
+
+  // Independent raw tree snapshot; postprocessing and downstream edits must not
+  // change it. Geometry invalidation clears both caches together.
+  vtkSmartPointer<vtkPolyData> CachedTreeOutput;
+  std::vector<vtkIdType> CachedTreeSources;
+  std::vector<vtkIdType> CachedTreeTargets;
+  int CachedTreeAppendEndPoints = -1;
+  int CachedTreeStopFastMarching = -1;
 
   /** Last threshold-array fingerprint; empty until first RequestData so pvsm-restored checks are kept. */
   std::string CachedOpeningThresholdFingerprint;
 
   int OpeningListRevision = 0;
+  std::string OpeningCameraFrames;
 };
 
 VTK_ABI_NAMESPACE_END

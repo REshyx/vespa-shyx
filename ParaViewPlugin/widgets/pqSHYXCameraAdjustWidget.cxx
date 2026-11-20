@@ -8,38 +8,51 @@
 #include "vtkSMPropertyGroup.h"
 #include "vtkSMPropertyHelper.h"
 #include "vtkSMProxy.h"
+#include "vtkSMRenderViewProxy.h"
 
 #include <QAbstractItemView>
 #include <QDynamicPropertyChangeEvent>
 #include <QEvent>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QIcon>
 #include <QItemSelection>
 #include <QItemSelectionModel>
 #include <QLabel>
 #include <QModelIndex>
 #include <QPushButton>
+#include <QPersistentModelIndex>
 #include <QRegularExpression>
 #include <QScopedValueRollback>
 #include <QStandardItem>
 #include <QStandardItemModel>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include <algorithm>
 
 namespace
 {
-constexpr int kColIndex      = 0;
-constexpr int kColName       = 1;
-constexpr int kColPosition   = 2;
-constexpr int kColFocalPoint = 3;
-constexpr int kColViewUp     = 4;
-constexpr int kColLens       = 5;
+constexpr int kColVisibility = 0;
+constexpr int kColIndex      = 1;
+constexpr int kColName       = 2;
+constexpr int kColPosition   = 3;
+constexpr int kColFocalPoint = 4;
+constexpr int kColViewUp     = 5;
+constexpr int kColLens       = 6;
+constexpr int kColApply      = 7;
 
 constexpr int kRolePosition   = Qt::UserRole;
 constexpr int kRoleFocalPoint = Qt::UserRole + 1;
 constexpr int kRoleViewUp     = Qt::UserRole + 2;
 constexpr int kRoleLens       = Qt::UserRole + 3;
+constexpr int kRoleVisible    = Qt::UserRole + 4;
+
+QIcon EyeIcon(bool visible)
+{
+  return QIcon(visible ? QStringLiteral(":/pqWidgets/Icons/pqEyeball.svg")
+                       : QStringLiteral(":/pqWidgets/Icons/pqEyeballClosed.svg"));
+}
 
 vtkSMProperty* propertyFromGroup(
   vtkSMPropertyGroup* group, vtkSMProxy* proxy, const char* function, const char* fallbackName)
@@ -56,7 +69,7 @@ vtkSMProperty* propertyFromGroup(
 
 QString FormatNumber(double value)
 {
-  return QString::number(value, 'g', 12);
+  return QString::number(value, 'g', 17);
 }
 
 QString FormatVector(const double values[3])
@@ -149,6 +162,10 @@ ViewCamera CameraOfActiveView()
   {
     return out;
   }
+  if (auto* renderProxy = vtkSMRenderViewProxy::SafeDownCast(proxy))
+  {
+    renderProxy->SynchronizeCameraProperties();
+  }
   vtkSMProperty* position   = proxy->GetProperty("CameraPosition");
   vtkSMProperty* focalPoint = proxy->GetProperty("CameraFocalPoint");
   vtkSMProperty* viewUp     = proxy->GetProperty("CameraViewUp");
@@ -191,11 +208,16 @@ pqSHYXCameraAdjustWidget::pqSHYXCameraAdjustWidget(
   vtkSMProxy* smproxy, vtkSMPropertyGroup* smgroup, QWidget* parentObject)
   : Superclass(smproxy, parentObject)
 {
+  const bool landmarks = smproxy && smproxy->GetProperty("CameraVisibilities");
   auto* vbox = new QVBoxLayout(this);
   vbox->setContentsMargins(0, 0, 0, 0);
   vbox->setSpacing(4);
 
   auto* tip = new QLabel(
+    landmarks ? tr("Add captures the active camera and marks its focal point with a sphere. "
+       "Click an eye to show/hide a marker; the header eye toggles all markers. "
+       "Use Properties Apply/Reset for table edits and visibility. "
+       "The button on the right restores that camera immediately, even for hidden markers.") :
     tr("Named camera presets stored in this node, so this branch keeps its own camera instead of a "
        "global view setting. Add captures the active 3D view; Update overwrites the selected row; "
        "Delete removes rows; Apply (or double-click a value cell) moves the active view camera to "
@@ -205,13 +227,14 @@ pqSHYXCameraAdjustWidget::pqSHYXCameraAdjustWidget(
   tip->setStyleSheet(QStringLiteral("color: gray; font-size: 11px;"));
   vbox->addWidget(tip);
 
-  this->Model = new QStandardItemModel(0, 6, this);
+  this->Model = new QStandardItemModel(0, 8, this);
   this->Model->setHeaderData(kColIndex, Qt::Horizontal, tr("#"));
   this->Model->setHeaderData(kColName, Qt::Horizontal, tr("Name"));
   this->Model->setHeaderData(kColPosition, Qt::Horizontal, tr("Position"));
   this->Model->setHeaderData(kColFocalPoint, Qt::Horizontal, tr("Focal Point"));
   this->Model->setHeaderData(kColViewUp, Qt::Horizontal, tr("View Up"));
   this->Model->setHeaderData(kColLens, Qt::Horizontal, tr("Angle / Scale"));
+  this->Model->setHeaderData(kColApply, Qt::Horizontal, tr("Apply"));
 
   this->View = new pqTreeView(this);
   this->View->setObjectName("SHYXCameraAdjustTable");
@@ -229,13 +252,24 @@ pqSHYXCameraAdjustWidget::pqSHYXCameraAdjustWidget(
 
   auto* header = this->View->header();
   header->setHighlightSections(false);
+  header->setSectionResizeMode(kColVisibility, QHeaderView::ResizeToContents);
   header->setSectionResizeMode(kColIndex, QHeaderView::ResizeToContents);
   header->setSectionResizeMode(kColName, QHeaderView::Stretch);
   header->setSectionResizeMode(kColPosition, QHeaderView::ResizeToContents);
   header->setSectionResizeMode(kColFocalPoint, QHeaderView::ResizeToContents);
   header->setSectionResizeMode(kColViewUp, QHeaderView::ResizeToContents);
   header->setSectionResizeMode(kColLens, QHeaderView::ResizeToContents);
+  header->setSectionResizeMode(kColApply, QHeaderView::ResizeToContents);
   header->setStretchLastSection(false);
+  this->View->setColumnHidden(kColVisibility, !landmarks);
+  // Keep the per-row action visible in a normal-width Properties panel.
+  if (landmarks)
+  {
+    for (int column : { kColIndex, kColPosition, kColViewUp, kColLens })
+    {
+      this->View->setColumnHidden(column, true);
+    }
+  }
   vbox->addWidget(this->View, 1);
 
   auto* buttonRow = new QHBoxLayout();
@@ -274,6 +308,32 @@ pqSHYXCameraAdjustWidget::pqSHYXCameraAdjustWidget(
     this->Model, &QStandardItemModel::itemChanged, this, &pqSHYXCameraAdjustWidget::onItemChanged);
   QObject::connect(
     this->View, &pqTreeView::doubleClicked, this, &pqSHYXCameraAdjustWidget::onRowDoubleClicked);
+  QObject::connect(this->View, &pqTreeView::clicked, this, [this](const QModelIndex& index) {
+    if (index.column() == kColVisibility)
+    {
+      this->toggleVisibility(index.row());
+    }
+  });
+  header->setSectionsClickable(true);
+  QObject::connect(header, &QHeaderView::sectionClicked, this, [this](int column) {
+    if (column == kColVisibility && !this->VisibilitiesPropertyName.isEmpty())
+    {
+      const auto rows = this->collectRows();
+      const bool visible = !std::all_of(rows.begin(), rows.end(),
+        [](const CameraRow& row) { return row.Visible; });
+      {
+        QScopedValueRollback<bool> guard(this->UpdatingFromProperty, true);
+        for (int row = 0; row < this->Model->rowCount(); ++row)
+        {
+          auto* item = this->Model->item(row, kColVisibility);
+          item->setData(visible, kRoleVisible);
+          item->setIcon(EyeIcon(visible));
+        }
+      }
+      this->updateVisibilityHeader();
+      this->writeBackProperty();
+    }
+  });
 
   vtkSMProperty* namesProp = propertyFromGroup(smgroup, smproxy, "Names", "CameraNames");
   if (namesProp)
@@ -319,6 +379,12 @@ pqSHYXCameraAdjustWidget::pqSHYXCameraAdjustWidget(
   }
 
   this->setChangeAvailableAsChangeFinished(true);
+  if (auto* prop = propertyFromGroup(smgroup, smproxy, "Visibilities", "CameraVisibilities"))
+  {
+    this->VisibilitiesPropertyName = QString::fromUtf8(smproxy->GetPropertyName(prop));
+    this->addPropertyLink(this, this->VisibilitiesPropertyName.toUtf8().constData(),
+      SIGNAL(camerasChanged()), prop);
+  }
   this->rebuildFromProperty();
 }
 
@@ -334,7 +400,7 @@ bool pqSHYXCameraAdjustWidget::event(QEvent* e)
     const QString name = QString::fromLatin1(devt->propertyName());
     if (name == this->NamesPropertyName || name == this->PositionsPropertyName ||
       name == this->FocalPointsPropertyName || name == this->ViewUpsPropertyName ||
-      name == this->LensPropertyName)
+      name == this->LensPropertyName || name == this->VisibilitiesPropertyName)
     {
       this->rebuildFromProperty();
       return true;
@@ -382,6 +448,7 @@ void pqSHYXCameraAdjustWidget::rebuildFromProperty()
   const QStringList focals    = this->linesFromProperty(this->FocalPointsPropertyName);
   const QStringList ups       = this->linesFromProperty(this->ViewUpsPropertyName);
   const QStringList lenses    = this->linesFromProperty(this->LensPropertyName);
+  const QStringList visible   = this->linesFromProperty(this->VisibilitiesPropertyName);
 
   int n = static_cast<int>(names.size());
   n     = std::max(n, static_cast<int>(positions.size()));
@@ -394,6 +461,7 @@ void pqSHYXCameraAdjustWidget::rebuildFromProperty()
   for (int i = 0; i < n; ++i)
   {
     CameraRow row;
+    row.Visible = i >= visible.size() || visible[i].trimmed() != QLatin1String("0");
     if (i < names.size())
     {
       row.Name = names[i];
@@ -427,6 +495,11 @@ void pqSHYXCameraAdjustWidget::rebuildRows(const QList<CameraRow>& rows)
   for (int i = 0; i < rows.size(); ++i)
   {
     const CameraRow& row       = rows[i];
+    auto* visibilityItem = new QStandardItem();
+    visibilityItem->setEditable(false);
+    visibilityItem->setData(row.Visible, kRoleVisible);
+    visibilityItem->setIcon(EyeIcon(row.Visible));
+    visibilityItem->setToolTip(tr("Show/hide this focal-point marker (Properties Apply/Reset)"));
     auto*            indexItem = new QStandardItem(QString::number(i));
     indexItem->setEditable(false);
     indexItem->setData(FormatVector(row.Position), kRolePosition);
@@ -448,8 +521,26 @@ void pqSHYXCameraAdjustWidget::rebuildRows(const QList<CameraRow>& rows)
     auto* lensItem =
       new QStandardItem(DisplayLens(row.ViewAngle, row.ParallelScale, row.ParallelProjection));
     lensItem->setEditable(false);
-    this->Model->appendRow({ indexItem, nameItem, positionItem, focalItem, upItem, lensItem });
+    auto* applyItem = new QStandardItem();
+    applyItem->setEditable(false);
+    this->Model->appendRow(
+      { visibilityItem, indexItem, nameItem, positionItem, focalItem, upItem, lensItem, applyItem });
+    const QPersistentModelIndex rowIndex(this->Model->index(i, kColName));
+    auto* button = new QToolButton(this->View);
+    button->setText(tr("Apply"));
+    button->setAutoRaise(true);
+    button->setToolTip(tr("Restore this camera preset in the active 3D view"));
+    button->setFocusPolicy(Qt::NoFocus);
+    this->View->setIndexWidget(this->Model->index(i, kColApply), button);
+    QObject::connect(button, &QToolButton::clicked, this, [this, rowIndex]() {
+      if (rowIndex.isValid())
+      {
+        this->View->setCurrentIndex(rowIndex);
+        this->applyRow(rowIndex.row());
+      }
+    });
   }
+  this->updateVisibilityHeader();
 }
 
 //-----------------------------------------------------------------------------
@@ -461,6 +552,7 @@ QList<pqSHYXCameraAdjustWidget::CameraRow> pqSHYXCameraAdjustWidget::collectRows
   for (int r = 0; r < n; ++r)
   {
     CameraRow row;
+    row.Visible = this->Model->item(r, kColVisibility)->data(kRoleVisible).toBool();
     if (auto* nameItem = this->Model->item(r, kColName))
     {
       row.Name = nameItem->text();
@@ -488,6 +580,7 @@ void pqSHYXCameraAdjustWidget::writeBackProperty()
   QStringList                focals;
   QStringList                ups;
   QStringList                lenses;
+  QStringList                visible;
   names.reserve(rows.size());
   positions.reserve(rows.size());
   focals.reserve(rows.size());
@@ -500,6 +593,7 @@ void pqSHYXCameraAdjustWidget::writeBackProperty()
     focals << FormatVector(row.FocalPoint);
     ups << FormatVector(row.ViewUp);
     lenses << FormatLens(row.ViewAngle, row.ParallelScale, row.ParallelProjection);
+    visible << (row.Visible ? QStringLiteral("1") : QStringLiteral("0"));
   }
   if (!this->NamesPropertyName.isEmpty())
   {
@@ -522,6 +616,11 @@ void pqSHYXCameraAdjustWidget::writeBackProperty()
   if (!this->LensPropertyName.isEmpty())
   {
     this->setProperty(this->LensPropertyName.toUtf8().constData(), lenses.join(QLatin1Char('\n')));
+  }
+  if (!this->VisibilitiesPropertyName.isEmpty())
+  {
+    this->setProperty(
+      this->VisibilitiesPropertyName.toUtf8().constData(), visible.join(QLatin1Char('\n')));
   }
   if (this->Applying)
   {
@@ -558,6 +657,39 @@ int pqSHYXCameraAdjustWidget::selectedRow() const
   }
   const QModelIndexList indexes = this->View->selectionModel()->selectedIndexes();
   return indexes.isEmpty() ? -1 : indexes.first().row();
+}
+
+//-----------------------------------------------------------------------------
+void pqSHYXCameraAdjustWidget::updateVisibilityHeader()
+{
+  const auto rows = this->collectRows();
+  const bool anyVisible = std::any_of(rows.begin(), rows.end(),
+    [](const CameraRow& row) { return row.Visible; });
+  const bool allVisible = std::all_of(rows.begin(), rows.end(),
+    [](const CameraRow& row) { return row.Visible; });
+  this->Model->setHeaderData(kColVisibility, Qt::Horizontal, EyeIcon(anyVisible), Qt::DecorationRole);
+  this->Model->setHeaderData(kColVisibility, Qt::Horizontal,
+    allVisible ? tr("Hide all markers") : tr("Show all markers"), Qt::ToolTipRole);
+}
+
+//-----------------------------------------------------------------------------
+void pqSHYXCameraAdjustWidget::toggleVisibility(int row)
+{
+  if (this->VisibilitiesPropertyName.isEmpty())
+  {
+    return;
+  }
+  if (auto* item = this->Model->item(row, kColVisibility))
+  {
+    {
+      QScopedValueRollback<bool> guard(this->UpdatingFromProperty, true);
+      const bool visible = !item->data(kRoleVisible).toBool();
+      item->setData(visible, kRoleVisible);
+      item->setIcon(EyeIcon(visible));
+    }
+    this->updateVisibilityHeader();
+    this->writeBackProperty();
+  }
 }
 
 //-----------------------------------------------------------------------------
@@ -634,6 +766,10 @@ bool pqSHYXCameraAdjustWidget::applyCamera(const CameraRow& row, QString& error)
   vtkSMPropertyHelper(camera.Position).Set(row.Position, 3);
   vtkSMPropertyHelper(camera.FocalPoint).Set(row.FocalPoint, 3);
   vtkSMPropertyHelper(camera.ViewUp).Set(row.ViewUp, 3);
+  if (auto* center = camera.Proxy->GetProperty("CenterOfRotation"))
+  {
+    vtkSMPropertyHelper(center).Set(row.FocalPoint, 3);
+  }
   if (camera.ViewAngle)
   {
     vtkSMPropertyHelper(camera.ViewAngle).Set(row.ViewAngle);
@@ -707,6 +843,7 @@ void pqSHYXCameraAdjustWidget::onUpdateSelected()
     return;
   }
   updated.Name = name;
+  updated.Visible = rows[row].Visible;
   rows[row]    = updated;
   this->rebuildRows(rows);
   this->writeBackProperty();
@@ -759,7 +896,12 @@ void pqSHYXCameraAdjustWidget::onRemoveSelected()
 //-----------------------------------------------------------------------------
 void pqSHYXCameraAdjustWidget::onApplySelected()
 {
-  const int row = this->selectedRow();
+  this->applyRow(this->selectedRow());
+}
+
+//-----------------------------------------------------------------------------
+void pqSHYXCameraAdjustWidget::applyRow(int row)
+{
   if (row < 0)
   {
     this->setStatus(tr("Select a row to apply to the active 3D view."), true);
@@ -787,10 +929,14 @@ void pqSHYXCameraAdjustWidget::onApplySelected()
 //-----------------------------------------------------------------------------
 void pqSHYXCameraAdjustWidget::onRowDoubleClicked(const QModelIndex& index)
 {
-  // Double-clicking the Name cell is how the name is edited; every other cell applies.
-  if (index.isValid() && index.column() == kColName)
+  // Names edit and eyes toggle visibility; only value cells apply a camera on double-click.
+  if (index.isValid() && (index.column() == kColName || index.column() == kColVisibility ||
+      index.column() == kColApply))
   {
     return;
   }
-  this->onApplySelected();
+  if (index.isValid())
+  {
+    this->applyRow(index.row());
+  }
 }

@@ -8,19 +8,20 @@
         Input: overlapping centerline polylines (LINE / POLY_LINE) with a point-data radius array
         (default **MaximumInscribedSphereRadius**). No vessel surface. One output port.
 
-        Three independent steps. All off: passthrough (shallow copy of the input).
+        Three processing switches; Merge runs only when Extract is on.
+        All off: passthrough (shallow copy of the input).
 
         **Extract branches**: vtkvmtkCenterlineBranchExtractor. Output is overlapping tracts with
         CenterlineIds / TractIds / GroupIds / Blanking. This is the slow pairwise tube test; the
         result is cached so toggling Merge or Reconstruct does not re-extract unless the input
-        centerlines or radius array change.
+        centerline geometry, radius array, or Split by shared endpoints changes.
 
         **Merge centerlines**: shown only when Extract is on. vtkvmtkMergeCenterlines on the
         extracted tracts. MergeBlanked (default on) shares bifurcation vertices.
 
         **Split by shared endpoints** (default on): partition input polylines whose endpoints
-        lie within max(radius) of each other, then extract and merge each cluster. Extra
-        Appended paths that tube-overlap several inlet groups no longer glue distant branches.
+        lie within max(radius) of each other, then extract and merge each cluster. This
+        geometric grouping is transitive: nearby endpoints or bridging paths can join groups.
         One shared-inlet set stays a single cluster (same as the old path).
 
         **Reconstruct surface**: vtkvmtkPolyBallModeller (polyball line) + isosurface
@@ -80,7 +81,8 @@
         <Documentation>
           vtkvmtkCenterlineBranchExtractor: split overlapping source–target paths into tracts and
           write GroupIds / CenterlineIds / TractIds / Blanking. Merge options appear only when this
-          is on. The tract polydata is cached until the input or radius array changes. All steps
+          is on. The tract polydata is cached until the input geometry, radius array, or
+          Split by shared endpoints changes. All steps
           off: passthrough.
         </Documentation>
       </IntVectorProperty>
@@ -142,8 +144,8 @@
         <BooleanDomain name="bool"/>
         <Documentation>
           Partition input polylines by endpoints closer than max(radius), then extract and
-          merge each cluster. Keeps extra overlapping paths from joining unrelated inlet
-          groups. Off: one extractor/merger on the whole input (VMTK's single-tree assumption).
+          merge each cluster. This is a transitive geometric proximity rule, not an opening-identity
+          test. Off: one extractor/merger on the whole input (VMTK's single-tree assumption).
         </Documentation>
         <Hints>
           <PropertyWidgetDecorator type="GenericDecorator"

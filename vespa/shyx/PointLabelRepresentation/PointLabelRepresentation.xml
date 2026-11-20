@@ -7,9 +7,9 @@
                          base_proxyname="SurfaceRepresentation">
       <Documentation>
         Renders the surface like the standard Surface representation, with optional text labels at
-        points. Choose a point-data array; values are converted to strings (vtkLabeledDataMapper
-        rules). By default labels are depth-tested (occluded by geometry) and blend with translucent
-        objects; disable occlusion to draw them as an always-on-top overlay.
+        points. Choose a point-data array; values are converted to strings by vtkFastLabeledDataMapper.
+        By default labels are drawn as an always-on-top overlay. Enable occlusion to depth-test
+        them against geometry and blend with translucent objects.
       </Documentation>
 
       <IntVectorProperty name="ShowPointLabels"

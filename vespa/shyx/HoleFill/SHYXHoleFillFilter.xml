@@ -3,14 +3,19 @@
     <SourceProxy name="SHYXHoleFillFilter"
                  class="vtkSHYXHoleFillFilter"
                  label="SHYX Hole Fill (CGAL)">
-      <Documentation short_help="SHYX Hole Fill (CGAL): Fill holes (or a selected patch) on a surface using CGAL PMP.">
-        Fills mesh boundary cycles with CGAL triangulate_refine_and_fair_hole. By default runs the
-        same polygon-soup cleanup as SHYX Mesh Checker (orient_polygon_soup + repair_polygon_soup)
-        so duplicate vertices on a hole rim become a fillable cycle; without that, filling the raw
-        mesh is often a silent no-op. Accepts any vtkDataSet; non-PolyData inputs are converted to a
-        surface with vtkGeometryFilter first. Optional Selection removes triangles or points first
-        (applied before soup repair). Creating the filter copies the Input's active selection into
-        the Selection widget. Output is the repaired surface plus new fill triangles.
+      <Documentation short_help="Fill all surface holes, or choose openings with the optional table.">
+        With both optional checkboxes off, Apply fills all boundary openings.
+        With only Remove selection checked, only the selected region is removed and filled; existing openings are preserved and no global opening list is discovered. With both checked, removal precedes list discovery and selective filling. Checking it copies
+        the active selection; Reset and state loading preserve the saved snapshot.
+        Detect all openings enables fine-grained control: checking it immediately previews an
+        area-sorted list without Apply; Apply then fills only checked rows. With the option off,
+        all openings are filled if Remove selection is also off; with Remove selection on only its region is repaired. Saved row checks are ignored without changing them.
+        Fairing Continuity is always visible and controls every filled patch (C0/C1/C2).
+        Refresh openings forces read-only rediscovery, preserving unchanged-rim checks. Locate
+        faces and fits an opening without executing the filter. Consistent triangles use exact
+        VTK welding and cached topology with local CGAL filling and three support rings;
+        ambiguous topology falls back to full CGAL polygon-soup repair. Attributes are not
+        interpolated onto new patches.
       </Documentation>
 
       <InputProperty name="Input" command="SetInputConnection">
@@ -23,8 +28,14 @@
         </DataTypeDomain>
       </InputProperty>
 
+      <IntVectorProperty name="UseSelection" command="SetUseSelection"
+                         label="Remove selection" number_of_elements="1" default_values="0">
+        <BooleanDomain name="bool"/>
+        <Documentation>Optional removal stage before filling. When checked, remove selected cells/points first; when off, ignore the stored selection. With Detect all openings off, remove and fill only the selected region, preserving existing openings; an empty selection is a no-op. With detection on, remove first and fill only checked openings. Checking this box copies the current active selection; Reset and state loading do not recopy. Scripts set Selection explicitly.</Documentation>
+      </IntVectorProperty>
+
       <InputProperty command="SetSourceConnection"
-                     name="Selection">
+                     name="Selection" null_on_empty="1">
         <ProxyGroupDomain name="groups">
           <Group name="sources"/>
           <Group name="filters"/>
@@ -40,6 +51,17 @@
         </Hints>
       </InputProperty>
 
+      <PropertyGroup label="" panel_widget="shyx_hole_fill_selection">
+        <Property name="UseSelection"/>
+        <Property name="Selection"/>
+      </PropertyGroup>
+
+      <IntVectorProperty name="EnableOpeningSelection" command="SetEnableOpeningSelection"
+                         label="Detect all openings" number_of_elements="1" default_values="0">
+        <BooleanDomain name="bool"/>
+        <Documentation>Enable fine-grained opening choices. Checking previews all boundary loops immediately with pending settings, without applying or changing the output. Apply fills only checked rows; no checks means no filling. When off (default), Apply fills every opening if Remove selection is off; if Remove selection is on, only repair that selected region without discovering other openings. Stored row choices are preserved for re-enabling. Refresh openings forces preview recomputation.</Documentation>
+      </IntVectorProperty>
+
       <IntVectorProperty command="SetRepairPolygonSoup"
                          name="RepairPolygonSoup"
                          label="Repair polygon soup first"
@@ -48,13 +70,52 @@
                          animateable="0">
         <BooleanDomain name="bool"/>
         <Documentation>
-          Default on. Same as Mesh Checker: orient_polygon_soup then repair_polygon_soup (weld
-          duplicates, drop degenerate/duplicate faces), then polygon_soup_to_polygon_mesh, then fill
-          every boundary cycle. Turn off to pass the raw surface to vtkCGALPatchFilling (Euler
+          Default on. Consistent triangle meshes use exact VTK welding and validated local CGAL filling. Ambiguous topology uses the same cleanup as Mesh Checker: orient_polygon_soup then repair_polygon_soup (merge
+          exactly duplicate points, simplify polygons and remove invalid/duplicate polygons and
+          isolated points), then polygon_soup_to_polygon_mesh, then fill
+          the checked boundary cycles. Turn off to build the raw CGAL surface (Euler
           add_face); duplicate vertices around a hole then often produce no fill and no error.
         </Documentation>
+
       </IntVectorProperty>
 
+      <IntVectorProperty name="DetectOpeningsOnly" command="SetDetectOpeningsOnly"
+                         number_of_elements="1" default_values="0" is_internal="1" panel_visibility="never">
+        <BooleanDomain name="bool"/>
+        <Documentation>Internal metadata-only probe. Uses parallel VTK boundary detection for consistent triangle meshes, falling back to the original CGAL repair for ambiguous topology. Never fills or exports a surface.</Documentation>
+      </IntVectorProperty>
+      <IntVectorProperty name="OpeningDetectionRevision" command="SetOpeningDetectionRevision"
+                         number_of_elements="1" default_values="0" is_internal="1" panel_visibility="never"/>
+      <IntVectorProperty name="OpeningDetectionRuns" command="GetOpeningDetectionRuns"
+                         information_only="1" number_of_elements="1" default_values="0" panel_visibility="never"/>
+      <StringVectorProperty name="OpeningDetectionPath" command="GetOpeningDetectionPath"
+                            information_only="1" number_of_elements="1" panel_visibility="never"/>
+      <IntVectorProperty name="LocalFillFaces" command="GetLocalFillFaces"
+                         information_only="1" number_of_elements="1" default_values="0" panel_visibility="never"/>
+      <IntVectorProperty name="FillPreparationRuns" command="GetFillPreparationRuns"
+                         information_only="1" number_of_elements="1" default_values="0" panel_visibility="never"/>
+      <StringVectorProperty name="FillExecutionPath" command="GetFillExecutionPath"
+                            information_only="1" number_of_elements="1" panel_visibility="never"/>
+      <StringVectorProperty name="OpeningInfo" command="GetOpeningSelection"
+                            information_only="1" number_of_elements_per_command="2"
+                            si_class="vtkSIDataArraySelectionProperty"/>
+      <StringVectorProperty name="OpeningMetadata" command="GetOpeningMetadata"
+                            information_only="1" number_of_elements="1" panel_visibility="never">
+        <Documentation>Last-execution input rims, including filled ones: opening key, tab, projected area, vertex count, rim center xyz, outward normal xyz, bounding radius. Area is the magnitude of the oriented area vector, in squared input units.</Documentation>
+      </StringVectorProperty>
+      <IntVectorProperty name="OpeningListRevision" command="GetOpeningListRevision"
+                         information_only="1" number_of_elements="1" default_values="0" panel_visibility="never"/>
+      <StringVectorProperty name="OpeningStatus" label="Fill openings" command="GetOpeningSelection"
+                            information_property="OpeningInfo" number_of_elements_per_command="2"
+                            element_types="2 0" repeat_command="1" si_class="vtkSIDataArraySelectionProperty">
+        <ArraySelectionDomain name="array_list">
+          <RequiredProperties>
+            <Property name="OpeningInfo" function="ArrayList"/>
+            <Property name="OpeningListRevision" function="OpeningRevision"/>
+          </RequiredProperties>
+        </ArraySelectionDomain>
+        <Documentation>Check Detect all openings to discover openings immediately, without Apply. Refresh openings forces rediscovery with current pending settings without Apply, retaining checks only for unchanged rims. Check rims to fill, then Apply once. Default order is projected area descending; click an area header to reverse it. Selection is keyed by rim geometry, independently of table order. Uncheck all to return to detection only. Zoom to Data faces and fits a rim without rerunning hole filling.</Documentation>
+      </StringVectorProperty>
       <IntVectorProperty command="SetFairingContinuity"
                          name="FairingContinuity"
                          label="Fairing Continuity"
@@ -63,10 +124,18 @@
                          animateable="0">
         <IntRangeDomain name="range" min="0" max="2"/>
         <Documentation>
-          Tangential continuity of the filled patch: 0 = C0 / planar-style filling, 1 = C1, 2 = C2 (CGAL
-          fairing_continuity).
+          Always visible, independently of Remove selection, Detect all openings and row checks.
+          Boundary continuity of the filled patch: 0 = C0 (no tangent-continuity constraint),
+          1 = C1, 2 = C2 (CGAL fairing_continuity). C0 does not guarantee a planar patch.
         </Documentation>
+
       </IntVectorProperty>
+
+      <PropertyGroup label="" panel_widget="shyx_hole_fill_openings">
+        <Property name="EnableOpeningSelection"/>
+        <Property name="OpeningStatus" function="Openings"/>
+        <Property name="FairingContinuity"/>
+      </PropertyGroup>
 
       <Hints>
         <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Hole_Fill.svg"/>

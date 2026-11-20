@@ -164,7 +164,7 @@ void pqSHYXAnimatedStreamlineTimingWidget::refresh()
                      .arg(QString::number(phasePerFrame, 'g', 3));
     if (!whole)
     {
-      text += tr("  - not a whole number: an exported sequence will not loop seamlessly");
+      text += tr("  - fractional frames per cycle: choose an export frame count covering whole cycles");
     }
     text += locked
       ? tr("\nPreview locked to %1 fps: the animation runs at the speed of the exported sequence")

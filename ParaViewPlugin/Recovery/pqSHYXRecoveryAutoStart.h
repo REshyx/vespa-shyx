@@ -9,9 +9,10 @@ class QMenu;
 
 /**
  * Adds File -> Recovery, a submenu listing *.pvsm files in the OS temp folder
- * (newest first). %TEMP%/shyx_checkpoint.pvsm (kept up to date by
- * pqSHYXCheckpointAutoStart) can be reloaded with one click instead of going
- * through File -> Load State.
+ * (newest first). Each ParaView process has its own automatic checkpoint
+ * (pqSHYXCheckpointAutoStart), which can be reloaded with one click instead of
+ * going through File -> Load State. The current process's file is labeled.
+ * Clear (after Refresh) deletes all .pvsm files in that temp folder.
  *
  * Client-side only: no Server Manager proxy, no VTK module.
  */
@@ -30,6 +31,7 @@ public:
 private Q_SLOTS:
   void installMenu();
   void refreshMenu();
+  void clearStates();
 
 private:
   Q_DISABLE_COPY(pqSHYXRecoveryAutoStart)

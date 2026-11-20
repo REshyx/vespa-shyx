@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.8)
+cmake_minimum_required(VERSION 3.20)
 project(vespa VERSION 0.2.0)
 
 ## Testing
@@ -42,7 +42,7 @@ if(ParaView_DIR MATCHES "tbb")
 else()
   set(VESPA_USE_SMP_DEFAULT OFF)
 endif()
-option(VESPA_USE_SMP "Use VTK SMP in DensityBasedSampler (disable if plugin crashes with official ParaView)" ${VESPA_USE_SMP_DEFAULT})
+option(VESPA_USE_SMP "Use VTK SMP in supported filters, including remesh ICC and DensityBasedSampler (disable for incompatible ParaView builds)" ${VESPA_USE_SMP_DEFAULT})
 
 option(VESPA_USE_CGAL "Build CGAL-backed modules (vespa/vespa, Algorithm helpers, SHYX filters that DEPENDS CGAL)" ON)
 option(VESPA_USE_VMTK "Build SHYX VMTK-backed modules (centerlines, Centerline Merge, Image AntiAlias; VMTK must match ParaView VTK)" ON)
@@ -95,7 +95,7 @@ endif()
 # TetGen library for tetrahedral meshing (SHYX TetGen filter)
 add_subdirectory(${CMAKE_SOURCE_DIR}/TetGen-1.6.0 ${CMAKE_BINARY_DIR}/TetGen-1.6.0)
 message(STATUS "TetGen: enabled for SHYX surface-to-volume meshing")
-# tet must be in export set since vtkCGALPMP (exported) links to it
+# tet must be in the export set because the exported vtkSHYXTetGen module links to it
 install(TARGETS tet EXPORT vespa
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
   COMPONENT development

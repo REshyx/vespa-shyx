@@ -24,7 +24,8 @@ class vtkSMStringVectorProperty;
 /**
  * Editable block-name table for vtkSHYXDataSetToPartitionedCollection.
  *
- * The widget stores names in a hidden newline-separated StringVectorProperty. Side-set rows are
+ * The widget stores names in a newline-separated StringVectorProperty used as the visible
+ * property-group anchor (the table replaces the raw string editor). Side-set rows are
  * editable; paired node-set rows mirror the side name with a "node_" prefix. The filter applies
  * those names to both vtkCompositeDataSet::NAME() metadata and the IOSS vtkDataAssembly labels
  * during RequestData.

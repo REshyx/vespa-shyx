@@ -56,7 +56,7 @@ public:
   vtkGetMacro(Randomize, bool);
   vtkBooleanMacro(Randomize, bool);
 
-  /** Random phase spread in pulse cycles; only the fractional phase matters (>=1 is fully random). */
+  /** Random phase spread in pulse cycles; 1 spans a full cycle and larger values span multiple cycles. */
   vtkSetMacro(RandomizeScale, double);
   vtkGetMacro(RandomizeScale, double);
 

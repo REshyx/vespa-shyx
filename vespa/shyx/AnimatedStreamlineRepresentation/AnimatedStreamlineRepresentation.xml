@@ -28,7 +28,9 @@
           (a slow frame jumps further than a fast one) and the same frame is not reproducible.
           Render frames: shader time is frameCounter / Frame rate and the counter grows by one for
           every rendered frame, so Save Animation or per-frame Save Screenshot sequences advance by
-          a fixed step per image. Switching to Render frames resets the counter to 0.
+          a fixed step per render call. Switching to Render frames resets the counter to 0;
+          the next animated render increments it to 1 before shader use. Extra interactive
+          renders also advance the counter, independently of animation time steps.
         </Documentation>
         <EnumerationDomain name="enum">
           <Entry text="Real time (wall clock)" value="0" />
@@ -84,8 +86,8 @@
                          number_of_elements="1">
         <Documentation>
           Render-frame counter read by the shader in Render frames mode. It grows by one per
-          rendered frame (only while Animate is on); set it back to 0 (or any other frame) to seek
-          to a known phase. The panel value is only refreshed when the property is updated, so it
+          rendered frame (only while Animate is on), before shader use. Setting N makes the next
+          animated render use N+1; reset to 0 to restart from a known phase. The panel value is only refreshed when the property is updated, so it
           may lag behind the live counter.
         </Documentation>
         <IntRangeDomain name="range" min="0" max="2000000000" />
@@ -107,7 +109,7 @@
                             panel_widget="shyx_animated_streamline_timing">
         <Documentation>
           Read-only, informational: how many rendered frames one pulse cycle takes.
-          Frames per cycle = Frame rate / Time scale (with a uniform animCoordy = 1), i.e. the
+          Frames per cycle = Frame rate / abs(Time scale) (with a uniform animCoordy = 1), i.e. the
           phase advances by Time scale / (Frame rate x animCoordy) per rendered frame. Time scale
           = 0 has no cycle, and an Animation coordinate Y array makes the period per point, so the
           panel then reports that instead of a single number. Render frames mode only; in Real
@@ -172,8 +174,8 @@
           Break the layered/sheet-like advance seen when the streamline seed points lie on a line
           or a plane: every connected streamline (polyline, or the tube built around it) gets its
           own random pulse phase, so neighbouring lines no longer pulse in lockstep.
-          Needs Animation coordinate X to exist on the input (tcoord.x path); the arc-length
-          fallback is not randomized. Off by default.
+          Needs Animation coordinate X to exist on the input (tcoord.x path); the fallback
+          based on distance from the model origin is not randomized. Off by default.
         </Documentation>
         <BooleanDomain name="bool" />
       </IntVectorProperty>
@@ -185,8 +187,8 @@
         <Documentation>
           Random phase spread in pulse cycles (multiplier on the per-streamline random number).
           0 disables the offset, 1 gives each streamline a uniform offset over one full pulse
-          period (fully de-synchronized). Larger values look the same because only the fractional
-          phase matters.
+          period. Larger values span multiple cycles; only the fractional phase is used,
+          but the resulting pattern can still change.
         </Documentation>
         <DoubleRangeDomain name="range" min="0" max="4" />
       </DoubleVectorProperty>

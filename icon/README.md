@@ -19,7 +19,9 @@ SHYX 菜单和视图工具使用独立的透明 SVG（`viewBox="0 0 24 24"`）�
 
 在下表登记临时使用者，并在 `vespa/INVENTORY.md` 的图标列标记「默认 SVG（待设计）」。
 
-当前临时使用清单为空。后续登记时记录节点名、模块 XML 路径及待设计的功能要点。
+| 节点 | 模块 XML | 待设计功能要点 |
+|------|----------|----------------|
+| SHYX Camera Landmarks | `vespa/shyx/CameraAdjust/SHYXCameraLandmarks.xml` | 焦点小球标记、相机预设记录与快速恢复 |
 
 ### 替换为专属图标
 

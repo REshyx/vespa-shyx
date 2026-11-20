@@ -4,13 +4,25 @@
     <SourceProxy class="vtkSHYXRemeshWithEndpoint"
                  label="SHYX Remesh With Endpoint"
                  name="SHYXRemeshWithEndpoint">
-      <Documentation short_help="SHYX Remesh With Endpoint: Optional EndpointIndex &lt; 0 cull, then Vespa ICC remesh; optional hole fill + cap remesh.">
-        Optionally cull by an endpoint marker array (first component &lt; 0), then remesh the wall with
+      <Documentation short_help="SHYX Remesh With Endpoint: Optional negative endpoint-marker cull, then Vespa ICC remesh; optional hole fill + cap remesh.">
+        Optionally cull by an endpoint marker array (first component in [-1e200, -1e-9], inclusive), then remesh the wall with
         Vespa ICC sizing. **Enable endpoint cull** is ON by default with array **EndpointIndex**; if
-        that array is missing, cull is skipped and the whole surface is treated as wall. With wall
-        remesh ON, open boundary loops can be filled and the filled patches remeshed (Enable cap remesh).
-        Filled caps are re-tagged on cell-data **EndpointIndex** (1-based, largest patch first); the wall stays -1.
+        that array is missing, cull is skipped and the whole surface is treated as wall.
+        Wall and cap remesh are independent. Enable cap remesh fills and remeshes every open
+        boundary loop, including when wall remesh is OFF; in that mode the extracted wall and
+        seam vertices are fixed. Existing tagged caps are removed by endpoint cull before rebuilding.
+        Filled caps are re-tagged on cell-data **EndpointIndex** (1-based, largest patch first).
+        Wall values normally stay negative; existing/interpolated values are retained when present,
+        and missing values initialize to -1.
         **Enable endpoint cull** only chooses the input wall; the output array is always named EndpointIndex.
+        The histogram uses a background, histogram-only preview with cached input conversion and raw ICC.
+        ICC uses the host VTK SMP backend when available. With Cap protect constraints ON, caps are
+        remeshed on independent local meshes with fixed seam vertices, then stitched back and tagged.
+        CGAL topology changes within each mesh remain sequential.
+        VESPA_LOG_ENABLED=1 enables diagnostic file logs (default off). Phase timings in milliseconds
+        append to remesh.log in the shared UTC-time/PID session directory under VESPA_LOG_DIR
+        (default Windows root: %LOCALAPPDATA%/VESPA/logs). Each computation has a distinct run ID.
+        Legacy VESPA_REMESH_TIMING=1 still enables remesh only unless the new global switch is set.
       </Documentation>
 
       <OutputPort name="Remeshed surface" index="0" id="port0"/>
@@ -36,9 +48,9 @@
                          animateable="0">
         <BooleanDomain name="bool"/>
         <Documentation>
-          When ON (default), keep cells whose endpoint-array first component is strictly negative
-          before remesh. If the chosen array is missing on the input, cull is skipped (whole surface
-          as wall). When OFF, always treat the entire input as wall. Output still writes
+          When ON (default), keep cells whose endpoint-array first component is in
+          [-1e200, -1e-9] (inclusive) before remesh. If the chosen array is missing or the
+          threshold finds no cells, cull falls back to the whole surface as wall. When OFF, always treat the entire input as wall. Output still writes
           cell-data **EndpointIndex** (does not depend on this toggle).
         </Documentation>
       </IntVectorProperty>
@@ -57,8 +69,9 @@
         </ArrayListDomain>
         <Documentation>
           Cell-centered array used when **Enable endpoint cull** is ON (default **EndpointIndex**).
-          **vtkThreshold** keeps cells whose **first component** lies in (-1e200, -1e-9). If the
-          array is not on the input, cull falls back to the full surface (no error).
+          **vtkThreshold** keeps cells whose **first component** lies in [-1e200, -1e-9]
+          (inclusive). If the array is missing or no cells pass, cull falls back to the full
+          surface (no error).
         </Documentation>
         <Hints>
           <ArraySelectionWidget icon_type="cell"/>
@@ -99,7 +112,7 @@
         <BooleanDomain name="bool"/>
         <Documentation>
           When ON (default), after building the wall surface (optional endpoint cull, or the full
-          input), keep only the **largest** triangle-connected surface patch, then clean unused
+          input), keep only the **largest** point-connected surface patch, then clean unused
           vertices (point merging off).
         </Documentation>
       </IntVectorProperty>
@@ -378,10 +391,11 @@
                          animateable="0">
         <BooleanDomain name="bool"/>
         <Documentation>
-          When ON (default), run CGAL isotropic remesh on the extracted wall patch; **Enable cap remesh**
-          and wall iteration settings apply only when this is ON. When OFF, skip remesh and cap;
-          output keeps the extracted geometry and adds point array **VespaSizeGlobal** (ICC target edge
-          length per vertex, same as CGAL `v:vespa_size_global`) for visualization.
+          When ON (default), run CGAL isotropic remesh on the extracted wall patch.
+          Independent of **Enable cap remesh**. When OFF, the extracted wall geometry and
+          connectivity stay fixed, including seam vertices during cap reconstruction/remesh.
+          When both remesh switches are OFF, output the extracted wall with **VespaSizeGlobal**
+          (ICC target edge length per vertex) and length-mismatch diagnostics only.
         </Documentation>
       </IntVectorProperty>
 
@@ -521,10 +535,14 @@
           surface after creation/displacement. Turn OFF to skip projection (wall and cap remesh).
         </Documentation>
         <Hints>
-          <PropertyWidgetDecorator type="GenericDecorator"
-                                   mode="enabled_state"
-                                   property="EnableWallRemesh"
-                                   value="1"/>
+          <PropertyWidgetDecorator type="CompositeDecorator">
+            <Expression type="or">
+              <PropertyWidgetDecorator type="GenericDecorator" mode="enabled_state"
+                                       property="EnableWallRemesh" value="1"/>
+              <PropertyWidgetDecorator type="GenericDecorator" mode="enabled_state"
+                                       property="EnableCapRemesh" value="1"/>
+            </Expression>
+          </PropertyWidgetDecorator>
         </Hints>
       </IntVectorProperty>
 
@@ -546,18 +564,15 @@
                          animateable="0">
         <BooleanDomain name="bool"/>
         <Documentation>
-          When ON (default) and **Enable wall remesh** is ON, after wall remesh each open boundary loop is filled with
-          **triangulate_refine_and_fair_hole** (FairingContinuity = 0, C0 only), then the
-          filled cap patch is isotropic-remeshed with a uniform target edge length.
-          New fill triangles are written to cell-data **EndpointIndex** (or the Endpoint array name):
-          wall = -1, each disconnected cap patch = 1, 2, … ordered by area (largest first).
+          When ON (default), independently of **Enable wall remesh**, each open boundary loop is
+          filled with **triangulate_refine_and_fair_hole** (FairingContinuity = 0, C0 only), then
+          the filled cap patch is isotropic-remeshed with sizing derived from wall edge lengths
+          and Cap expansion ratio. When wall remesh is OFF, wall triangles and seam vertices
+          stay fixed; cap seam protection is always enforced.
+          New fill triangles are written to cell-data **EndpointIndex**:
+          Newly initialized wall values are -1; existing/interpolated wall values are retained.
+          Each disconnected cap patch is tagged 1, 2, … ordered by area (largest first).
         </Documentation>
-        <Hints>
-          <PropertyWidgetDecorator type="GenericDecorator"
-                                   mode="enabled_state"
-                                   property="EnableWallRemesh"
-                                   value="1"/>
-        </Hints>
       </IntVectorProperty>
 
       <DoubleVectorProperty command="SetCapExpansionRatio"
@@ -578,10 +593,6 @@
                                    mode="enabled_state"
                                    property="EnableCapRemesh"
                                    value="1"/>
-          <PropertyWidgetDecorator type="GenericDecorator"
-                                   mode="enabled_state"
-                                   property="EnableWallRemesh"
-                                   value="1"/>
         </Hints>
       </DoubleVectorProperty>
 
@@ -596,10 +607,6 @@
           <PropertyWidgetDecorator type="GenericDecorator"
                                    mode="enabled_state"
                                    property="EnableCapRemesh"
-                                   value="1"/>
-          <PropertyWidgetDecorator type="GenericDecorator"
-                                   mode="enabled_state"
-                                   property="EnableWallRemesh"
                                    value="1"/>
         </Hints>
       </IntVectorProperty>
@@ -616,10 +623,6 @@
                                    mode="enabled_state"
                                    property="EnableCapRemesh"
                                    value="1"/>
-          <PropertyWidgetDecorator type="GenericDecorator"
-                                   mode="enabled_state"
-                                   property="EnableWallRemesh"
-                                   value="1"/>
         </Hints>
       </IntVectorProperty>
 
@@ -635,6 +638,8 @@
           CGAL protect_constraints for the cap remesh (default **ON**). The seam edges between
           the filled cap and the surrounding wall mesh are marked as constrained; with this ON
           they are never split or collapsed, keeping the cap stitched cleanly to the wall.
+          When wall remesh is OFF, seam edges and vertices are always fixed regardless of this
+          setting, so cap-only remesh preserves the extracted wall.
         </Documentation>
         <Hints>
           <PropertyWidgetDecorator type="GenericDecorator"
@@ -667,10 +672,6 @@
           <PropertyWidgetDecorator type="GenericDecorator"
                                    mode="enabled_state"
                                    property="EnableCapRemesh"
-                                   value="1"/>
-          <PropertyWidgetDecorator type="GenericDecorator"
-                                   mode="enabled_state"
-                                   property="EnableWallRemesh"
                                    value="1"/>
         </Hints>
       </IntVectorProperty>

@@ -1,7 +1,7 @@
 NAME
   vtkSHYXDataSetToPartitionedCollection
   DESCRIPTION
-  "Split vtkDataSet into vtkPartitionedDataSetCollection: volume cells (tet/hex/polyhedra), then node_sets/side_sets from first-component <=0 merged + >=1 connectivity split (vtkThreshold BETWEEN) or feature-angle connectivity."
+  "Build a volume/node/side collection with validated first-order Exodus face numbering; explicitly allow unsupported volume topologies only for compatible non-Exodus downstream tools."
 GROUPS
   Vascular
 DEPENDS
@@ -12,3 +12,9 @@ DEPENDS
   VTK::FiltersExtraction
   VTK::FiltersGeometry
   VTK::IOIOSS
+PRIVATE_DEPENDS
+  VTK::ioss
+TEST_DEPENDS
+  VTK::IOXMLParser
+  VTK::ParallelCore
+  vtkSHYXPartitionedCollectionWslSimulation

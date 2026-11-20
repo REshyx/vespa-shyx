@@ -90,7 +90,7 @@ Interior 模式下：
 
 - **Interior points**：球内种子点数，默认 **20**，是**精确值**（不是网格近似）；
 - **Random seed**（Advanced）：同样的点数 + 同样的种子 → 每次 Apply 位置完全一致；改种子就换一套分布；
-- 球的 center / radius 仍然由 3D widget 控制，拖球、拖 handle 都照常；
+- 球心仍可左键拖球体移动；半径通过面板 Radius 或右键拖拽修改，球面不显示独立 handle；
 - 面板底部显示 `Interior sampling: N seed points uniformly inside the ball.`。
 
 Interior 模式与 Surface 模式互斥，切换时另一组控件会灰显/隐藏。
@@ -130,32 +130,34 @@ Interior 模式与 Surface 模式互斥，切换时另一组控件会灰显/隐�
 
 ## Python 示例
 
+参数表列的是 SM 属性名。Python 点属性由 XML label 生成，可能重名（例如球心和矩形中心都叫 `Center`）；脚本使用 `SetPropertyWithName` 按 SM 键设置，避免名称歧义。构造器的流场输入关键字为当前 label 对应的 `FlowField`。
+
 ```python
 from paraview.simple import *
 
-tracer = SHYXInteractiveStreamTracer(Input=volume)
-tracer.SelectInputVectors = ['POINTS', 'U']
+tracer = SHYXInteractiveStreamTracer(FlowField=volume)
+tracer.SetPropertyWithName('SelectInputVectors', ['POINTS', 'U'])
 # Snap surface: (none) = the Input (parent) surface, or any other pipeline node.
-# tracer.SnapSurface = stent          # e.g. a polydata node whose vertices should attract the seeds
-tracer.SeedShape = 0                    # 0 Line / 1 Sphere / 2 Rectangle
-tracer.LinePoint1 = [0.0, 0.0, 0.0]
-tracer.LinePoint2 = [10.0, 0.0, 0.0]
-tracer.LineSnapPoint1 = 1               # 0 = keep the typed position
-tracer.LineSnapPoint2 = 1
-tracer.LineResolution = 20
+# tracer.SetPropertyWithName('SnapSurface', stent)  # snap to a separate surface node
+tracer.SetPropertyWithName('SeedShape', 0)          # 0 Line / 1 Sphere / 2 Rectangle
+tracer.SetPropertyWithName('LinePoint1', [0.0, 0.0, 0.0])
+tracer.SetPropertyWithName('LinePoint2', [10.0, 0.0, 0.0])
+tracer.SetPropertyWithName('LineSnapPoint1', 1)      # 0 = keep the typed position
+tracer.SetPropertyWithName('LineSnapPoint2', 1)
+tracer.SetPropertyWithName('LineResolution', 20)
 tracer.UpdatePipeline()
 
 Show(tracer)                            # port 0 streamlines
 view = GetActiveViewOrCreate('RenderView')
-Show(tracer, view, 'Seeds')             # port 1 seed geometry
+Show(OutputPort(tracer, 1), view)        # port 1 seed geometry
 ```
 
-`SnapSurface` 省略或设为 `None` 时吸附到 Input 自身表面（默认行为）。`SetInputConnection`
-端口 1 由 ParaView 自动接好；Python 里直接给 `SnapSurface=` 一个已存在的节点即可，
+`SnapSurface` 未设置或通过 `tracer.SetPropertyWithName('SnapSurface', None)` 清空时吸附到 Input 自身表面（默认行为）。`SetInputConnection`
+端口 1 由 ParaView 自动接好；Python 用 `tracer.SetPropertyWithName('SnapSurface', node)` 连接已有节点，
 `RequestData` 会用它做最近顶点吸附（`(none)` 时回退到 Input）。
 
-球/矩形同理：`SeedShape = 1` 用 `SphereCenter` / `SphereRadius` / `SphereSnapCenter`；
-`SeedShape = 2` 用 `RectangleCenter` / `RectangleNormal` / `RectangleWidth` / `RectangleHeight` /
+球/矩形同理：通过 `SetPropertyWithName` 将 `SeedShape` 设为 1，并设置 `SphereCenter` / `SphereRadius` / `SphereSnapCenter`；
+`SeedShape` 设为 2 时设置 `RectangleCenter` / `RectangleNormal` / `RectangleWidth` / `RectangleHeight` /
 `RectangleSnapCenter`。
 
 ## 与分 patch / OpenFOAM 的关系

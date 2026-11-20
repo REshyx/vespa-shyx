@@ -16,6 +16,7 @@ vespa（MSVC / Visual Studio）把本目录当成 **clang-cl + Ninja ExternalPro
 |------|--------|----------|
 | **vespa git** `shyx-snappyhex/` | adapter、CMake、C API。没有 `src/OpenFOAM`。 | 本仓库维护 |
 | **仓外** `FOAM_SOURCE_DIR`（例如 `C:\Users\18490\Documents\Github\OpenFOAM-v2412`） | 官方源码树（至少 `src/`、`wmake/`、`etc/`，以及 `applications/utilities/mesh/generation/snappyHexMesh`）。 | **只读**。不在该目录跑 `Allwmake`，不往里写 `.obj` / CMake |
+| **仓外** `SHYX_FOAM_PATCH_DIR`（通常为 sibling `OpenFOAM-v2412-tbb`） | 可选的 TBB 查询与网格操作修改树；存在对应文件时以 overlay 或替换 TU 方式参与构建。 | 只读取；会影响实际编译行为，复现构建时需一并固定其版本 |
 | **构建目录** `vespa/build/shyx-snappyhex-build` | 按 `Make/files` 拷需要的 `.C`（给 Ninja / NTFS 大小写）、`lnInclude`、编出的 `.lib`。 | 临时产物，不进 git |
 | **安装前缀** `vespa/build/shyx-snappyhex-install` | `SHYXSnappyHex.lib`、各 Foam `.lib`、`lib/cmake/SHYXSnappyHex/` | 给 vespa 链接用 |
 
@@ -41,9 +42,9 @@ VESPAPlugin.dll
 
 换行：本工程不转换 `FOAM_SOURCE_DIR` 的 LF/CRLF。clang-cl 两种都能编；WSL 同步过来的官方树保持 LF 即可。不要为了 vespa 去改 `OpenFOAM-v2412` 整树换行。
 
-`FOAM_SOURCE_DIR` 与构建目录需要 **NTFS 大小写敏感**（`lduMatrix` / `LduMatrix` 必须能共存）。`SHYX_OPENFOAM_VERSION`（默认 `2412`）是 WM 宏，可换更新的官方树。
+`FOAM_SOURCE_DIR` 与构建目录需要 **NTFS 大小写敏感**（`lduMatrix` / `LduMatrix` 必须能共存）。`SHYX_OPENFOAM_VERSION`（默认 `2412`）是 WM 宏；修改宏不会自动让 adapter 或外部 patch 兼容另一版 OpenFOAM，换版本需逐项验证。
 
-vespa 探测顺序见 `CMake/SHYXSnappyHexInTree.cmake`：先 `../OpenFOAM-v2412`，再若干旧 `third_party` 路径。不要 patch 官方树；行为分叉只放本目录 `adapter/`。
+vespa 探测顺序见 `CMake/SHYXSnappyHexInTree.cmake`：先 `../OpenFOAM-v2412`，再若干旧 `third_party` 路径。保持该官方树只读。本目录 `adapter/` 维护基础兼容替换；当前构建还会从 `SHYX_FOAM_PATCH_DIR` 引入查询、octree、polyTopoChange 等修改。`TBB::tbb` 可用时相关查询循环开启 TBB；此路径不由 `VESPA_USE_SMP` 控制。不要把“FOAM_SOURCE_DIR 只读”理解成实际只编译未修改的官方 TU。
 
 ## Adapter vs OpenFOAM tree
 

@@ -3,8 +3,10 @@
  * @brief   Compute geodesic (shortest surface) distance from all vertices to a source vertex
  *
  * vtkGeodesicDistanceFilter computes the shortest path distance along the
- * surface mesh from every vertex to a user-specified source vertex, using
- * Dijkstra's algorithm (via vtkDijkstraGraphGeodesicPath).
+ * mesh edges from every vertex to a user-specified source vertex, using
+ * Dijkstra's algorithm (via vtkDijkstraGraphGeodesicPath). Triangulate upstream:
+ * this filter does not triangulate its input. Distances are shortest paths on
+ * the edge graph, rather than continuous geodesics through triangle interiors.
  *
  * @sa
  * vtkDijkstraGraphGeodesicPath

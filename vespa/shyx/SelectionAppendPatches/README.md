@@ -19,9 +19,9 @@
 6. **Apply on Add**（默认勾选）：每次 **Add** 或 **Remove** 都会立刻 **Apply**，刷新两个端口。接着在 **Remaining cells** 上选，已 Add 的 selection 单元不在该端口上，不会重复选中。
 7. 取消勾选 **Apply on Add**：只改表、不 Apply。
 8. 双击改 **Name**。**表里的行不会合并**，同名可以有多行。
-9. 手动 **Apply**：按名称把同名行合成一个输出 patch（沿用该名第一次出现时的标记），唯一名称按表中顺序标记 `0, 1, 2, ...`。
+9. 手动 **Apply**：按名称把有效同名行的几何通过 `vtkAppendPolyData` 拼成一个输出 patch，唯一名称按首次产生有效几何的顺序标记 `0, 1, 2, ...`。这是追加合并，不做布尔并或面片去重；同名 selection 行若选到重叠 cell，输出可含重复面片。
 10. **眼睛**：每行最前方的眼睛控制该 patch 在当前视图中的显示（写入表示层 **BlockSelectors / BlockVisibilities**，与右键 Hide Block 相同）。表头眼睛可全开/全关。同名行共用一块输出，眼睛联动。需先有端口 0 的 Apply 结果。
 
 不写 GlobalIds，各块顶点相互独立。Mark 写到该块所有单元的 cell data / field data（数组名 **Mark Array Name**，默认 `PatchMark`）。
 
-空表且 Selection 端口有选择时，Apply 会抽出单个 `geo_0`（标记 `0`），端口 1 为其余单元。
+表中没有产生有效 patch（包括空表），且 Selection 端口有选择时，Apply 会抽出单个 `geo_0`（标记 `0`），端口 1 为其余单元。

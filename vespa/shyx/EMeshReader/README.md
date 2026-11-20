@@ -9,7 +9,7 @@
 - `class featureEdgeMesh` / `edgeMesh`：点 + 边 → `VTK_LINE`
 - `class extendedFeatureEdgeMesh` / `extendedEdgeMesh`：再读分类切片下标；输出数组与 [Extended Feature Edge Mesh](../ExtendedFeatureEdgeMesh/README.md) 对齐
 - 无 FoamFile 头、仅两个 list 的裸 ASCII（且扩展名是 eMesh 一类）
-- 不支持 gzip（`.gz`）：官方 ParaView 不带 `vtkzlib` DLL。请先解压再打开
+- 不支持 gzip（`.gz`）：本读取器未接入解压支持。请先解压再打开
 
 不支持 **binary** Foam format（会报错，请先转 ascii）。
 
@@ -32,6 +32,8 @@
 
 ```python
 from paraview.simple import *
-r = SHYXEMeshReader(FileName=r'constant/triSurface/motorBike.eMesh')
+r = SHYXOpenFOAMeMeshReader(FileName=r'constant/triSurface/motorBike.eMesh')
 Show(r)
 ```
+
+`SHYXEMeshReader` 是 XML 名；`paraview.simple` 构造器按界面 label 生成，名为 `SHYXOpenFOAMeMeshReader`。

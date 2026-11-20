@@ -21,6 +21,10 @@
 #include <CGAL/boost/graph/helpers.h>
 #include <CGAL/Side_of_triangle_mesh.h>
 
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
 using Point                 = CGAL_Kernel::Point_3;
 using Side_of_triangle_mesh = CGAL::Side_of_triangle_mesh<CGAL_Surface, CGAL_Kernel>;
 using Primitive             = CGAL::AABB_face_graph_triangle_primitive<CGAL_Surface>;
@@ -61,6 +65,17 @@ int vtkCGALSignedDistanceFunction::RequestData(
   vtkPolyData*  input  = vtkPolyData::GetData(inputVector[0]);
   vtkImageData* output = vtkImageData::GetData(outputVector);
 
+  if (!input || !output || input->GetNumberOfPoints() == 0 || input->GetNumberOfPolys() == 0)
+  {
+    vtkErrorMacro("A non-empty polygonal surface is required.");
+    return 0;
+  }
+  output->Initialize();
+  if (this->BaseResolution < 2)
+  {
+    vtkErrorMacro("BaseResolution must be at least 2.");
+    return 0;
+  }
   if (this->Padding <= -this->BaseResolution / 2)
   {
     vtkErrorMacro("Negative padding should be greater than negative half the base resolution.");
@@ -72,7 +87,11 @@ int vtkCGALSignedDistanceFunction::RequestData(
 
   std::unique_ptr<vtkCGALHelper::Vespa_surface> cgalMesh =
     std::make_unique<vtkCGALHelper::Vespa_surface>();
-  vtkCGALHelper::toCGAL(input, cgalMesh.get());
+  if (!vtkCGALHelper::toCGAL(input, cgalMesh.get()) || cgalMesh->surface.is_empty())
+  {
+    vtkErrorMacro("Could not build a valid CGAL surface.");
+    return 0;
+  }
 
   if (!CGAL::is_closed(cgalMesh->surface))
   {
@@ -103,39 +122,63 @@ int vtkCGALSignedDistanceFunction::RequestData(
     double       yMin = bb.ymin(), yMax = bb.ymax();
     double       zMin = bb.zmin(), zMax = bb.zmax();
 
-    float Lx        = xMax - xMin;
-    float Ly        = yMax - yMin;
-    float Lz        = zMax - zMin;
-    float Lmin      = std::min({ Lx, Ly, Lz });
-    float voxelSize = Lmin / (this->BaseResolution - 1);
-
-    int Nx = int(std::round(Lx / voxelSize)) + 1 + 2 * this->Padding;
-    int Ny = int(std::round(Ly / voxelSize)) + 1 + 2 * this->Padding;
-    int Nz = int(std::round(Lz / voxelSize)) + 1 + 2 * this->Padding;
-
-    const float dx = (xMax - xMin) / (Nx - 2 * this->Padding - 1);
-    const float dy = (yMax - yMin) / (Ny - 2 * this->Padding - 1);
-    const float dz = (zMax - zMin) / (Nz - 2 * this->Padding - 1);
-
-    sdf->SetNumberOfTuples(Nx * Ny * Nz);
+    const double Lx = xMax - xMin;
+    const double Ly = yMax - yMin;
+    const double Lz = zMax - zMin;
+    const double Lmin = std::min({ Lx, Ly, Lz });
+    if (!(Lmin > 0.0) || !std::isfinite(Lmin))
+    {
+      vtkErrorMacro("The input bounds must have positive finite extent in every dimension.");
+      return 0;
+    }
+    const double voxelSize = Lmin / (this->BaseResolution - 1);
+    int dimensions[3];
+    const double lengths[3] = { Lx, Ly, Lz };
+    for (int axis = 0; axis < 3; ++axis)
+    {
+      const double count = std::round(lengths[axis] / voxelSize) + 1.0 + 2.0 * this->Padding;
+      if (!std::isfinite(count) || count < 2.0 || count > std::numeric_limits<int>::max())
+      {
+        vtkErrorMacro("Resolution and padding must produce valid image dimensions.");
+        return 0;
+      }
+      dimensions[axis] = static_cast<int>(count);
+    }
+    const int Nx = dimensions[0];
+    const int Ny = dimensions[1];
+    const int Nz = dimensions[2];
+    const double dx = Lx / (Nx - 2.0 * this->Padding - 1.0);
+    const double dy = Ly / (Ny - 2.0 * this->Padding - 1.0);
+    const double dz = Lz / (Nz - 2.0 * this->Padding - 1.0);
+    const double origin[3] = { xMin - this->Padding * dx,
+      yMin - this->Padding * dy, zMin - this->Padding * dz };
+    if (static_cast<vtkIdType>(Nx) > std::numeric_limits<vtkIdType>::max() / Ny / Nz)
+    {
+      vtkErrorMacro("Requested image has too many samples.");
+      return 0;
+    }
+    sdf->SetNumberOfTuples(static_cast<vtkIdType>(Nx) * Ny * Nz);
     output->SetDimensions(Nx, Ny, Nz);
     output->SetSpacing(dx, dy, dz);
-    output->SetOrigin(xMin, yMin, zMin);
+    output->SetOrigin(origin);
 
-    auto idx = [&](int i, int j, int k) { return i + Nx * (j + Ny * k); };
+    auto idx = [=](int i, int j, int k) {
+      return static_cast<vtkIdType>(i) + static_cast<vtkIdType>(Nx) *
+        (static_cast<vtkIdType>(j) + static_cast<vtkIdType>(Ny) * k);
+    };
 
     vtkSMPTools::For(0, Nz,
       [&](vtkIdType begin, vtkIdType end)
       {
         for (int k = begin; k < end; ++k)
         {
-          float z = zMin + (k - this->Padding) * dz;
+          const double z = origin[2] + k * dz;
           for (int j = 0; j < Ny; ++j)
           {
-            float y = yMin + (j - this->Padding) * dy;
+            const double y = origin[1] + j * dy;
             for (int i = 0; i < Nx; ++i)
             {
-              float x = xMin + (i - this->Padding) * dx;
+              const double x = origin[0] + i * dx;
 
               Point sampledPoint(x, y, z);
               float distance = std::sqrt(tree.squared_distance(sampledPoint));

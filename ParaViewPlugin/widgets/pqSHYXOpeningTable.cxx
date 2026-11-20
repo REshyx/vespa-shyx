@@ -1,6 +1,9 @@
 #include "pqSHYXOpeningTable.h"
 
 #include "pqArrayListDomain.h"
+#include "pqActiveObjects.h"
+#include "pqApplicationCore.h"
+#include "pqRenderView.h"
 
 #include "vtkSMArraySelectionDomain.h"
 #include "vtkSMDomain.h"
@@ -8,6 +11,12 @@
 #include "vtkSMProperty.h"
 #include "vtkSMPropertyGroup.h"
 #include "vtkSMProxy.h"
+#include "vtkSMPropertyHelper.h"
+#include "vtkSMStringVectorProperty.h"
+#include "vtkSMSourceProxy.h"
+#include "vtkSMSessionProxyManager.h"
+#include "vtkSMUncheckedPropertyHelper.h"
+#include "vtkMath.h"
 
 #include <vtkSmartPointer.h>
 
@@ -23,11 +32,13 @@
 #include <QHash>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QIcon>
 #include <QLabel>
 #include <QList>
 #include <QMouseEvent>
 #include <QObject>
 #include <QPainter>
+#include <QPersistentModelIndex>
 #include <QPushButton>
 #include <QScopedValueRollback>
 #include <QSet>
@@ -42,12 +53,17 @@
 #include <QStyleOptionHeader>
 #include <QStyleOptionViewItem>
 #include <QTreeView>
+#include <QToolButton>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QVariant>
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <limits>
+#include <locale>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -415,16 +431,18 @@ pqSHYXOpeningTable::pqSHYXOpeningTable(
     vbox->setSpacing(2);
 
     auto* tip = new QLabel(
-        tr("Apply once to populate openings. Inlet = VMTK tree source; unchecked = tree outlet. "
+        tr("Openings refresh automatically when this panel is created. Refresh forces detection again. "
+           "Choose roles, then Apply once. Inlet = VMTK tree source; unchecked = tree outlet. "
            "Remove = excluded from seeds. Add Extra appends Extra_1, Extra_2, … columns "
            "(—— / in / out); each Extra_n is an independent many-to-many extra Voronoi group. "
-           "Remove Extra drops the last Extra_n. Header checkboxes select a whole column."),
+           "Remove Extra drops the last Extra_n. Header checkboxes select a whole column. "
+           "Use each row's Zoom to Data button to face and locate its opening."),
         this);
     tip->setWordWrap(true);
     tip->setStyleSheet(QStringLiteral("color: gray; font-size: 11px;"));
     vbox->addWidget(tip);
 
-    this->Model = new QStandardItemModel(0, 3, this);
+    this->Model = new QStandardItemModel(0, 4, this);
 
     this->View = new QTreeView(this);
     this->View->setObjectName("SHYXOpeningTable");
@@ -456,6 +474,12 @@ pqSHYXOpeningTable::pqSHYXOpeningTable(
         "column connects to every out in the same column, reusing the cached Delaunay/Voronoi."));
     this->RemoveExtraBtn = new QPushButton(tr("Remove Extra"), this);
     this->RemoveExtraBtn->setToolTip(tr("Remove the last Extra_n column."));
+    auto* refresh = new QPushButton(tr("Refresh"), this);
+    refresh->setObjectName("RefreshOpenings");
+    refresh->setToolTip(tr("Force opening detection using current input and pending threshold settings, "
+        "without applying or computing centerlines."));
+    QObject::connect(refresh, &QPushButton::clicked, this, &pqSHYXOpeningTable::refreshOpenings);
+    extraBtns->addWidget(refresh);
     extraBtns->addWidget(this->AddExtraBtn);
     extraBtns->addWidget(this->RemoveExtraBtn);
     extraBtns->addStretch(1);
@@ -512,10 +536,161 @@ pqSHYXOpeningTable::pqSHYXOpeningTable(
     }
 
     this->setChangeAvailableAsChangeFinished(true);
+    QTimer::singleShot(0, this, &pqSHYXOpeningTable::initializeOpenings);
 }
 
 // ---------------------------------------------------------------------------
 pqSHYXOpeningTable::~pqSHYXOpeningTable() = default;
+
+// Preview detection never executes this filter or its expensive centerline solver.
+void pqSHYXOpeningTable::initializeOpenings()
+{
+    if (pqApplicationCore::instance()->isLoadingState()) { return; }
+    auto* frames = vtkSMStringVectorProperty::SafeDownCast(this->proxy()->GetProperty("OpeningCameraFrames"));
+    this->proxy()->UpdatePropertyInformation(frames);
+    // Existing executions/state keep their saved roles and camera information.
+    if (frames->GetNumberOfElements() && frames->GetElement(0) && frames->GetElement(0)[0]) { return; }
+    this->refreshOpenings();
+}
+
+void pqSHYXOpeningTable::refreshOpenings()
+{
+    vtkSMUncheckedPropertyHelper input(this->proxy(), "Input");
+    if (!input.GetNumberOfElements() || !input.GetAsProxy()) { return; }
+    auto* sourceThreshold = vtkSMStringVectorProperty::SafeDownCast(
+        this->proxy()->GetProperty("ThresholdArrayName"));
+    if (!sourceThreshold || sourceThreshold->GetNumberOfUncheckedElements() < 5) { return; }
+    const QString threshold = QString::fromUtf8(sourceThreshold->GetUncheckedElement(3)) +
+        QLatin1Char('|') + QString::fromUtf8(sourceThreshold->GetUncheckedElement(4));
+    const QString previousThreshold = this->HavePreview ? this->PreviewThreshold :
+        QString::fromUtf8(sourceThreshold->GetElement(3)) + QLatin1Char('|') +
+        QString::fromUtf8(sourceThreshold->GetElement(4));
+    const bool changedThreshold = threshold != previousThreshold;
+    auto readChecks = [this](const QString& name) {
+        QHash<QString, bool> checks;
+        vtkSMUncheckedPropertyHelper values(this->proxy(), name.toUtf8().constData());
+        for (unsigned int i = 0; i + 1 < values.GetNumberOfElements(); i += 2)
+        {
+            checks.insert(QString::fromUtf8(values.GetAsString(i)),
+                QString::fromUtf8(values.GetAsString(i + 1)) != QLatin1String("0"));
+        }
+        return checks;
+    };
+    const auto inletChecks = readChecks(this->InletPropName);
+    const auto excludedChecks = readChecks(this->ExcludedPropName);
+    const QStringList savedExtra = this->HavePendingExtraRoles ? this->PendingExtraRoles : this->extraRoles();
+
+    vtkSmartPointer<vtkSMSourceProxy> probe;
+    probe.TakeReference(vtkSMSourceProxy::SafeDownCast(this->proxy()->GetSessionProxyManager()->NewProxy(
+        "filters", "SHYXVmtkOpeningCenterlines")));
+    if (!probe) { return; }
+    vtkSMPropertyHelper(probe, "Input").Set(input.GetAsProxy(), input.GetOutputPort());
+    auto* thresholdProperty = vtkSMStringVectorProperty::SafeDownCast(probe->GetProperty("ThresholdArrayName"));
+    for (unsigned int i = 0; i < 5; ++i)
+    {
+        thresholdProperty->SetElement(i, sourceThreshold->GetUncheckedElement(i));
+    }
+    // Never copy CalculateCenterline from the panel, even if already checked.
+    vtkSMPropertyHelper(probe, "CalculateCenterline").Set(0);
+    probe->UpdateVTKObjects();
+    probe->UpdatePipeline();
+    probe->UpdatePropertyInformation();
+    auto* frames = vtkSMStringVectorProperty::SafeDownCast(probe->GetProperty("OpeningCameraFrames"));
+    this->PreviewCameraFrames = frames->GetNumberOfElements() && frames->GetElement(0)
+        ? QString::fromUtf8(frames->GetElement(0)) : QString();
+    this->PreviewThreshold = threshold;
+    this->HavePreview = true;
+    auto* info = vtkSMStringVectorProperty::SafeDownCast(probe->GetProperty("InletInfo"));
+    QList<QList<QVariant>> inletRows, excludedRows;
+    QSet<QString> live;
+    for (unsigned int i = 0; i + 1 < info->GetNumberOfElements(); i += 2)
+    {
+        const QString name = QString::fromUtf8(info->GetElement(i));
+        const bool removed = !changedThreshold && excludedChecks.value(name, false);
+        inletRows.push_back({name, !changedThreshold && !removed && inletChecks.value(name, false) ? 1 : 0});
+        excludedRows.push_back({name, removed ? 1 : 0});
+        if (!removed) { live.insert(name); }
+    }
+    QStringList extra;
+    if (!changedThreshold)
+    {
+        for (int i = 0; i + 2 < savedExtra.size(); i += 3)
+        {
+            if (live.contains(savedExtra[i + 1])) { extra << savedExtra[i] << savedExtra[i + 1] << savedExtra[i + 2]; }
+        }
+    }
+    this->HavePendingExtraRoles = false;
+    this->PendingExtraRoles.clear();
+    {
+        QScopedValueRollback<bool> guard(this->UpdatingFromUI, true);
+        QSignalBlocker blocker(this->Model);
+        this->Model->removeRows(0, this->Model->rowCount());
+        for (const QString& name : { this->InletPropName, this->ExcludedPropName })
+        {
+            if (auto* domain = findArraySelectionDomain(this->proxy()->GetProperty(name.toUtf8().constData())))
+            {
+                domain->Update(info);
+            }
+        }
+        this->setProperty(this->InletPropName.toUtf8().constData(), QVariant::fromValue(inletRows));
+        this->setProperty(this->ExcludedPropName.toUtf8().constData(), QVariant::fromValue(excludedRows));
+    }
+    this->rebuildFromDynamicProperty(this->InletPropName);
+    this->rebuildFromDynamicProperty(this->ExcludedPropName);
+    this->setExtraRoles(extra);
+    this->writeBackProperty(this->InletPropName);
+    this->writeBackProperty(this->ExcludedPropName);
+    Q_EMIT this->extraRolesChanged();
+}
+
+QString pqSHYXOpeningTable::cameraFrames()
+{
+    if (this->HavePreview) { return this->PreviewCameraFrames; }
+    auto* frames = vtkSMStringVectorProperty::SafeDownCast(this->proxy()->GetProperty("OpeningCameraFrames"));
+    this->proxy()->UpdatePropertyInformation(frames);
+    return frames->GetNumberOfElements() && frames->GetElement(0)
+        ? QString::fromUtf8(frames->GetElement(0)) : QString();
+}
+
+void pqSHYXOpeningTable::apply()
+{
+    // The array picker precedes this group. Push its accepted array first, so
+    // invalidation happens before committing roles selected after a Refresh.
+    this->proxy()->UpdateProperty("ThresholdArrayName");
+    this->Superclass::apply();
+    // A new array can have the same seed names and checked values as the old
+    // array. Re-send roles even then: array invalidation cleared server state.
+    this->proxy()->UpdateProperty("ExtraColumnCount");
+    this->proxy()->UpdateProperty(this->InletPropName.toUtf8().constData(), 1);
+    this->proxy()->UpdateProperty(this->ExcludedPropName.toUtf8().constData(), 1);
+    this->proxy()->UpdateProperty("ExtraRoles", 1);
+    this->HavePreview = false;
+}
+
+void pqSHYXOpeningTable::reset()
+{
+    this->HavePreview = false;
+    this->Superclass::reset();
+    QStringList savedExtra;
+    vtkSMPropertyHelper roles(this->proxy(), "ExtraRoles");
+    for (unsigned int i = 0; i < roles.GetNumberOfElements(); ++i)
+    {
+        savedExtra << QString::fromUtf8(roles.GetAsString(i));
+    }
+    auto* info = this->proxy()->GetProperty("InletInfo");
+    this->proxy()->UpdatePropertyInformation(info);
+    {
+        QScopedValueRollback<bool> guard(this->UpdatingFromUI, true);
+        QSignalBlocker blocker(this->Model);
+        this->Model->removeRows(0, this->Model->rowCount());
+    }
+    for (const QString& name : { this->InletPropName, this->ExcludedPropName })
+    {
+        if (auto* domain = findArraySelectionDomain(this->proxy()->GetProperty(name.toUtf8().constData()))) { domain->Update(info); }
+        this->rebuildFromDynamicProperty(name);
+    }
+    this->setExtraRoles(savedExtra);
+}
 
 // ---------------------------------------------------------------------------
 int pqSHYXOpeningTable::nameColumn() const
@@ -544,7 +719,7 @@ void pqSHYXOpeningTable::setExtraColumnCount(int count)
         count = kMaxExtraCols;
     }
     if (this->ExtraColumns == count && this->Model &&
-        this->Model->columnCount() == kColFirstExtra + this->ExtraColumns)
+        this->Model->columnCount() == kColFirstExtra + this->ExtraColumns + 1)
     {
         this->updateExtraButtons();
         return;
@@ -579,6 +754,9 @@ QList<QStandardItem*> pqSHYXOpeningTable::makeRowItems(const QString& name) cons
     {
         items << makeExtraItem();
     }
+    auto* zoomItem = new QStandardItem();
+    zoomItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemNeverHasChildren);
+    items << zoomItem;
     return items;
 }
 
@@ -611,7 +789,7 @@ void pqSHYXOpeningTable::applyExtraColumnLayout()
         {
             row.Remove = remove->checkState();
         }
-        const int oldExtraCount = qMax(0, this->Model->columnCount() - kColFirstExtra);
+        const int oldExtraCount = qMax(0, this->Model->columnCount() - kColFirstExtra - 1);
         for (int e = 0; e < oldExtraCount; ++e)
         {
             row.Extras.push_back(extraModeOf(this->Model->item(r, kColFirstExtra + e)));
@@ -621,7 +799,8 @@ void pqSHYXOpeningTable::applyExtraColumnLayout()
     }
 
     this->Model->removeRows(0, this->Model->rowCount());
-    this->Model->setColumnCount(kColFirstExtra + this->ExtraColumns);
+    const int zoomColumn = kColFirstExtra + this->ExtraColumns;
+    this->Model->setColumnCount(zoomColumn + 1);
 
     auto* inletHeader = new QStandardItem(tr("Inlet"));
     inletHeader->setToolTip(tr(
@@ -633,6 +812,9 @@ void pqSHYXOpeningTable::applyExtraColumnLayout()
     this->Model->setHorizontalHeaderItem(kColInlet, inletHeader);
     this->Model->setHorizontalHeaderItem(kColRemove, removeHeader);
     this->Model->setHorizontalHeaderItem(kColName, nameHeader);
+    auto* zoomHeader = new QStandardItem();
+    zoomHeader->setToolTip(tr("Zoom to this opening"));
+    this->Model->setHorizontalHeaderItem(zoomColumn, zoomHeader);
     for (int e = 0; e < this->ExtraColumns; ++e)
     {
         auto* extraHeader = new QStandardItem(QStringLiteral("Extra_%1").arg(e + 1));
@@ -679,7 +861,9 @@ void pqSHYXOpeningTable::applyExtraColumnLayout()
             {
                 header->setSectionResizeMode(kColFirstExtra + e, QHeaderView::ResizeToContents);
             }
-            header->setStretchLastSection(this->ExtraColumns == 0);
+            header->setStretchLastSection(false);
+            header->setSectionResizeMode(zoomColumn, QHeaderView::Fixed);
+            header->resizeSection(zoomColumn, 28);
         }
     }
 
@@ -688,6 +872,7 @@ void pqSHYXOpeningTable::applyExtraColumnLayout()
         this->updateRowAppearance(r);
     }
     this->updateExtraButtons();
+    this->placeZoomButtons();
     this->refreshHeader();
 }
 
@@ -930,6 +1115,7 @@ void pqSHYXOpeningTable::rebuildFromDynamicProperty(const QString& dynPropName)
     }
 
     this->sortRowsBySeedPointId();
+    this->placeZoomButtons();
     this->refreshHeader();
     if (this->HavePendingExtraRoles)
     {
@@ -1136,6 +1322,134 @@ void pqSHYXOpeningTable::sortRowsBySeedPointId()
             this->Model->appendRow(row.items);
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+void pqSHYXOpeningTable::placeZoomButtons()
+{
+    const int column = kColFirstExtra + this->ExtraColumns;
+    for (int row = 0; row < this->Model->rowCount(); ++row)
+    {
+        const QPersistentModelIndex nameIndex(this->Model->index(row, kColName));
+        auto* button = new QToolButton(this->View);
+        button->setAutoRaise(true);
+        button->setIcon(QIcon(QStringLiteral(":/pqWidgets/Icons/pqZoomToData.svg")));
+        button->setToolTip(tr("Zoom to this opening"));
+        button->setFocusPolicy(Qt::NoFocus);
+        button->setAutoFillBackground(false);
+        this->View->setIndexWidget(this->Model->index(row, column), button);
+        QObject::connect(button, &QToolButton::clicked, this, [this, nameIndex]() {
+            if (nameIndex.isValid())
+            {
+                this->View->setCurrentIndex(nameIndex);
+                this->alignCameraToOpening(nameIndex.data(kRoleOpeningName).toString());
+            }
+        });
+    }
+}
+
+void pqSHYXOpeningTable::alignCameraToOpening(const QString& name)
+{
+    const QString data = this->cameraFrames();
+    if (data.isEmpty()) { return; }
+    double origin[3], normal[3], radius = 0.0;
+    bool found = false;
+    const QString prefix = name + QLatin1Char('\t');
+    const auto lines = data.split(QLatin1Char('\n'));
+    for (const QString& line : lines)
+    {
+        if (!line.startsWith(prefix))
+        {
+            continue;
+        }
+        std::istringstream values(line.mid(prefix.size()).toStdString());
+        values.imbue(std::locale::classic());
+        found = static_cast<bool>(values >> origin[0] >> origin[1] >> origin[2]
+            >> normal[0] >> normal[1] >> normal[2] >> radius);
+        break;
+    }
+    if (!found || !std::isfinite(radius) || radius <= 0.0)
+    {
+        return;
+    }
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        if (!std::isfinite(origin[axis]) || !std::isfinite(normal[axis]))
+        {
+            return;
+        }
+    }
+    auto* renderView = qobject_cast<pqRenderView*>(this->view());
+    if (!renderView)
+    {
+        renderView = qobject_cast<pqRenderView*>(pqActiveObjects::instance().activeView());
+    }
+    vtkSMProxy* viewProxy = renderView ? renderView->getProxy() : nullptr;
+    if (!viewProxy || !viewProxy->GetProperty("CameraPosition") ||
+        !viewProxy->GetProperty("CameraFocalPoint") || !viewProxy->GetProperty("CameraViewUp"))
+    {
+        return;
+    }
+    double position[3], focal[3], up[3];
+    vtkSMPropertyHelper(viewProxy, "CameraPosition").Get(position, 3);
+    vtkSMPropertyHelper(viewProxy, "CameraFocalPoint").Get(focal, 3);
+    vtkSMPropertyHelper(viewProxy, "CameraViewUp").Get(up, 3);
+    if (vtkMath::Normalize(normal) < 1e-15)
+    {
+        // Degenerate or inconsistently wound patches retain the current viewing direction.
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            normal[axis] = position[axis] - focal[axis];
+        }
+        if (vtkMath::Normalize(normal) < 1e-15)
+        {
+            normal[2] = 1.0;
+        }
+    }
+
+    constexpr double openingFill = 0.6;
+    double viewAngle = viewProxy->GetProperty("CameraViewAngle")
+        ? vtkSMPropertyHelper(viewProxy, "CameraViewAngle").GetAsDouble() : 30.0;
+    if (!(viewAngle > 1.0 && viewAngle < 179.0))
+    {
+        viewAngle = 30.0;
+    }
+    QWidget* viewport = renderView->widget();
+    const double aspect = viewport
+        ? static_cast<double>(std::max(1, viewport->width())) / std::max(1, viewport->height())
+        : 1.0;
+    const double tanVertical = std::tan(vtkMath::RadiansFromDegrees(viewAngle) * 0.5);
+    const double distance = radius /
+        (openingFill * std::max(1e-4, std::min(tanVertical, tanVertical * aspect)));
+    if (viewProxy->GetProperty("CameraParallelProjection") &&
+        vtkSMPropertyHelper(viewProxy, "CameraParallelProjection").GetAsInt() &&
+        viewProxy->GetProperty("CameraParallelScale"))
+    {
+        vtkSMPropertyHelper(viewProxy, "CameraParallelScale").Set(
+            radius / (openingFill * std::max(std::min(1.0, aspect), 1e-4)));
+    }
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        position[axis] = origin[axis] + distance * normal[axis];
+    }
+    if (vtkMath::Normalize(up) < 1e-15 || std::fabs(vtkMath::Dot(up, normal)) > 0.99)
+    {
+        up[0] = 0.0;
+        up[1] = std::fabs(normal[2]) > 0.9 ? 1.0 : 0.0;
+        up[2] = std::fabs(normal[2]) > 0.9 ? 0.0 : 1.0;
+    }
+    const double along = vtkMath::Dot(up, normal);
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        up[axis] -= along * normal[axis];
+    }
+    vtkMath::Normalize(up);
+    vtkSMPropertyHelper(viewProxy, "CameraFocalPoint").Set(origin, 3);
+    vtkSMPropertyHelper(viewProxy, "CameraPosition").Set(position, 3);
+    vtkSMPropertyHelper(viewProxy, "CameraViewUp").Set(up, 3);
+    viewProxy->UpdateVTKObjects();
+    renderView->setCenterOfRotation(origin);
+    renderView->render();
 }
 
 // ---------------------------------------------------------------------------

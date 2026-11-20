@@ -2,6 +2,7 @@
 
 #include "vtkCellArray.h"
 #include "vtkCellType.h"
+#include "vtkDataArray.h"
 #include "vtkDataObject.h"
 #include "vtkDataSet.h"
 #include "vtkDijkstraGraphGeodesicPath.h"
@@ -10,10 +11,11 @@
 #include "vtkGeometryFilter.h"
 #include "vtkInformation.h"
 #include "vtkInformationVector.h"
+#include "vtkIdTypeArray.h"
 #include "vtkMath.h"
 #include "vtkNew.h"
 #include "vtkObjectFactory.h"
-#include "vtkPointSet.h"
+#include "vtkPointData.h"
 #include "vtkPoints.h"
 #include "vtkPolyData.h"
 #include "vtkTriangleFilter.h"
@@ -21,13 +23,14 @@
 #include <algorithm>
 
 #include <limits>
+#include <string>
 
 VTK_ABI_NAMESPACE_BEGIN
 vtkStandardNewMacro(vtkSHYXEnhancedRuler);
 
 namespace
 {
-vtkIdType NearestPointId(vtkPoints* pts, const double pos[3])
+vtkIdType NearestPointId(vtkDataSet* pts, const double pos[3])
 {
     if (!pts)
     {
@@ -54,13 +57,13 @@ vtkIdType NearestPointId(vtkPoints* pts, const double pos[3])
     return best;
 }
 
-void SnapPoint(vtkPoints* pts, const double pos[3], double snapped[3], vtkIdType& vertexId)
+void SnapPoint(vtkDataSet* pts, const double pos[3], double snapped[3], vtkIdType& vertexId)
 {
     vertexId = NearestPointId(pts, pos);
     pts->GetPoint(vertexId, snapped);
 }
 
-vtkPolyData* ExtractSurfacePolyData(vtkDataSet* input, vtkPolyData* cache)
+vtkPolyData* ExtractSurfacePolyData(vtkDataSet* input, vtkPolyData* cache, const char* idName)
 {
     if (!input)
     {
@@ -72,9 +75,32 @@ vtkPolyData* ExtractSurfacePolyData(vtkDataSet* input, vtkPolyData* cache)
     }
     vtkNew<vtkGeometryFilter> geometry;
     geometry->SetInputData(input);
+    geometry->PassThroughPointIdsOn();
+    geometry->SetOriginalPointIdsName(idName);
     geometry->Update();
     cache->ShallowCopy(geometry->GetOutput());
     return cache;
+}
+
+vtkIdType SurfacePointId(
+    vtkDataSet* input, vtkPolyData* surface, vtkIdType inputId, const char* idName)
+{
+    if (surface == input)
+    {
+        return inputId;
+    }
+    auto* ids = vtkIdTypeArray::SafeDownCast(surface->GetPointData()->GetArray(idName));
+    if (ids)
+    {
+        for (vtkIdType id = 0; id < ids->GetNumberOfTuples(); ++id)
+        {
+            if (ids->GetValue(id) == inputId)
+            {
+                return id;
+            }
+        }
+    }
+    return -1;
 }
 
 void WriteGeodesicFieldData(vtkDataObject* obj, double geodesic)
@@ -281,14 +307,13 @@ int vtkSHYXEnhancedRuler::RequestData(
         return 1;
     }
 
-    vtkPointSet* pointSet = vtkPointSet::SafeDownCast(input);
-    if (!pointSet || !pointSet->GetPoints() || pointSet->GetNumberOfPoints() == 0)
+    if (input->GetNumberOfPoints() == 0)
     {
         return 1;
     }
 
-    vtkPoints* inputPts = pointSet->GetPoints();
-    const vtkIdType nPts = inputPts->GetNumberOfPoints();
+    vtkDataSet* inputPts = input;
+    const vtkIdType nPts = input->GetNumberOfPoints();
 
     if (this->Point2VertexId < 0 || this->Point1VertexId < 0)
     {
@@ -344,11 +369,22 @@ int vtkSHYXEnhancedRuler::RequestData(
     this->GeodesicDistance = -1.0;
 
     vtkNew<vtkPolyData> surfaceCache;
-    vtkPolyData* surface = ExtractSurfacePolyData(input, surfaceCache);
+    std::string idName = "__SHYXEnhancedRulerOriginalPointIds";
+    while (input->GetPointData()->HasArray(idName.c_str()))
+    {
+        idName += "_";
+    }
+    vtkPolyData* surface = ExtractSurfacePolyData(input, surfaceCache, idName.c_str());
     if (surface && HasPathTopology(surface) && id1 != id2)
     {
+        const vtkIdType surfaceId1 = SurfacePointId(input, surface, id1, idName.c_str());
+        const vtkIdType surfaceId2 = SurfacePointId(input, surface, id2, idName.c_str());
         this->GeodesicDistance =
-            vtkSHYXEnhancedRuler::ComputePathDistance(surface, id1, id2, pathOut);
+            vtkSHYXEnhancedRuler::ComputePathDistance(surface, surfaceId1, surfaceId2, pathOut);
+        if (surface != input)
+        {
+            pathOut->GetPointData()->RemoveArray(idName.c_str());
+        }
     }
 
     WriteGeodesicFieldData(pathOut, this->GeodesicDistance);

@@ -27,6 +27,7 @@
 #include <vtkTriangleFilter.h>
 
 #include <CGAL/Polygon_mesh_processing/remesh.h>
+#include <CGAL/Polygon_mesh_processing/connected_components.h>
 #include <CGAL/Polygon_mesh_processing/triangulate_hole.h>
 #include <CGAL/Kernel/global_functions.h>
 #include <CGAL/property_map.h>
@@ -58,6 +59,7 @@ namespace pmp = CGAL::Polygon_mesh_processing;
 
 #include "vtkSHYXAdaptiveIsotropicRemesherInternals.h"
 #include "vtkSHYXFeatureAwareAdaptiveSizingField.h"
+#include "vtkSHYXRemeshSizingCache.h"
 
 using namespace vespa_shyx_air_remesh_internals;
 
@@ -137,8 +139,8 @@ vtkIntArray* EnsureNamedIntArray(
 /**
  * Expansion-ratio sizing field for cap remesh.
  *
- * Seam vertices (cap vertices adjacent to at least one wall vertex) are seeded with the
- * average length of their adjacent wall edges.  A BFS then propagates into the cap
+ * Seam vertices (cap vertices incident to a wall face) are seeded with the
+ * average length of their adjacent wall edges. A BFS then propagates into the cap
  * interior, multiplying the size by \c expansionRatio at each hop.
  *
  * Two vertex membership maps are maintained throughout remeshing:
@@ -255,15 +257,21 @@ public:
             {
                 seamSizes[static_cast<std::size_t>(v)] = sumLen / FT(wallCount);
             }
+            else
+            {
+                // A wall ear can have only seam neighbours. Its wall-derived
+                // seed is still valid when the protected seam stays fixed.
+                seamSizes[static_cast<std::size_t>(v)] = get(sizeMap_, v);
+            }
         }
         runBfs_(mesh, seamSizes);
     }
 
     /**
      * Return all current cap faces: every vertex is a cap vertex (seam or interior).
-     * Wall faces that only touch the seam still have at least one non-cap vertex, so they
-     * are excluded. This also keeps single-triangle fills that have no Steiner / interior
-     * vertex (those were missed when the test required isInteriorCapMap_).
+     * This legacy full-mesh recovery also keeps single-triangle fills that have no
+     * Steiner / interior vertex. Protected local patches must instead use their face
+     * patch map: a wall ear can also have three seam vertices.
      */
     std::vector<face_descriptor> collectCapFaces(const CGAL_Surface& mesh) const
     {
@@ -324,6 +332,21 @@ private:
         for (std::size_t vi : capVertIdx)
         {
             vertex_descriptor v(vi);
+            bool touchesWall = false;
+            for (face_descriptor f : CGAL::faces_around_target(mesh.halfedge(v), mesh))
+            {
+                if (f != CGAL_Surface::null_face() &&
+                    capFaceSet.count(static_cast<std::size_t>(f)) == 0)
+                {
+                    touchesWall = true;
+                    break;
+                }
+            }
+            if (!touchesWall)
+            {
+                put(isInteriorCapMap_, v, true);
+                continue;
+            }
             FT sumLen = FT(0);
             int wallEdgeCount = 0;
             for (halfedge_descriptor h : CGAL::halfedges_around_target(v, mesh))
@@ -340,14 +363,26 @@ private:
             {
                 seamSizes[vi] = sumLen / FT(wallEdgeCount);
             }
-        }
-
-        // All cap vertices NOT on the seam are interior cap vertices.
-        for (std::size_t vi : capVertIdx)
-        {
-            if (seamSizes.count(vi) == 0)
+            else
             {
-                put(isInteriorCapMap_, vertex_descriptor(vi), true);
+                // All neighbours may also be seam vertices (a wall ear).
+                // Use its incident wall edges rather than treating it as an
+                // interior cap vertex and losing its original vertex ID.
+                for (halfedge_descriptor h : CGAL::halfedges_around_target(v, mesh))
+                {
+                    const auto f0 = mesh.face(h);
+                    const auto f1 = mesh.face(mesh.opposite(h));
+                    if ((f0 != CGAL_Surface::null_face() &&
+                            capFaceSet.count(static_cast<std::size_t>(f0)) == 0) ||
+                        (f1 != CGAL_Surface::null_face() &&
+                            capFaceSet.count(static_cast<std::size_t>(f1)) == 0))
+                    {
+                        sumLen += CGAL::sqrt(CGAL::squared_distance(
+                            mesh.point(v), mesh.point(mesh.source(h))));
+                        ++wallEdgeCount;
+                    }
+                }
+                seamSizes[vi] = wallEdgeCount > 0 ? sumLen / FT(wallEdgeCount) : FT(1);
             }
         }
 
@@ -415,6 +450,177 @@ private:
     double expansionRatio_;
 };
 
+// Each protected cap owns its topology and a one-ring wall collar. The collar
+// preserves the wall-edge sizing seeds; it is never remeshed or copied back.
+// Workers never mutate the full Surface_mesh or invoke VTK progress callbacks.
+std::vector<CGAL_Surface::Face_index> RemeshProtectedCaps(CGAL_Surface& full,
+    const std::vector<CGAL_Surface::Face_index>& originalFaces,
+    CGAL_Surface::Property_map<CGAL_Surface::Face_index, int> tags,
+    vtkSHYXRemeshWithEndpoint* filter)
+{
+    RemeshPhaseTimer timer("Endpoint protected cap extraction/remesh/merge");
+    using V = CGAL_Surface::Vertex_index;
+    using F = CGAL_Surface::Face_index;
+    const std::size_t invalidId = (std::numeric_limits<std::size_t>::max)();
+    struct Work
+    {
+        CGAL_Surface Mesh;
+        std::vector<F> Faces;
+        std::exception_ptr Error;
+        int Id = 0;
+    };
+    std::map<int, std::vector<F>> groups;
+    for (F f : originalFaces)
+        groups[get(tags, f)].push_back(f);
+    std::vector<std::unique_ptr<Work>> jobs;
+    for (const auto& group : groups)
+    {
+        auto job = std::make_unique<Work>();
+        job->Id = group.first;
+        std::set<F> facesToCopy(group.second.begin(), group.second.end());
+        for (F f : group.second)
+            for (V v : CGAL::vertices_around_face(full.halfedge(f), full))
+                for (F adjacent : CGAL::faces_around_target(full.halfedge(v), full))
+                    if (adjacent != CGAL_Surface::null_face() && get(tags, adjacent) == 0)
+                        facesToCopy.insert(adjacent);
+        std::set<V> verticesToCopy;
+        for (F f : facesToCopy)
+            for (V v : CGAL::vertices_around_face(full.halfedge(f), full))
+                verticesToCopy.insert(v);
+        job->Mesh.reserve(verticesToCopy.size(), facesToCopy.size() * 2, facesToCopy.size());
+        auto globalIds = job->Mesh.add_property_map<V, std::size_t>("v:vespa_original_id", invalidId).first;
+        auto patchIds = job->Mesh.add_property_map<F, int>("f:vespa_cap_patch", 0).first;
+        std::map<V, V> local;
+        for (V v : verticesToCopy)
+        {
+            V copied = job->Mesh.add_vertex(full.point(v));
+            local.emplace(v, copied);
+            put(globalIds, copied, v.idx());
+        }
+        for (F f : facesToCopy)
+        {
+            std::vector<V> triangle;
+            for (V v : CGAL::vertices_around_face(full.halfedge(f), full))
+                triangle.push_back(local.at(v));
+            F copied = CGAL::Euler::add_face(triangle, job->Mesh);
+            if (copied == CGAL_Surface::null_face())
+                throw std::runtime_error("could not extract protected cap and wall collar");
+            if (get(tags, f) == job->Id)
+            {
+                job->Faces.push_back(copied);
+                put(patchIds, copied, 1);
+            }
+        }
+        jobs.push_back(std::move(job));
+    }
+    const int iterations = filter->GetCapNumberOfIterations();
+    const int relaxation = filter->GetCapNumberOfRelaxationSteps();
+    const double expansion = filter->GetCapExpansionRatio();
+    const bool refine = filter->GetCapRefineSizingField();
+    const bool project = filter->GetRemeshDoProject();
+    RemeshFor(static_cast<vtkIdType>(jobs.size()), [&](vtkIdType begin, vtkIdType end) {
+        for (vtkIdType i = begin; i < end; ++i)
+        {
+            auto& job = *jobs[i];
+            try
+            {
+                auto& mesh = job.Mesh;
+                auto patchIds = *mesh.property_map<F, int>("f:vespa_cap_patch");
+                std::unordered_set<std::size_t> capFaces;
+                for (F f : job.Faces)
+                    capFaces.insert(f.idx());
+                CapExpansionSizingField sizing(mesh, capFaces, expansion);
+                auto cap = *mesh.property_map<V, bool>("v:vespa_cap_is_vert");
+                auto interior = *mesh.property_map<V, bool>("v:vespa_cap_is_interior");
+                auto pinned = mesh.add_property_map<V, bool>("v:vespa_cap_pin", false).first;
+                auto constrained = get(CGAL::edge_is_feature, mesh);
+                for (V v : mesh.vertices())
+                    put(pinned, v, get(cap, v) && !get(interior, v));
+                for (auto e : mesh.edges())
+                {
+                    auto h = mesh.halfedge(e);
+                    auto f0 = mesh.face(h), f1 = mesh.face(mesh.opposite(h));
+                    const bool c0 = f0 != CGAL_Surface::null_face() && get(patchIds, f0) != 0;
+                    const bool c1 = f1 != CGAL_Surface::null_face() && get(patchIds, f1) != 0;
+                    put(constrained, e, c0 != c1);
+                }
+                auto parameters = pmp::parameters::number_of_iterations(1u)
+                    .number_of_relaxation_steps(static_cast<unsigned int>(relaxation))
+                    .protect_constraints(true).do_project(project)
+                    .edge_is_constrained_map(constrained).vertex_is_constrained_map(pinned)
+                    .face_patch_map(patchIds);
+                for (int pass = 0; pass < iterations; ++pass)
+                {
+                    if (pass > 0 && refine)
+                        sizing.recompute(mesh);
+                    RunIsotropicRemesh(job.Faces, sizing, mesh, parameters, project);
+                    if (mesh.has_garbage())
+                        mesh.collect_garbage();
+                    // CGAL propagates patch IDs through split/collapse/flip.
+                    // Vertex membership alone also matches wall triangles
+                    // whose three corners lie on the opening boundary.
+                    job.Faces.clear();
+                    for (F f : mesh.faces())
+                        if (get(patchIds, f) == 1)
+                            job.Faces.push_back(f);
+                }
+            }
+            catch (...) { job.Error = std::current_exception(); }
+        }
+    }, 1);
+    for (const auto& job : jobs)
+        if (job->Error)
+            std::rethrow_exception(job->Error);
+
+    // All jobs succeeded before touching the shared wall. Seam vertices are
+    // pinned and are reused by original ID, so merging cannot leave cracks.
+    for (F f : originalFaces)
+        CGAL::Euler::remove_face(full.halfedge(f), full);
+    auto sizes = full.add_property_map<V, double>("v:vespa_cap_size", 0.0).first;
+    auto cap = full.add_property_map<V, bool>("v:vespa_cap_is_vert", false).first;
+    auto interior = full.add_property_map<V, bool>("v:vespa_cap_is_interior", false).first;
+    for (const auto& job : jobs)
+    {
+        auto& mesh = job->Mesh;
+        const auto globalIds = *mesh.property_map<V, std::size_t>("v:vespa_original_id");
+        const auto localInterior = *mesh.property_map<V, bool>("v:vespa_cap_is_interior");
+        const auto localSizes = *mesh.property_map<V, double>("v:vespa_cap_size");
+        std::map<V, V> merged;
+        for (F f : job->Faces)
+        {
+            std::vector<V> triangle;
+            for (V v : CGAL::vertices_around_face(mesh.halfedge(f), mesh))
+            {
+                auto found = merged.find(v);
+                if (found == merged.end())
+                {
+                    const bool isInterior = get(localInterior, v);
+                    const auto originalId = get(globalIds, v);
+                    V target = !isInterior && originalId != invalidId
+                        ? V(static_cast<CGAL_Surface::size_type>(originalId))
+                        : full.add_vertex(mesh.point(v));
+                    put(cap, target, true);
+                    put(interior, target, isInterior);
+                    put(sizes, target, get(localSizes, v));
+                    found = merged.emplace(v, target).first;
+                }
+                triangle.push_back(found->second);
+            }
+            F added = CGAL::Euler::add_face(triangle, full);
+            if (added == CGAL_Surface::null_face())
+                throw std::runtime_error("could not stitch protected cap to wall");
+            put(tags, added, job->Id);
+        }
+    }
+    if (full.has_garbage())
+        full.collect_garbage();
+    std::vector<F> result;
+    for (F f : full.faces())
+        if (get(tags, f) > 0)
+            result.push_back(f);
+    return result;
+}
+
 /**
  * After remesh: write per-vertex target size vs incident edge lengths onto \p surfaceOut point data.
  * Iterates CGAL::vertices in lockstep with vtkCGALHelper::toVTK point ids.
@@ -470,48 +676,53 @@ void ExportSizingLengthMismatchDebug(const CGAL_Surface& sm, vtkPolyData* surfac
     relDelta->SetNumberOfTuples(nPts);
 
     const double nan = std::numeric_limits<double>::quiet_NaN();
-    vtkIdType pid = 0;
-    for (CGAL_Surface::Vertex_index v : sm.vertices())
-    {
-        double target = CGAL::to_double(get(*szMapOpt, v));
-        if (capSzOpt.has_value() && capVertOpt.has_value() && get(*capVertOpt, v))
+    std::vector<CGAL_Surface::Vertex_index> vertices;
+    vertices.reserve(sm.number_of_vertices());
+    for (auto v : sm.vertices())
+        vertices.push_back(v);
+    RemeshFor(static_cast<vtkIdType>(vertices.size()), [&](vtkIdType begin, vtkIdType end) {
+        for (vtkIdType pid = begin; pid < end; ++pid)
         {
-            const double cs = CGAL::to_double(get(*capSzOpt, v));
-            if (cs > 0.0)
+            const auto v = vertices[pid];
+            double target = CGAL::to_double(get(*szMapOpt, v));
+            if (capSzOpt.has_value() && capVertOpt.has_value() && get(*capVertOpt, v))
             {
-                target = cs;
+                const double cs = CGAL::to_double(get(*capSzOpt, v));
+                if (cs > 0.0)
+                {
+                    target = cs;
+                }
             }
-        }
 
-        double sumLen = 0.0;
-        double minLen = std::numeric_limits<double>::infinity();
-        int nEdges = 0;
-        for (CGAL_Surface::Halfedge_index h : CGAL::halfedges_around_target(v, sm))
-        {
-            const CGAL_Surface::Vertex_index u = sm.source(h);
-            const double len =
-                std::sqrt(CGAL::to_double(CGAL::squared_distance(sm.point(v), sm.point(u))));
-            sumLen += len;
-            minLen = (std::min)(minLen, len);
-            ++nEdges;
-        }
+            double sumLen = 0.0;
+            double minLen = std::numeric_limits<double>::infinity();
+            int nEdges = 0;
+            for (CGAL_Surface::Halfedge_index h : CGAL::halfedges_around_target(v, sm))
+            {
+                const CGAL_Surface::Vertex_index u = sm.source(h);
+                const double len =
+                    std::sqrt(CGAL::to_double(CGAL::squared_distance(sm.point(v), sm.point(u))));
+                sumLen += len;
+                minLen = (std::min)(minLen, len);
+                ++nEdges;
+            }
 
-        const double mean = (nEdges > 0) ? (sumLen / static_cast<double>(nEdges)) : nan;
-        if (nEdges == 0)
-        {
-            minLen = nan;
-        }
+            const double mean = (nEdges > 0) ? (sumLen / static_cast<double>(nEdges)) : nan;
+            if (nEdges == 0)
+            {
+                minLen = nan;
+            }
 
-        sizeTarget->SetValue(pid, target);
-        meanLen->SetValue(pid, mean);
-        minLenArr->SetValue(pid, minLen);
-        const bool okTarget = (target > 0.0) && std::isfinite(mean);
-        deltaMean->SetValue(pid, okTarget ? std::abs(mean - target) : nan);
-        deltaMin->SetValue(
-            pid, (target > 0.0 && std::isfinite(minLen)) ? std::abs(minLen - target) : nan);
-        relDelta->SetValue(pid, okTarget ? std::abs(mean / target - 1.0) : nan);
-        ++pid;
-    }
+            sizeTarget->SetValue(pid, target);
+            meanLen->SetValue(pid, mean);
+            minLenArr->SetValue(pid, minLen);
+            const bool okTarget = (target > 0.0) && std::isfinite(mean);
+            deltaMean->SetValue(pid, okTarget ? std::abs(mean - target) : nan);
+            deltaMin->SetValue(
+                pid, (target > 0.0 && std::isfinite(minLen)) ? std::abs(minLen - target) : nan);
+            relDelta->SetValue(pid, okTarget ? std::abs(mean / target - 1.0) : nan);
+        }
+    });
 
     vtkPointData* const pd = surfaceOut->GetPointData();
     pd->AddArray(sizeTarget);
@@ -545,7 +756,7 @@ struct EdgeInfo
 };
 
 /**
- * Same wall patch RequestData remeshes: optional EndpointIndex &lt; 0 cull, triangulate,
+ * Same wall patch RequestData remeshes: optional inclusive [-1e200, -1e-9] marker cull, triangulate,
  * optional largest connected region with unused points dropped and no point merging.
  * Deep-copied so the caller does not depend on the local filter outputs.
  */
@@ -1045,6 +1256,7 @@ bool CollectEndpointOpenings(vtkPolyData* input, const char* arrayName,
 //------------------------------------------------------------------------------
 vtkSHYXRemeshWithEndpoint::vtkSHYXRemeshWithEndpoint()
 {
+    this->SizingCache = std::make_unique<vtkSHYXRemeshSizingCache>();
     this->SetNumberOfInputPorts(1);
     this->SetNumberOfOutputPorts(1);
     this->SetEndpointIndexArrayName("EndpointIndex");
@@ -1057,6 +1269,16 @@ vtkSHYXRemeshWithEndpoint::~vtkSHYXRemeshWithEndpoint()
 }
 
 //------------------------------------------------------------------------------
+vtkDoubleArray* vtkSHYXRemeshWithEndpoint::GetHistogramSizes()
+{
+    return this->HistogramSizes;
+}
+
+unsigned long vtkSHYXRemeshWithEndpoint::GetSizingCurvatureBuildCount() const
+{
+    return this->SizingCache->CurvatureBuildCount;
+}
+
 double* vtkSHYXRemeshWithEndpoint::GetUncappedSizeHistCenters()
 {
     return this->UncappedSizeHistCenters;
@@ -1299,6 +1521,7 @@ int vtkSHYXRemeshWithEndpoint::FillInputPortInformation(int port, vtkInformation
 int vtkSHYXRemeshWithEndpoint::RequestData(
     vtkInformation*, vtkInformationVector** inputVector, vtkInformationVector* outputVector)
 {
+    RemeshPhaseTimer totalTimer(this->HistogramOnly ? "Endpoint histogram preview" : "Endpoint total");
     vtkPolyData* input = vtkPolyData::GetData(inputVector[0]);
     vtkPolyData* output = vtkPolyData::GetData(outputVector, 0);
     if (!input || !output)
@@ -1308,6 +1531,7 @@ int vtkSHYXRemeshWithEndpoint::RequestData(
     }
 
     this->ClearUncappedSizeHistogram();
+    this->HistogramSizes = nullptr;
     this->SetProgressText("Preparing wall surface");
     this->UpdateProgress(0.01);
 
@@ -1331,11 +1555,29 @@ int vtkSHYXRemeshWithEndpoint::RequestData(
         }
     }
 
+    if (this->EnableCapRemesh && !this->HistogramOnly)
+    {
+        if (this->CapNumberOfIterations < 1 || this->CapNumberOfRelaxationSteps < 0)
+        {
+            vtkErrorMacro("CapNumberOfIterations must be >= 1 and CapNumberOfRelaxationSteps >= 0.");
+            return 0;
+        }
+    }
+
     const char* epName = this->GetEndpointIndexArrayName();
     // Cull only when explicitly enabled; do not infer from array name alone (ArrayListDomain
     // often replaces "(None)" with the first cell array such as STLSolidLabeling).
-    vtkSmartPointer<vtkPolyData> patchHolder = ExtractWallPatch(input, epName,
-        this->EnableEndpointCull, this->EndpointIndexAllScalars, this->LargestConnectedRegionOnly);
+    const std::string geometryOptions = std::string(epName ? epName : "") + ":" +
+        std::to_string(this->EnableEndpointCull) + ":" +
+        std::to_string(this->EndpointIndexAllScalars) + ":" +
+        std::to_string(this->LargestConnectedRegionOnly);
+    const bool reuseGeometry = this->SizingCache->Matches(input, geometryOptions);
+    vtkSmartPointer<vtkPolyData> patchHolder;
+    {
+        RemeshPhaseTimer timer("Endpoint wall extraction");
+        patchHolder = reuseGeometry ? this->SizingCache->Patch : ExtractWallPatch(input, epName,
+            this->EnableEndpointCull, this->EndpointIndexAllScalars, this->LargestConnectedRegionOnly);
+    }
     vtkPolyData* patchIn = patchHolder;
     if (!patchIn || patchIn->GetNumberOfCells() == 0)
     {
@@ -1378,10 +1620,17 @@ int vtkSHYXRemeshWithEndpoint::RequestData(
     try
     {
         const CgalThrowOnError cgalErrors;
-        if (!vtkCGALHelper::toCGAL(patchIn, cgalMesh.get()))
         {
-            throw std::runtime_error(
-                "conversion returned false (check triangles and manifold)");
+            RemeshPhaseTimer timer("Endpoint input conversion");
+            if (reuseGeometry)
+                this->SizingCache->Restore(*cgalMesh);
+            else
+            {
+                if (!vtkCGALHelper::toCGAL(patchIn, cgalMesh.get()))
+                    throw std::runtime_error("conversion returned false (check triangles and manifold)");
+                this->SizingCache->Store(input, geometryOptions, *cgalMesh);
+                this->SizingCache->Patch = patchHolder;
+            }
         }
 
         auto reportProgress = [this](double frac, const char* text) {
@@ -1391,12 +1640,22 @@ int vtkSHYXRemeshWithEndpoint::RequestData(
 
         step = "Build ICC sizing field";
         reportProgress(0.10, "Computing ICC sizing field");
-        PrepareIccVertexNormalsForAdaptiveSizing(cgalMesh->surface, nullptr);
 
         std::vector<double> uncappedSizes;
         using SizingTy = FeatureAwareAdaptiveSizingField;
         const int iccRings = (this->IccNeighborhoodMode == 0) ? this->IccNeighborhoodRings : 0;
         const double iccRadius = (this->IccNeighborhoodMode == 1) ? this->IccBallRadius : -1.0;
+        const bool reuseCurvatures = this->SizingCache->HasCurvatures(iccRings, iccRadius, {}, {});
+        auto principal = cgalMesh->surface.add_property_map<CGAL_Surface::Vertex_index,
+            std::array<double, 2>>("v:vespa_icc_principal", { 0.0, 0.0 }).first;
+        if (reuseCurvatures)
+        {
+            this->SizingCache->RestoreCurvatures(cgalMesh->surface, principal);
+            if (!this->HistogramOnly)
+                PrepareIccVertexNormalsForAdaptiveSizing(cgalMesh->surface, nullptr);
+        }
+        else
+            PrepareIccVertexNormalsForAdaptiveSizing(cgalMesh->surface, nullptr);
         std::optional<SizingTy> sizingStorage;
         // Anchor + Protect freezes the opening at its input edge length, so the scale is unused.
         // Otherwise the scale applies: curvature*scale when Anchor is off, edge-length*scale when on.
@@ -1416,21 +1675,37 @@ int vtkSHYXRemeshWithEndpoint::RequestData(
                     SizingTy::OpeningScaleSample{ slot[1], slot[2], slot[3], slot[4] });
             }
         }
-        sizingStorage.emplace(this->AdaptiveTolerance, std::make_pair(minLen, maxLen),
-            cgalMesh->surface.faces(), cgalMesh->surface,
-            static_cast<double>(this->AdaptiveSizingNeighborMaxRatio), this->ScaleToRange,
-            &uncappedSizes, iccRadius, iccRings, this->SizingFieldScale, this->AnchorBoundarySize,
-            boundaryScale, openingScales.empty() ? nullptr : &openingScales);
+        {
+            RemeshPhaseTimer timer(reuseCurvatures ? "Endpoint cached sizing" : "Endpoint ICC sizing");
+            sizingStorage.emplace(this->AdaptiveTolerance, std::make_pair(minLen, maxLen),
+                cgalMesh->surface.faces(), cgalMesh->surface,
+                static_cast<double>(this->AdaptiveSizingNeighborMaxRatio), this->ScaleToRange,
+                &uncappedSizes, iccRadius, iccRings, this->SizingFieldScale, this->AnchorBoundarySize,
+                boundaryScale, openingScales.empty() ? nullptr : &openingScales, &principal, reuseCurvatures);
+        }
+        if (!reuseCurvatures)
+            this->SizingCache->StoreCurvatures(cgalMesh->surface, principal, iccRings, iccRadius, {}, {});
         this->FillUncappedSizeHistogram(uncappedSizes);
+
+        if (this->HistogramOnly)
+        {
+            output->Initialize();
+            this->HistogramSizes = vtkSmartPointer<vtkDoubleArray>::New();
+            this->HistogramSizes->SetNumberOfTuples(cgalMesh->surface.number_of_vertices());
+            vtkIdType i = 0;
+            for (auto v : cgalMesh->surface.vertices())
+                this->HistogramSizes->SetValue(i++, sizingStorage->at(v, cgalMesh->surface));
+            return 1;
+        }
 
         if (this->CheckAbort())
         {
             return 0;
         }
 
+        auto featureEdges = get(CGAL::edge_is_feature, cgalMesh->surface);
         if (this->EnableWallRemesh)
         {
-            auto featureEdges = get(CGAL::edge_is_feature, cgalMesh->surface);
             // Pinned opening vertices. protect_constraints alone only blocks split/collapse of the
             // border edges; an incident wall edge can still collapse and delete the opening vertex.
             // vertex_is_constrained_map keeps that vertex and skips projection. Refreshed each
@@ -1463,6 +1738,9 @@ int vtkSHYXRemeshWithEndpoint::RequestData(
             };
 
             SizingTy& sizing = *sizingStorage;
+            auto wallPatchIds = cgalMesh->surface.add_property_map<CGAL_Surface::Face_index,
+                std::size_t>("f:vespa_wall_patch", 0).first;
+            pmp::connected_components(cgalMesh->surface, wallPatchIds);
             const auto remeshNp = [&](unsigned int iteration_count) {
                 return pmp::parameters::number_of_iterations(iteration_count)
                     .number_of_relaxation_steps(static_cast<unsigned int>(this->NumberOfRelaxationSteps))
@@ -1510,15 +1788,21 @@ int vtkSHYXRemeshWithEndpoint::RequestData(
                     step = "Wall curvature " + std::to_string(iter + 1) + "/" +
                         std::to_string(remeshIterations);
                     collectGarbageIfNeeded();
+                    RemeshPhaseTimer curvatureTimer("Endpoint wall curvature " + std::to_string(iter + 1));
                     sizing.recompute_curvature(cgalMesh->surface);
                 }
                 step = "Wall remesh " + std::to_string(iter + 1) + "/" +
                     std::to_string(remeshIterations);
                 collectGarbageIfNeeded();
                 pinOpeningBoundary();
-                pmp::isotropic_remeshing(
-                    cgalMesh->surface.faces(), sizing, cgalMesh->surface, remeshNp(1));
-                collectGarbageIfNeeded();
+                RemeshPhaseTimer timer("Endpoint wall remesh " + std::to_string(iter + 1));
+                RunIsotropicRemesh(cgalMesh->surface.faces(), sizing, cgalMesh->surface,
+                    remeshNp(1).face_patch_map(wallPatchIds), this->RemeshDoProject,
+                    "Endpoint wall remesh " + std::to_string(iter + 1));
+                {
+                    RemeshPhaseTimer garbageTimer("Endpoint wall remesh " + std::to_string(iter + 1) + " / garbage collection");
+                    collectGarbageIfNeeded();
+                }
 
                 if (this->CheckAbort())
                 {
@@ -1526,77 +1810,91 @@ int vtkSHYXRemeshWithEndpoint::RequestData(
                 }
             }
             reportProgress(wallEnd, "Wall remesh done");
+        }
 
-            // === Phase 2: Hole fill (FairingContinuity=0) + Cap remesh ===
-            if (doCap)
+        // === Phase 2: Hole fill (FairingContinuity=0) + Cap remesh ===
+        if (this->EnableCapRemesh)
+        {
+            // Reset feature edges after wall remesh (new edges default to false already,
+            // but be explicit for safety).
+            for (CGAL_Surface::Edge_index e : cgalMesh->surface.edges())
             {
-                // Reset feature edges after wall remesh (new edges default to false already,
-                // but be explicit for safety).
-                for (CGAL_Surface::Edge_index e : cgalMesh->surface.edges())
-                {
-                    boost::put(featureEdges, e, false);
-                }
+                boost::put(featureEdges, e, false);
+            }
 
-                // Collect one representative border halfedge per open boundary loop.
-                std::vector<CGAL_Surface::Halfedge_index> holeStarters;
+            // Collect one representative border halfedge per open boundary loop.
+            std::vector<CGAL_Surface::Halfedge_index> holeStarters;
+            {
+                std::set<CGAL_Surface::Halfedge_index> visited;
+                for (CGAL_Surface::Halfedge_index h : cgalMesh->surface.halfedges())
                 {
-                    std::set<CGAL_Surface::Halfedge_index> visited;
-                    for (CGAL_Surface::Halfedge_index h : cgalMesh->surface.halfedges())
+                    if (cgalMesh->surface.is_border(h) && visited.find(h) == visited.end())
                     {
-                        if (cgalMesh->surface.is_border(h) && visited.find(h) == visited.end())
+                        holeStarters.push_back(h);
+                        CGAL_Surface::Halfedge_index cur = h;
+                        do
                         {
-                            holeStarters.push_back(h);
-                            CGAL_Surface::Halfedge_index cur = h;
-                            do
-                            {
-                                visited.insert(cur);
-                                cur = cgalMesh->surface.next(cur);
-                            } while (cur != h);
-                        }
+                            visited.insert(cur);
+                            cur = cgalMesh->surface.next(cur);
+                        } while (cur != h);
+                    }
+                }
+            }
+
+            if (!holeStarters.empty())
+            {
+                std::vector<CGAL_Surface::Face_index> allCapFaces;
+                std::vector<CGAL_Surface::Vertex_index> allCapVertices;
+                auto capFaceTagMap = cgalMesh->surface
+                    .add_property_map<CGAL_Surface::Face_index, int>(
+                        "f:vespa_cap_idx", 0)
+                        .first;
+
+                const std::size_t nHoles = holeStarters.size();
+                for (std::size_t hi = 0; hi < nHoles; ++hi)
+                {
+                    char msg[96];
+                    std::snprintf(msg, sizeof(msg), "Filling hole %zu/%zu", hi + 1, nHoles);
+                    reportProgress(
+                        0.62 + 0.08 * (static_cast<double>(hi) / static_cast<double>((std::max)(std::size_t{ 1 }, nHoles))),
+                        msg);
+
+                    std::vector<CGAL_Surface::Face_index> hf;
+                    std::vector<CGAL_Surface::Vertex_index> hv;
+                    step = "Fill hole " + std::to_string(hi + 1) + "/" + std::to_string(nHoles);
+                    RemeshPhaseTimer fillTimer("Endpoint " + step);
+                    pmp::triangulate_refine_and_fair_hole(
+                        cgalMesh->surface, holeStarters[hi],
+                        std::back_inserter(hf),
+                        std::back_inserter(hv),
+                        pmp::parameters::fairing_continuity(0u));
+                    allCapFaces.insert(allCapFaces.end(), hf.begin(), hf.end());
+                    allCapVertices.insert(allCapVertices.end(), hv.begin(), hv.end());
+                    const int holeId = static_cast<int>(hi + 1);
+                    for (CGAL_Surface::Face_index f : hf)
+                    {
+                        put(capFaceTagMap, f, holeId);
+                    }
+
+                    if (this->CheckAbort())
+                    {
+                        return 0;
                     }
                 }
 
-                if (!holeStarters.empty())
+                if (!allCapFaces.empty())
                 {
-                    std::vector<CGAL_Surface::Face_index> allCapFaces;
-                    std::vector<CGAL_Surface::Vertex_index> allCapVertices;
-                    auto capFaceTagMap = cgalMesh->surface
-                        .add_property_map<CGAL_Surface::Face_index, int>(
-                            "f:vespa_cap_idx", 0)
-                            .first;
-
-                    const std::size_t nHoles = holeStarters.size();
-                    for (std::size_t hi = 0; hi < nHoles; ++hi)
+                    std::vector<CGAL_Surface::Face_index> capFaceList;
+                    // With wall remesh disabled, cap work must preserve the entire wall,
+                    // including seam connectivity and positions, regardless of the cap toggle.
+                    if (this->CapRemeshProtectConstraints || !this->EnableWallRemesh)
                     {
-                        char msg[96];
-                        std::snprintf(msg, sizeof(msg), "Filling hole %zu/%zu", hi + 1, nHoles);
-                        reportProgress(
-                            0.62 + 0.08 * (static_cast<double>(hi) / static_cast<double>((std::max)(std::size_t{ 1 }, nHoles))),
-                            msg);
-
-                        std::vector<CGAL_Surface::Face_index> hf;
-                        std::vector<CGAL_Surface::Vertex_index> hv;
-                        step = "Fill hole " + std::to_string(hi + 1) + "/" + std::to_string(nHoles);
-                        pmp::triangulate_refine_and_fair_hole(
-                            cgalMesh->surface, holeStarters[hi],
-                            std::back_inserter(hf),
-                            std::back_inserter(hv),
-                            pmp::parameters::fairing_continuity(0u));
-                        allCapFaces.insert(allCapFaces.end(), hf.begin(), hf.end());
-                        allCapVertices.insert(allCapVertices.end(), hv.begin(), hv.end());
-                        const int holeId = static_cast<int>(hi + 1);
-                        for (CGAL_Surface::Face_index f : hf)
-                        {
-                            put(capFaceTagMap, f, holeId);
-                        }
-
-                        if (this->CheckAbort())
-                        {
-                            return 0;
-                        }
+                        step = "Remesh protected caps";
+                        reportProgress(0.72, "Remeshing protected caps");
+                        capFaceList = RemeshProtectedCaps(
+                            cgalMesh->surface, allCapFaces, capFaceTagMap, this);
                     }
-
-                    if (!allCapFaces.empty())
+                    else
                     {
                         // Build cap face index set (used for seam marking and sizing field).
                         std::unordered_set<std::size_t> capFaceIdx;
@@ -1665,8 +1963,8 @@ int vtkSHYXRemeshWithEndpoint::RequestData(
                             collectGarbageIfNeededCap();
                             if (pass == 0)
                             {
-                                pmp::isotropic_remeshing(
-                                    allCapFaces, capSizing, cgalMesh->surface, capNp());
+                                RunIsotropicRemesh(allCapFaces, capSizing, cgalMesh->surface,
+                                    capNp(), this->RemeshDoProject);
                             }
                             else
                             {
@@ -1679,8 +1977,8 @@ int vtkSHYXRemeshWithEndpoint::RequestData(
                                         std::to_string(capIters);
                                 }
                                 auto currentCapFaces = capSizing.collectCapFaces(cgalMesh->surface);
-                                pmp::isotropic_remeshing(
-                                    currentCapFaces, capSizing, cgalMesh->surface, capNp());
+                                RunIsotropicRemesh(currentCapFaces, capSizing, cgalMesh->surface,
+                                    capNp(), this->RemeshDoProject);
                             }
                             collectGarbageIfNeededCap();
 
@@ -1690,138 +1988,138 @@ int vtkSHYXRemeshWithEndpoint::RequestData(
                             }
                         }
 
-                        step = "Tag cap regions";
-                        reportProgress(0.95, "Tagging cap regions");
+                        capFaceList = capSizing.collectCapFaces(cgalMesh->surface);
+                    }
 
-                        // Tag each disconnected cap patch with ids 1..n (multiple holes),
-                        // ordered by total cap area descending (largest patch → 1).
-                        // Union remeshed cap faces with any faces still carrying the
-                        // fill-time hole id (survives when remesh does not replace a face).
-                        std::vector<CGAL_Surface::Face_index> capFaceList =
-                            capSizing.collectCapFaces(cgalMesh->surface);
-                        {
-                            std::unordered_set<std::size_t> seen;
-                            seen.reserve(capFaceList.size() + 8);
-                            for (CGAL_Surface::Face_index f : capFaceList)
-                            {
-                                seen.insert(static_cast<std::size_t>(f));
-                            }
-                            for (CGAL_Surface::Face_index f : cgalMesh->surface.faces())
-                            {
-                                if (get(capFaceTagMap, f) <= 0)
-                                {
-                                    continue;
-                                }
-                                const std::size_t fi = static_cast<std::size_t>(f);
-                                if (seen.insert(fi).second)
-                                {
-                                    capFaceList.push_back(f);
-                                }
-                            }
-                        }
-                        std::unordered_set<std::size_t> capFaceSetForCC;
-                        capFaceSetForCC.reserve(capFaceList.size());
+                    step = "Tag cap regions";
+                    reportProgress(0.95, "Tagging cap regions");
+
+                    // Tag each disconnected cap patch with ids 1..n (multiple holes),
+                    // ordered by total cap area descending (largest patch → 1).
+                    // Union remeshed cap faces with any faces still carrying the
+                    // fill-time hole id (survives when remesh does not replace a face).
+                    {
+                        std::unordered_set<std::size_t> seen;
+                        seen.reserve(capFaceList.size() + 8);
                         for (CGAL_Surface::Face_index f : capFaceList)
                         {
-                            capFaceSetForCC.insert(static_cast<std::size_t>(f));
+                            seen.insert(static_cast<std::size_t>(f));
                         }
-                        std::unordered_set<std::size_t> visitedCapFace;
-                        visitedCapFace.reserve(capFaceList.size());
-                        int componentId = 0;
-                        for (CGAL_Surface::Face_index f : capFaceList)
+                        for (CGAL_Surface::Face_index f : cgalMesh->surface.faces())
                         {
-                            const std::size_t fi = static_cast<std::size_t>(f);
-                            if (visitedCapFace.count(fi) > 0)
+                            if (get(capFaceTagMap, f) <= 0)
                             {
                                 continue;
                             }
-                            ++componentId;
-                            std::queue<CGAL_Surface::Face_index> fq;
-                            visitedCapFace.insert(fi);
-                            fq.push(f);
-                            while (!fq.empty())
+                            const std::size_t fi = static_cast<std::size_t>(f);
+                            if (seen.insert(fi).second)
                             {
-                                const CGAL_Surface::Face_index cf = fq.front();
-                                fq.pop();
-                                put(capFaceTagMap, cf, componentId);
-                                for (CGAL_Surface::Halfedge_index h :
-                                    CGAL::halfedges_around_face(
-                                        cgalMesh->surface.halfedge(cf), cgalMesh->surface))
+                                capFaceList.push_back(f);
+                            }
+                        }
+                    }
+                    std::unordered_set<std::size_t> capFaceSetForCC;
+                    capFaceSetForCC.reserve(capFaceList.size());
+                    for (CGAL_Surface::Face_index f : capFaceList)
+                    {
+                        capFaceSetForCC.insert(static_cast<std::size_t>(f));
+                    }
+                    std::unordered_set<std::size_t> visitedCapFace;
+                    visitedCapFace.reserve(capFaceList.size());
+                    int componentId = 0;
+                    for (CGAL_Surface::Face_index f : capFaceList)
+                    {
+                        const std::size_t fi = static_cast<std::size_t>(f);
+                        if (visitedCapFace.count(fi) > 0)
+                        {
+                            continue;
+                        }
+                        ++componentId;
+                        std::queue<CGAL_Surface::Face_index> fq;
+                        visitedCapFace.insert(fi);
+                        fq.push(f);
+                        while (!fq.empty())
+                        {
+                            const CGAL_Surface::Face_index cf = fq.front();
+                            fq.pop();
+                            put(capFaceTagMap, cf, componentId);
+                            for (CGAL_Surface::Halfedge_index h :
+                                CGAL::halfedges_around_face(
+                                    cgalMesh->surface.halfedge(cf), cgalMesh->surface))
+                            {
+                                const CGAL_Surface::Halfedge_index hop =
+                                    cgalMesh->surface.opposite(h);
+                                const CGAL_Surface::Face_index adj =
+                                    cgalMesh->surface.face(hop);
+                                if (adj == CGAL_Surface::null_face())
                                 {
-                                    const CGAL_Surface::Halfedge_index hop =
-                                        cgalMesh->surface.opposite(h);
-                                    const CGAL_Surface::Face_index adj =
-                                        cgalMesh->surface.face(hop);
-                                    if (adj == CGAL_Surface::null_face())
-                                    {
-                                        continue;
-                                    }
-                                    const std::size_t ai = static_cast<std::size_t>(adj);
-                                    if (capFaceSetForCC.count(ai) == 0 ||
-                                        visitedCapFace.count(ai) > 0)
-                                    {
-                                        continue;
-                                    }
-                                    visitedCapFace.insert(ai);
-                                    fq.push(adj);
+                                    continue;
                                 }
+                                const std::size_t ai = static_cast<std::size_t>(adj);
+                                if (capFaceSetForCC.count(ai) == 0 ||
+                                    visitedCapFace.count(ai) > 0)
+                                {
+                                    continue;
+                                }
+                                visitedCapFace.insert(ai);
+                                fq.push(adj);
+                            }
+                        }
+                    }
+
+                    // Remap component ids 1..n by total cap area (largest → 1).
+                    if (componentId > 0)
+                    {
+                        const auto triangleArea = [](const CGAL_Surface& sm,
+                                                      CGAL_Surface::Face_index f) -> double {
+                            CGAL_Surface::Halfedge_index h = sm.halfedge(f);
+                            const CGAL_Surface::Point& pa = sm.point(sm.source(h));
+                            h = sm.next(h);
+                            const CGAL_Surface::Point& pb = sm.point(sm.source(h));
+                            h = sm.next(h);
+                            const CGAL_Surface::Point& pc = sm.point(sm.source(h));
+                            const double sq =
+                                CGAL::to_double(CGAL::squared_area(pa, pb, pc));
+                            return std::sqrt((std::max)(0.0, sq));
+                        };
+
+                        std::vector<double> areaByComp(
+                            static_cast<std::size_t>(componentId + 1), 0.0);
+                        for (CGAL_Surface::Face_index f : capFaceList)
+                        {
+                            const int tid = get(capFaceTagMap, f);
+                            if (tid > 0 && tid <= componentId)
+                            {
+                                areaByComp[static_cast<std::size_t>(tid)] +=
+                                    triangleArea(cgalMesh->surface, f);
                             }
                         }
 
-                        // Remap component ids 1..n by total cap area (largest → 1).
-                        if (componentId > 0)
+                        std::vector<int> order(static_cast<std::size_t>(componentId));
+                        for (int i = 0; i < componentId; ++i)
                         {
-                            const auto triangleArea = [](const CGAL_Surface& sm,
-                                                          CGAL_Surface::Face_index f) -> double {
-                                CGAL_Surface::Halfedge_index h = sm.halfedge(f);
-                                const CGAL_Surface::Point& pa = sm.point(sm.source(h));
-                                h = sm.next(h);
-                                const CGAL_Surface::Point& pb = sm.point(sm.source(h));
-                                h = sm.next(h);
-                                const CGAL_Surface::Point& pc = sm.point(sm.source(h));
-                                const double sq =
-                                    CGAL::to_double(CGAL::squared_area(pa, pb, pc));
-                                return std::sqrt((std::max)(0.0, sq));
-                            };
+                            order[static_cast<std::size_t>(i)] = i + 1;
+                        }
+                        std::sort(order.begin(), order.end(),
+                            [&](int a, int b) {
+                                return areaByComp[static_cast<std::size_t>(a)] >
+                                    areaByComp[static_cast<std::size_t>(b)];
+                            });
 
-                            std::vector<double> areaByComp(
-                                static_cast<std::size_t>(componentId + 1), 0.0);
-                            for (CGAL_Surface::Face_index f : capFaceList)
-                            {
-                                const int tid = get(capFaceTagMap, f);
-                                if (tid > 0 && tid <= componentId)
-                                {
-                                    areaByComp[static_cast<std::size_t>(tid)] +=
-                                        triangleArea(cgalMesh->surface, f);
-                                }
-                            }
+                        std::vector<int> remap(
+                            static_cast<std::size_t>(componentId + 1), 0);
+                        for (int newId = 0; newId < componentId; ++newId)
+                        {
+                            remap[static_cast<std::size_t>(
+                                order[static_cast<std::size_t>(newId)])] = newId + 1;
+                        }
 
-                            std::vector<int> order(static_cast<std::size_t>(componentId));
-                            for (int i = 0; i < componentId; ++i)
+                        for (CGAL_Surface::Face_index f : capFaceList)
+                        {
+                            const int tid = get(capFaceTagMap, f);
+                            if (tid > 0 && tid <= componentId)
                             {
-                                order[static_cast<std::size_t>(i)] = i + 1;
-                            }
-                            std::sort(order.begin(), order.end(),
-                                [&](int a, int b) {
-                                    return areaByComp[static_cast<std::size_t>(a)] >
-                                        areaByComp[static_cast<std::size_t>(b)];
-                                });
-
-                            std::vector<int> remap(
-                                static_cast<std::size_t>(componentId + 1), 0);
-                            for (int newId = 0; newId < componentId; ++newId)
-                            {
-                                remap[static_cast<std::size_t>(
-                                    order[static_cast<std::size_t>(newId)])] = newId + 1;
-                            }
-
-                            for (CGAL_Surface::Face_index f : capFaceList)
-                            {
-                                const int tid = get(capFaceTagMap, f);
-                                if (tid > 0 && tid <= componentId)
-                                {
-                                    put(capFaceTagMap, f, remap[static_cast<std::size_t>(tid)]);
-                                }
+                                put(capFaceTagMap, f, remap[static_cast<std::size_t>(tid)]);
                             }
                         }
                     }
@@ -1832,12 +2130,18 @@ int vtkSHYXRemeshWithEndpoint::RequestData(
         this->SetProgressText("Writing output");
         this->UpdateProgress(0.97);
 
-        if (!vtkCGALHelper::toVTK(cgalMesh.get(), output))
+        // Cap-only work preserves the input wall coordinates without float down-casting.
+        const int pointDataType = this->EnableWallRemesh ? VTK_FLOAT
+                                                       : patchIn->GetPoints()->GetDataType();
+        if (!WriteRemeshSurface(cgalMesh->surface, output, pointDataType))
         {
             throw std::runtime_error("toVTK returned false");
         }
         step = "Transfer input attributes";
-        this->interpolateAttributes(patchIn, output);
+        {
+            RemeshPhaseTimer timer("Endpoint attribute transfer");
+            this->interpolateAttributes(patchIn, output);
+        }
 
         step = "Write EndpointIndex";
 

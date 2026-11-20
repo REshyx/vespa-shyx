@@ -4,7 +4,7 @@
                  class="vtkSHYXClebschMapFilter"
                  label="SHYX Clebsch Map Filter">
       <Documentation
-          long_help="Inside Fluids: Clebsch Maps for visualization (SIGGRAPH 2017). Maps velocity field to S3 wave function for vortex tube visualization. Requires tetrahedral mesh with PointData vector array (e.g. Velocity)."
+          long_help="Inside Fluids: Clebsch Maps for visualization (SIGGRAPH 2017). Maps velocity field to S3 wave function for vortex tube visualization. Requires tetrahedral mesh with PointData vector array (e.g. Velocity). VESPA_LOG_ENABLED=1 enables diagnostic file logs (default off): clebsch.log in the shared UTC-time/PID session directory under VESPA_LOG_DIR (default Windows root: %LOCALAPPDATA%/VESPA/logs). Computations append with distinct run IDs."
           short_help="SHYX Clebsch Map Filter: Map velocity to Clebsch S3 wave function for vortex visualization."/>
 
       <InputProperty name="Input" command="SetInputConnection">
@@ -54,13 +54,13 @@
 
       <IntVectorProperty name="RandomSeed" label="Random Seed" command="SetRandomSeed"
           number_of_elements="1" animateable="0" default_values="42">
-        <Documentation>S3 initialization random seed for temporal coherence.</Documentation>
+        <Documentation>S3 initialization seed. Each vertex has a stable random stream derived from this seed and its point index. Initialization and matrix triplet order do not depend on SMP ranges or thread scheduling. Solver/backend floating-point differences may still affect final rounding.</Documentation>
       </IntVectorProperty>
 
       <IntVectorProperty name="UseMKL" label="Use MKL" command="SetUseMKL"
           number_of_elements="1" animateable="0" default_values="0">
         <BooleanDomain name="bool"/>
-        <Documentation>Use Intel MKL Pardiso direct solver (requires build with VESPA_USE_MKL=ON). When OFF, use iterative CG.</Documentation>
+        <Documentation>Try Intel MKL Pardiso LLT / LDLT / LU when built with VESPA_USE_MKL=ON. Fall back to CG if direct solves fail or their residuals are rejected. Builds without MKL and the OFF setting use CG.</Documentation>
       </IntVectorProperty>
 
       <Hints>

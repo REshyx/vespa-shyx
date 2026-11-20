@@ -2,7 +2,8 @@
  * @class   vtkSHYXResampleLines
  * @brief   Optional line-merge, fuse, then resample of a line network.
  *
- * Three independent steps (all default on). If all are off, the input is passed through.
+ * Three independent steps (all default on). If all are off, input geometry, topology, and
+ * existing attributes pass through, and the Degree point array is still added or updated.
  *
  * LineMerge pairwise-reduces VTK_LINE / VTK_POLY_LINE cells (binary tree: merge (0,1), (2,3),
  * ... then merge those results). In each pair the left network is kept; each right polyline is

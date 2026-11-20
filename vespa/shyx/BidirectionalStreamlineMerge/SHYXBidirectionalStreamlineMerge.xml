@@ -5,10 +5,11 @@
                  label="SHYX Bidirectional Streamline Merge"
                  name="SHYXBidirectionalStreamlineMerge">
       <Documentation short_help="SHYX Bidirectional Streamline Merge: Merge bidirectional streamlines per SeedIds; optional ids, integral, delta, random offset.">
-        Groups VTK_LINE / VTK_POLY_LINE cells by SeedIds. For each seed with two segments (typical bidirectional
-        trace), the first polyline in input order is kept, the second is reversed and concatenated; the shared
+        Groups VTK_LINE / VTK_POLY_LINE cells by SeedIds. For each seed with at least two segments (typical bidirectional
+        trace), the second polyline in input order is reversed and prepended to the first; the shared
         seed vertex is merged to one point when point ids match or when the two junction points have identical
-        coordinates (strict equality). Single-segment seeds are copied unchanged. When
+        coordinates (strict equality). More than two segments for one seed produce a warning;
+        only the first two are merged and the remaining segments are discarded. Single-segment seeds are copied unchanged. When
         Generate Point Ids is on, vtkGenerateIds adds a point-data index array (0 .. N-1) using PointIdsArrayName.
         Optional along-line sum: cumulative 0.5*(f_i+f_{i+1}) per segment along vertex order (not multiplied by
         segment length). Multi-component arrays use magnitude at each vertex for that sum. Optional backward

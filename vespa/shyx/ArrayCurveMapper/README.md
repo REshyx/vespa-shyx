@@ -1,5 +1,7 @@
 # vtkArrayCurveMapper
 
+参数名按 C++ / Server Manager（SM）键列出。Python 点属性名由 XML label 生成，可能与这些键不同；按键访问可用 `proxy.SetPropertyWithName("SM键", value)` 和 `proxy.GetPropertyValue("SM键")`。
+
 ## 示意图
 
 ![ArrayCurveMapper](../../../illustrate/ArrayCurveMapper.png)
@@ -10,9 +12,9 @@
 `vtkArrayCurveMapper` 接收指定的**点或单元**数组（标量或多维向量），通过分段线性传递函数映射到新区间。点、单元同名时**优先单元数组**。菜单 **SHYX Array Curve Mapper**，proxy `SHYXArrayCurveMapper()`。
 
 **算法流程**：
-1. **输入验证与浅拷贝**：首先检查输入数据 (`vtkDataSet`) 是否有效且包含顶点。确认后，利用浅拷贝 (`ShallowCopy`) 复制输入数据到输出中，以保留原有网格拓扑与非相关属性。
-2. **提取目标数组**：根据指定的 `InputArrayName` 提取目标数组。若数组不存在或未配置传递函数，算法将直接返回 1 保持数据原样，以保证管线的稳定性。
-3. **数据预处理与范围限制**：遍历所有顶点数据：
+1. **输入验证与浅拷贝**：首先检查输入数据 (`vtkDataSet`) 是否有效。确认后，利用浅拷贝 (`ShallowCopy`) 复制输入数据到输出中，以保留原有网格拓扑与非相关属性；不要求输入非空。
+2. **提取目标数组**：未指定 `InputArrayName` 或未配置传递函数时直接返回成功，保持数据原样。指定了名称却找不到元组数与对应点数/单元数匹配的数组时，输出错误并返回失败。
+3. **数据预处理与范围限制**：遍历选中点数组或单元数组的全部元组：
    - 对于多维向量（如坐标或速度），计算其模长 (Magnitude) 作为标量值。
    - 对于标量数据，直接读取。
    - 将提取的数值严格限制 (Clamp) 在 `[InputRangeMin, InputRangeMax]` 区间内。

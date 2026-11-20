@@ -49,8 +49,9 @@ public:
 
   //@{
   /**
-   * If on (default), call CGAL repair_polygon_soup() after optional orient (splits non-manifold
-   * vertices / repairs soup so polygon_soup_to_polygon_mesh is more likely to succeed).
+   * If on (default), call CGAL repair_polygon_soup() after optional orient: merge exactly
+   * duplicate points, simplify/split pinched polygons, remove invalid/duplicate polygons and
+   * isolated points. Non-manifold vertex duplication belongs to orient_polygon_soup().
    */
   vtkGetMacro(AttemptOrientRepair, bool);
   vtkSetMacro(AttemptOrientRepair, bool);

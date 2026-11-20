@@ -5,6 +5,7 @@
 #include <vtkDataArray.h>
 #include <vtkDataSet.h>
 #include <vtkDataSetSurfaceFilter.h>
+#include <vtkGenericCell.h>
 #include <vtkImplicitPolyDataDistance.h>
 #include <vtkInformation.h>
 #include <vtkInformationVector.h>
@@ -60,24 +61,19 @@ namespace
 
 double InterpolateScalarAtPoint(
     vtkCellLocator* locator,
-    vtkDataSet* dataset,
     vtkDataArray* arr,
-    const double pt[3])
+    const double pt[3],
+    vtkGenericCell* cell)
 {
     double closestPoint[3];
     vtkIdType cellId = -1;
     int subId = 0;
     double dist2 = 0.0;
 
-    locator->FindClosestPoint(pt, closestPoint, cellId, subId, dist2);
+    // The overload with a caller-owned cell is safe for concurrent queries.
+    locator->FindClosestPoint(pt, closestPoint, cell, cellId, subId, dist2);
 
     if (cellId < 0)
-    {
-        return 0.0;
-    }
-
-    vtkCell* cell = dataset->GetCell(cellId);
-    if (!cell)
     {
         return 0.0;
     }
@@ -266,6 +262,14 @@ int vtkSHYXDensityBasedSampler::RequestData(
     }
 #endif
 
+    // Thread-local buffers may be enumerated in any order. Restore the serial
+    // grid order before pairing points with the seeded probability sequence.
+    std::sort(interiorPts.begin(), interiorPts.end(), [](const auto& a, const auto& b) {
+        if (a[2] != b[2]) return a[2] < b[2];
+        if (a[1] != b[1]) return a[1] < b[1];
+        return a[0] < b[0];
+    });
+
     if (interiorPts.empty())
     {
         vtkWarningMacro("No interior points found. Check that the input mesh is closed.");
@@ -322,20 +326,22 @@ int vtkSHYXDensityBasedSampler::RequestData(
 
 #ifdef VESPA_USE_SMP
         vtkSMPTools::For(0, numInterior, [&](vtkIdType begin, vtkIdType end) {
+            vtkNew<vtkGenericCell> cell;
             for (vtkIdType i = begin; i < end; ++i)
             {
                 const double* pt = interiorPts[static_cast<size_t>(i)].data();
-                double rawValue = InterpolateScalarAtPoint(locator, input, densityArray, pt);
+                double rawValue = InterpolateScalarAtPoint(locator, densityArray, pt, cell);
                 double density =
                     (rangeSpan > 1e-15) ? (rawValue - scalarRange[0]) / rangeSpan : 0.5;
                 densityValues[static_cast<size_t>(i)] = std::max(0.0, std::min(1.0, density));
             }
         });
 #else
+        vtkNew<vtkGenericCell> cell;
         for (vtkIdType i = 0; i < numInterior; ++i)
         {
             const double* pt = interiorPts[static_cast<size_t>(i)].data();
-            double rawValue = InterpolateScalarAtPoint(locator, input, densityArray, pt);
+            double rawValue = InterpolateScalarAtPoint(locator, densityArray, pt, cell);
             double density =
                 (rangeSpan > 1e-15) ? (rawValue - scalarRange[0]) / rangeSpan : 0.5;
             densityValues[static_cast<size_t>(i)] = std::max(0.0, std::min(1.0, density));

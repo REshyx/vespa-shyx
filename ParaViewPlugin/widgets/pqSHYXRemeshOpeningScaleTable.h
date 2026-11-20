@@ -13,8 +13,9 @@ class QTimer;
 class vtkEventQtSlotConnect;
 
 /**
- * One row per positive EndpointIndex when Anchor boundary size is on and Protect
- * constraints is off. The first column is that cell id, not a row number. Scale
+ * One row per opening when Anchor boundary size is on and Protect constraints is
+ * off. The first column is its cell-data EndpointIndex label when positive, or
+ * a dash when absent; it is not a cell index or a table row number. Scale
  * multiplies the whole opening's mean border-edge length.
  * Stored as (EndpointIndex, centroid x, y, z, scale).
  */

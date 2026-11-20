@@ -41,7 +41,9 @@ public:
    * FrameRate to give seconds. Every frame advances the phase by exactly 1/FrameRate seconds, so
    * image sequences exported through Save Animation / Save Screenshot are continuous and
    * reproducible regardless of per-frame render cost. Switching to this mode resets the counter
-   * to 0 so every export starts at the same frame.
+   * to 0; the next animated REQUEST_RENDER increments it to 1 before shader use.
+   * Reproducibility requires resetting the counter and the same render-call sequence;
+   * extra interactive renders also advance it.
    */
   static constexpr int TimeSourceRealTime = 0;
   static constexpr int TimeSourceRenderFrames = 1;
@@ -69,7 +71,8 @@ public:
   /**
    * Render-frame counter used by TimeSourceRenderFrames: it increments once per rendered frame
    * (only while Animate is on) and is the frame number divided by FrameRate that reaches the
-   * shader. Set it to seek (e.g. 0 to restart the sequence at a known phase).
+   * shader. The counter increments before shader use, so setting N makes the next
+   * animated render use N+1. Setting 0 restarts from a known phase.
    */
   void SetFrameCount(int count);
   int GetFrameCount();
@@ -101,7 +104,7 @@ public:
   vtkGetMacro(Randomize, bool);
   vtkBooleanMacro(Randomize, bool);
 
-  /** Random phase spread in pulse cycles (0 = none, >= 1 = fully de-synchronized). */
+  /** Random phase spread in pulse cycles (0 = none, 1 spans a full cycle). */
   vtkSetMacro(RandomizeScale, double);
   vtkGetMacro(RandomizeScale, double);
 

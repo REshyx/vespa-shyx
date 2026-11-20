@@ -65,8 +65,9 @@ public:
 
     ///@{
     /**
-     * Max ratio of the surface area that the contracted mesh can reach
-     * before the algorithm terminates. Default is 1e-4.
+     * Convergence threshold for the absolute area change in one contraction
+     * iteration, divided by the original input surface area. This is CGAL's
+     * area_variation_factor, not the remaining-area ratio. Default is 1e-4.
      */
     vtkGetMacro(AreaThreshold, double);
     vtkSetMacro(AreaThreshold, double);

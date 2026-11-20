@@ -178,7 +178,7 @@
                            default_values="1.8">
         <DoubleRangeDomain name="range" min="0" max="10"/>
         <Documentation>
-          Maximum radius-edge ratio for quality meshing (TetGen -q). Default 1.8. When > 0, must be >= 1.2. Set to 0 for no limit on radius ratio (but quality meshing still enabled if Min Dihedral Angle > 0).
+          Maximum radius-edge ratio for quality meshing (TetGen -q). Default 1.8. Values in (0, 1.2) fall back to 1.8. Zero disables the explicit ratio; however, if both quality limits are zero and surface density sizing is ON, the implementation uses ratio 1.8 to enable quality refinement.
         </Documentation>
         <Hints>
           <PropertyWidgetDecorator type="GenericDecorator"
@@ -213,7 +213,7 @@
         <BooleanDomain name="bool"/>
         <Documentation>
           When ON, TetGen does not insert Steiner points on the boundary (-Y). The input surface mesh is preserved without modification. Incompatible with CDT.
-          Forced ON when Interior vertices is Surface vertices only or On extracted skeleton.
+          Forced ON in Prescribed pipeline points mode, including when no interior source is selected.
         </Documentation>
         <Hints>
           <PropertyWidgetDecorator type="GenericDecorator"
@@ -261,7 +261,9 @@
                          panel_visibility="advanced">
         <IntRangeDomain name="range" min="1" max="7"/>
         <Documentation>
-          CDT refinement scheme 1-7 (-D#). Only used when Use CDT is ON.
+          TetGen -D# refinement bit mask: 1 for segments, 2 for facets, 4 for volume;
+          7 enables all three. Not a monotonic density level. Only used in Quality mode
+          when Use CDT is ON and Preserve Surface is OFF.
         </Documentation>
         <Hints>
           <PropertyWidgetDecorator type="GenericDecorator"
@@ -304,8 +306,8 @@
                          default_values="1">
         <BooleanDomain name="bool"/>
         <Documentation>
-          Requires Probe input point data. When both are ON, binarize the selected array in place
-          (values &lt;= 0 become 0, values &gt; 0 become 1). Cell-centered arrays are converted
+          Requires Probe input point data. When both are ON, binarize the selected array on a deep copy of the input
+          (first component &lt;= 0 becomes 0, &gt; 0 becomes 1, copied to every component). A missing selected array makes this step fail. Cell-centered arrays are converted
           to point data via vtkCellDataToPointData before probing onto the volume mesh.
         </Documentation>
         <Hints>
@@ -374,7 +376,7 @@
           its incident surface triangle edges, times Surface sizing scale. TetGen propagates h
           into the volume by linear interpolation during quality refinement (-q). Useful when
           the input surface is already adaptively remeshed (fine where curved, coarse elsewhere).
-          Incompatible with neither quality meshing nor -m; -q is enabled automatically if needed.
+          Only used in Quality mode; -q is enabled automatically if needed.
         </Documentation>
         <Hints>
           <PropertyWidgetDecorator type="GenericDecorator"

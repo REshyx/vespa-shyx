@@ -37,6 +37,7 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -51,12 +52,21 @@ namespace pmp_int = CGAL::Polygon_mesh_processing;
 // process-wide behaviour. Release builds compile those checks out.
 struct CgalThrowOnError
 {
-  CGAL::Failure_behaviour Previous;
+  inline static std::mutex Mutex;
+  inline static unsigned int Users = 0;
+  inline static CGAL::Failure_behaviour Previous = CGAL::THROW_EXCEPTION;
   CgalThrowOnError()
-    : Previous(CGAL::set_error_behaviour(CGAL::THROW_EXCEPTION))
   {
+    std::lock_guard<std::mutex> lock(Mutex);
+    if (Users++ == 0)
+      Previous = CGAL::set_error_behaviour(CGAL::THROW_EXCEPTION);
   }
-  ~CgalThrowOnError() { CGAL::set_error_behaviour(this->Previous); }
+  ~CgalThrowOnError()
+  {
+    std::lock_guard<std::mutex> lock(Mutex);
+    if (--Users == 0)
+      CGAL::set_error_behaviour(Previous);
+  }
   CgalThrowOnError(const CgalThrowOnError&) = delete;
   CgalThrowOnError& operator=(const CgalThrowOnError&) = delete;
 };
@@ -488,7 +498,7 @@ inline void PrepareIccVertexNormalsForAdaptiveSizing(CGAL_Surface& mesh,
   const auto vn_map = vn_pair.first;
 
   // CGAL 6.x: pass the property map as the 2nd argument (not parameters::vertex_normal_map alone).
-  pmp_int::compute_vertex_normals(mesh, vn_map);
+  ComputeRemeshVertexNormals(mesh, vn_map);
 
   if (faceInMaskByFaceIdx == nullptr || faceInMaskByFaceIdx->empty())
   {

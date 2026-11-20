@@ -2,9 +2,10 @@
  * @class   vtkCGALPCAEstimateNormals
  * @brief   Normal estimation from an unorganized point set.
  *
- * vtkCGALPCAEstimateNormals estimates the normals of a point set through PCA (either over a fixed
-        number of neighbors or using a spherical neighborhood radius of a factor times
-        the average spacing) and orients the normals.
+ * vtkCGALPCAEstimateNormals estimates point normals through PCA over NumberOfNeighbors
+ * nearest neighbors. This wrapper exposes no fixed-radius neighborhood mode.
+ * MST orientation runs when OrientNormals or DeleteUnoriented is enabled;
+ * DeleteUnoriented also removes points whose normals could not be oriented.
  * Adapted from
  * https://doc.cgal.org/latest/Point_set_processing_3/index.html#Point_set_processing_3NormalEstimation
  */
@@ -24,8 +25,7 @@ public:
   void PrintSelf(ostream& os, vtkIndent indent) override;
 
   /**
-   * Get/set the number of neighbors for computing the normal when Neighborhood=="Fixed Number of
-   Neighbors" and for computing the average spacing when Neighborhood=="Fixed Radius".
+   * Get/set the number of neighbors for PCA normal estimation and MST orientation.
    * Default is 18.
    **/
   vtkGetMacro(NumberOfNeighbors, unsigned int);

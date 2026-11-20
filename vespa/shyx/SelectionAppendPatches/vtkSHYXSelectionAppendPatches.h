@@ -5,11 +5,12 @@
  * Each stored row is a geometry patch: ExtractSelection from Input, a repeatable CustomPatches
  * input, or a parametric box/sphere. Add from Celldata is a UI helper that writes selection rows
  * (one unique CellData value per row). The table keeps duplicate names as separate rows. Apply
- * merges rows that share a name into one output patch (union of meshes / cell ids) and keeps the
- * mark of the first occurrence of that name. Unique names are marked 0, 1, 2, ... in table order.
+ * appends geometry from valid same-named rows into one output patch with vtkAppendPolyData.
+ * This does not boolean-union or deduplicate overlapping faces. Unique names are marked
+ * 0, 1, 2, ... in first-valid-occurrence order.
  * Unused parent cells are not appended; patches do not share points or GlobalIds. Apply rebuilds
  * the collection from PatchNames / PatchCellIds / PatchKinds / PatchParams. The optional Selection
- * port is used only when those lists are empty (single geo_0).
+ * port is used when the rows yield no valid patches, including empty lists (single geo_0).
  *
  * Output port 0 is the added patches (vtkPartitionedDataSetCollection). Output port 1 is the Input
  * minus the union of selection-row cell ids (same concrete type as Input when possible). Custom
@@ -41,8 +42,8 @@ public:
 
   /**
    * Newline-separated patch names (table order). Empty lines become geo_N. Duplicate names are
-   * merged into one output patch and reuse the earlier mark. Unique names are marked 0, 1, 2, ...
-   * in first-seen order. Names need not end with _N.
+   * appended into one output patch. Unique names are marked 0, 1, 2, ...
+   * in first-valid-occurrence order; overlapping faces are not deduplicated. Names need not end with _N.
    */
   vtkSetStringMacro(PatchNames);
   vtkGetStringMacro(PatchNames);

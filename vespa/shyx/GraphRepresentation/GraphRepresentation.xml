@@ -49,7 +49,7 @@
                             label="Vertex array"
                             number_of_elements="1">
         <Documentation>
-          Point (or cell) array written inside each vertex circle. IDs (default) uses
+          Point-data array written inside each vertex circle. IDs (default) uses
           point indices. None hides the numbers but keeps the circles.
         </Documentation>
         <RepresentedArrayListDomain name="array_list"

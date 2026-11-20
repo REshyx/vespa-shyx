@@ -1,11 +1,12 @@
 /**
  * @class   vtkSHYXFlipSelectedCellsWindingFilter
- * @brief   Reverse the order of point ids for each selected cell in vtkPolyData (flip winding / face normal).
+ * @brief   Reverse selected cells' point-id order in vtkPolyData (geometric winding).
  *
  * Port 0 is the mesh. Port 1 is optional vtkSelection (ParaView Selection port). vtkPolyData::ReverseCell
  * is applied to each selected cell. Optional SelectionCellArrayName on port 0 marks cells when
  * Selection resolves to nothing (scalar &gt; 0.5 or integral non-zero). If there is still no cell
  * to flip (no selection, empty mask, etc.), every cell is reversed.
+ * Existing point/cell normal arrays are copied unchanged; recompute normals downstream if needed.
  */
 
 #ifndef vtkSHYXFlipSelectedCellsWindingFilter_h

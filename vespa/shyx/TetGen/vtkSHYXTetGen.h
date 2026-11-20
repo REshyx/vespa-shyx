@@ -52,7 +52,8 @@ public:
     /**
      * Maximum radius-edge ratio for quality meshing. TetGen -q.
      * When > 0, enables quality mesh generation with this constraint.
-     * Default 1.8. When enabled (value > 0), must be >= 1.2. Set to 0 for no limit on radius ratio.
+     * Default 1.8. Values in (0, 1.2) fall back to 1.8. Zero disables the explicit ratio,
+     * except that surface density sizing uses 1.8 when both quality limits are zero.
      */
     vtkGetMacro(MaxRadiusEdgeRatio, double);
     vtkSetClampMacro(MaxRadiusEdgeRatio, double, 0.0, 10.0);
@@ -93,7 +94,8 @@ public:
     ///@}
 
     ///@{
-    /** CDT refinement level (1-7). TetGen -D#. Only used when UseCDT is ON. Default 7. */
+    /** TetGen -D# refinement bit mask (1: segments, 2: facets, 4: volume). Default 7.
+     * Used in quality mode when UseCDT is ON and Nobisect is OFF; not a monotonic density level. */
     vtkGetMacro(CDTRefine, int);
     vtkSetClampMacro(CDTRefine, int, 1, 7);
     ///@}
@@ -138,8 +140,9 @@ public:
 
     ///@{
     /**
-     * When ON (and Probe input point data is ON), binarize the chosen input array in place
-     * (values <= 0 -> 0, > 0 -> 1). Cell-centered arrays are converted to point data via
+     * When ON (and Probe input point data is ON), binarize the chosen array on a deep copy
+     * of the input (first component <= 0 -> 0, > 0 -> 1, copied to all components).
+     * A missing selected array makes the probing step fail. Cell-centered arrays are converted to point data via
      * vtkCellDataToPointData before probing. Array slot 0 (ParaView picker). Default ON.
      * Default array: cell-centered \c EndpointIndex.
      */

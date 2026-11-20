@@ -386,7 +386,8 @@
         <BooleanDomain name="bool"/>
         <Documentation>
           CGAL `use_area_smoothing`. Requires Ceres at build time (CGAL_PMP_USE_CERES_SOLVER).
-          Without Ceres CGAL prints a warning and disables it; the angle path still runs.
+          Without Ceres this filter disables the area path before calling CGAL; angle smoothing
+          can still run. If neither effective path is enabled, the mesh is unchanged with a warning.
         </Documentation>
         <Hints>
           <PropertyWidgetDecorator type="GenericDecorator"
@@ -507,7 +508,8 @@
          panel_visibility="advanced">
          <BooleanDomain name="bool"/>
          <Documentation>
-           If ON, point/cell data are copied onto the smoothed mesh.
+           Whole Mesh: if ON, point/cell data are copied onto the smoothed mesh. Selected Cells
+           preserves the original topology and arrays regardless of this switch.
          </Documentation>
       </IntVectorProperty>
 

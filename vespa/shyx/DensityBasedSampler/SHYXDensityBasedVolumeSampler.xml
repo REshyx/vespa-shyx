@@ -3,14 +3,15 @@
     <SourceProxy class="vtkSHYXDensityBasedSampler"
                  label="SHYX Density-Based Volume Sampler"
                  name="SHYXDensityBasedVolumeSampler">
-      <Documentation short_help="SHYX Density-Based Volume Sampler: Samples random points inside a closed mesh with density controlled by a scalar field.">
-        This filter generates random sample points within the enclosed volume of
+      <Documentation short_help="SHYX Density-Based Volume Sampler: Probabilistically retain interior Cartesian lattice points using a scalar density field.">
+        This filter retains Cartesian lattice candidates within the enclosed volume of
         a mesh. It accepts either a volume mesh (vtkUnstructuredGrid, e.g. .vtu)
         or a closed surface mesh (vtkPolyData). For volume meshes the outer
         surface is extracted automatically for the inside/outside test, and the
         volume cells are used for accurate scalar interpolation. The spatial
         density of the output point cloud is governed by a user-selected scalar
-        array, automatically linearly mapped from its value range to 0-100%.
+        array, automatically linearly mapped from its value range to 0-100% (a constant
+        array uses 50%). Uniform mode keeps all interior candidates without randomizing positions.
       </Documentation>
 
       <InputProperty name="Input"
@@ -55,8 +56,9 @@
                          default_values="100000">
         <IntRangeDomain name="range" min="1" max="100000000"/>
         <Documentation>
-          Number of Cartesian grid points to pre-sample. Output = interior points
-          kept after density filtering.
+          Target number of Cartesian grid points. Resolution is rounded per axis using
+          the bounding-box aspect ratio, so the actual count may differ. Output = interior
+          candidates kept after density filtering.
         </Documentation>
       </IntVectorProperty>
 
@@ -66,8 +68,9 @@
                          number_of_elements="1"
                          default_values="0">
         <Documentation>
-          Random seed for reproducible results. Change this value to
-          obtain a different point distribution.
+          Random seed for probability filtering; ignored in uniform mode. Interior candidates
+          are restored to grid order before filtering, so the same seed gives the same ordered
+          samples in serial and SMP builds regardless of thread scheduling.
         </Documentation>
       </IntVectorProperty>
 

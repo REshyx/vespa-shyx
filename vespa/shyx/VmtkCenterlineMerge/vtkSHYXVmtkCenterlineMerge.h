@@ -5,10 +5,10 @@
  * Single input: centerline vtkPolyData (LINE / POLY_LINE) with a point-data radius array
  * (default MaximumInscribedSphereRadius). No vessel surface. Single output port.
  *
- * Three independent steps (all off = passthrough):
+ * Three processing switches (all off = passthrough; Merge requires Extract):
  * - ExtractCenterlineBranches: vtkvmtkCenterlineBranchExtractor (tracts + GroupIds / Blanking).
  *   The tract output is cached; toggling Merge / Reconstruct does not re-extract unless the
- *   input polydata or radius array changes.
+ *   input geometry, radius array, or SplitBySharedEndpoints changes.
  * - MergeCenterlines: vtkvmtkMergeCenterlines; UI only when Extract is on.
  * - SplitBySharedEndpoints: partition input polylines by shared endpoints, then extract/merge
  *   each cluster so Appended extra paths cannot glue distant inlet groups.

@@ -22,10 +22,10 @@
 2. 从任意前景点做测地距离，最远点所在的一圈体素取质心，把根挪到开口中心，而不是帽缘。
 3. 惩罚场：`penaltyScale * (1 - r / rMax) ^ exponent + 归一化测地距离`。边权是终点惩罚乘物理步长。
 4. 下一个目标是剩余体素里测地距离最大的点，同样收到开口中心。沿最短路径回溯，直到撞上已有骨架，只把新的一段写成折线。
-5. 沿路径把半径 `scale * r + const` 的轴对齐立方体标成已访问。`scale` / `const` 用图像物理单位，不是纳米。血管上 `const` 保持 0；`scale` 1.5 留分支，4–10 几乎只留主干。
+5. 沿路径把半径 `scale * r + const` 的轴对齐立方体标成已访问。`scale` 是无量纲倍数，`r` 和 `const` 使用图像 spacing 对应的物理长度单位。血管上 `const` 通常保持 0；增大 `scale` 会覆盖更大邻域并抑制短分支，具体效果取决于几何。
 6. **Fix Branching**（默认开）：已有骨架上的惩罚清零，下一条路径会贴着旧线走到分叉附近再离开。
 7. **Reach Volume Boundary**（默认开）：前景贴着体数据六个面时，先连到接触面里半径最大的体素。
 
 内部空洞会把距离场吸过去。要填洞先用 **SHYX Image Morphology** 的 Close。这不是 VMTK 表面 Voronoi 中心线；下游若认 `MaximumInscribedSphereRadius`，这条折线可以直接当半径用。
 
-Python：`SHYXImageTeasarCenterline()`。
+Python（`paraview.simple`）：`SHYXImageTEASARCenterlines()`，由界面标签生成。Server Manager XML 名仍为 `SHYXImageTeasarCenterline`；二者不要混用。

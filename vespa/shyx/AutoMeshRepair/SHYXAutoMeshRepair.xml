@@ -106,8 +106,9 @@
                          default_values="1">
         <BooleanDomain name="bool"/>
         <Documentation>
-          When on, runs CGAL repair_polygon_soup after optional orient (splits non-manifold vertices, etc.)
-          to improve chances that polygon_soup_to_polygon_mesh succeeds.
+          When on, runs CGAL repair_polygon_soup after optional orient: merges exactly duplicate
+          points, simplifies/splits pinched polygons, and removes invalid/duplicate polygons and
+          isolated points. Non-manifold vertex duplication is performed by orient_polygon_soup.
         </Documentation>
       </IntVectorProperty>
 

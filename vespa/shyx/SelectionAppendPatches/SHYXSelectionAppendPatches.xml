@@ -5,7 +5,7 @@
                  label="SHYX Selection Append Patches">
       <Documentation
           short_help="SHYX Selection Append Patches: Add extracted, pipeline, CellData, and shape patches into a PartitionedDataSetCollection."
-          long_help="Snapshots cell selections, unique values of an Input CellData array, pipeline geometry, or parametric box/sphere shapes into the patch table. Add from Celldata makes one row per unique value (name = the value; first component of vectors). Rename only; names need not end with _N. The table keeps every row. Apply merges rows with the same name into one output patch and reuses the earlier mark. Unique names are marked 0, 1, 2, ... in table order (constant cell/field array Mark Array Name, default PatchMark). A leading eye shows or hides that output patch in the active view (BlockSelectors / BlockVisibilities, same as Hide Block; same-named rows share one block). Selection / CellData rows run vtkExtractSelection. Pipeline / box / sphere rows become extra geometry partitions (for SnappyHexMesh regions or any other consumer). Port 0 is the added patches; port 1 is Input minus the union of selection-row cells. With Apply on Add (default), each Add or Remove applies so both ports refresh. Uncheck Apply on Add to skip Apply and allow overlapping picks. Select a box/sphere row's widget in the 3D view to move and resize it."/>
+          long_help="Snapshots cell selections, unique values of an Input CellData array, pipeline geometry, or parametric box/sphere shapes into the patch table. Add from Celldata makes one row per unique value (name = the value; first component of vectors). Rename only; names need not end with _N. The table keeps every row. Apply appends valid rows with the same name using vtkAppendPolyData; overlapping faces are not deduplicated or boolean-unioned. Unique names are marked 0, 1, 2, ... in first-valid-occurrence order (constant cell/field array Mark Array Name, default PatchMark). A leading eye shows or hides that output patch in the active view (BlockSelectors / BlockVisibilities, same as Hide Block; same-named rows share one block). Selection / CellData rows run vtkExtractSelection. Pipeline / box / sphere rows become extra geometry partitions (for SnappyHexMesh regions or any other consumer). Port 0 is the added patches; port 1 is Input minus the union of selection-row cells. With Apply on Add (default), each Add or Remove applies so both ports refresh. Uncheck Apply on Add to skip Apply and allow overlapping picks. Select a box/sphere row's widget in the 3D view to move and resize it."/>
 
       <OutputPort name="Added patches" index="0" id="port0"/>
       <OutputPort name="Remaining cells" index="1" id="port1"/>
@@ -34,7 +34,8 @@
         <Documentation>
           Optional live vtkSelection. Hidden from the default panel: Add from selection reads the
           3D-view selection directly (Copy Active Selection is not required). Used when the patch
-          table is empty (single geo_0) or as an Add fallback / Python SelectionInput.
+          rows yield no valid patch (including an empty table; single geo_0), or as an Add
+          fallback / Python SelectionInput.
         </Documentation>
         <Hints>
           <SelectionInput/>
@@ -79,8 +80,8 @@
           number_of_elements="1" default_values="" animateable="0">
         <Documentation>
           Newline-separated patch names (table Name column; one line per table row, duplicates kept).
-          Apply merges duplicate names into one output patch and reuses the earlier mark. Unique
-          names are marked 0, 1, 2, ... in first-seen order. Shown via the Patches table, not as a
+          Apply appends valid same-named rows into one output patch (no face deduplication).
+          Unique names are marked 0, 1, 2, ... in first-valid-occurrence order. Shown via the Patches table, not as a
           raw text box.
         </Documentation>
       </StringVectorProperty>

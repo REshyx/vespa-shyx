@@ -5,12 +5,15 @@
 #include "vtkSHYXHoleFillFilter.h"
 
 #include <vtkAppendPolyData.h>
+#include <vtkBoundingBox.h>
 #include <vtkCellArray.h>
 #include <vtkCellData.h>
 #include <vtkDataArray.h>
 #include <vtkDataObject.h>
 #include <vtkDataSet.h>
 #include <vtkExtractSelection.h>
+#include <vtkDoubleArray.h>
+#include <vtkFieldData.h>
 #include <vtkFloatArray.h>
 #include <vtkGeometryFilter.h>
 #include <vtkIdList.h>
@@ -18,6 +21,7 @@
 #include <vtkInformation.h>
 #include <vtkInformationVector.h>
 #include <vtkNew.h>
+#include <vtkMath.h>
 #include <vtkObjectFactory.h>
 #include <vtkPointData.h>
 #include <vtkPoints.h>
@@ -37,6 +41,7 @@
 #include <boost/property_map/property_map.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <exception>
 #include <memory>
@@ -76,113 +81,160 @@ double ResolveWrapLength(double value, double longest)
   return kSelectionWrapScale * longest;
 }
 
-vtkSmartPointer<vtkPolyData> ForceDataSetToPolyData(vtkDataSet* ds)
+void CollectCellsFromExtracted(vtkDataSet* mesh, vtkDataSet* extracted,
+  std::set<vtkIdType>& selected);
+
+vtkBoundingBox OriginalCellMaskBounds(vtkInformationVector* inputs, const char* arrayName)
 {
-  if (!ds)
+  vtkBoundingBox bounds;
+  for (int i = 0; inputs && i < inputs->GetNumberOfInformationObjects(); ++i)
   {
-    return nullptr;
-  }
-  if (auto* pd = vtkPolyData::SafeDownCast(ds))
-  {
-    return pd;
-  }
-
-  vtkNew<vtkGeometryFilter> geometry;
-  geometry->SetInputData(ds);
-  geometry->Update();
-  vtkPolyData* out = geometry->GetOutput();
-  if (!out)
-  {
-    return nullptr;
-  }
-
-  vtkSmartPointer<vtkPolyData> copy = vtkSmartPointer<vtkPolyData>::New();
-  copy->ShallowCopy(out);
-  return copy;
-}
-
-void CollectCellsFromExtracted(vtkPolyData* mesh, vtkDataSet* extracted, std::set<vtkIdType>& selected);
-
-/**
- * Convert every port-0 connection to vtkPolyData, extract port-1 selection i against input i
- * (cell ids stay local to that producer), remap by append offset, then merge with vtkAppendPolyData.
- * Empty / failed conversions are skipped and do not consume an offset (selection i is unused).
- */
-vtkSmartPointer<vtkPolyData> MergeInputsAndCollectSelection(
-  vtkInformationVector* inVec, vtkInformationVector* selVec, std::set<vtkIdType>& selected)
-{
-  selected.clear();
-  if (!inVec)
-  {
-    return nullptr;
-  }
-
-  const int nInputs = inVec->GetNumberOfInformationObjects();
-  const int nSel = selVec ? selVec->GetNumberOfInformationObjects() : 0;
-  std::vector<vtkSmartPointer<vtkPolyData>> parts;
-  parts.reserve(static_cast<std::size_t>(nInputs));
-  vtkIdType offset = 0;
-
-  for (int i = 0; i < nInputs; ++i)
-  {
-    vtkDataSet* ds = vtkDataSet::GetData(inVec, i);
-    vtkSmartPointer<vtkPolyData> pd = ForceDataSetToPolyData(ds);
-    if (!pd || pd->GetNumberOfCells() == 0)
+    vtkDataSet* data = vtkDataSet::GetData(inputs, i);
+    vtkDataArray* mask = data ? data->GetCellData()->GetArray(arrayName) : nullptr;
+    if (!mask)
     {
       continue;
     }
-
-    vtkSelection* sel = (i < nSel) ? vtkSelection::GetData(selVec, i) : nullptr;
-
-    if (sel && sel->GetNumberOfNodes() > 0)
+    const vtkIdType count = std::min(data->GetNumberOfCells(), mask->GetNumberOfTuples());
+    for (vtkIdType cell = 0; cell < count; ++cell)
     {
-      vtkNew<vtkExtractSelection> extract;
-      extract->SetInputData(0, pd);
-      extract->SetInputData(1, sel);
-      extract->Update();
-      vtkDataSet* extracted = vtkDataSet::SafeDownCast(extract->GetOutputDataObject(0));
-      if (extracted && (extracted->GetNumberOfCells() > 0 || extracted->GetNumberOfPoints() > 0))
+      const double value = mask->GetTuple1(cell);
+      if (mask->IsIntegral() ? value != 0.0 : value > 0.5)
       {
-        std::set<vtkIdType> local;
-        CollectCellsFromExtracted(pd, extracted, local);
-        for (vtkIdType id : local)
+        double cellBounds[6];
+        data->GetCellBounds(cell, cellBounds);
+        if (vtkMath::AreBoundsInitialized(cellBounds))
         {
-          selected.insert(id + offset);
+          bounds.AddBounds(cellBounds);
         }
       }
     }
-
-    parts.push_back(pd);
-    offset += pd->GetNumberOfCells();
   }
+  return bounds;
+}
 
-  if (parts.empty())
-  {
+/** Resolve selections on original datasets, map to exterior faces by original-cell ids,
+ * then use per-type offsets for vtkAppendPolyData's verts/lines/polys/strips ordering. */
+vtkSmartPointer<vtkPolyData> MergeInputsAndCollectSelection(vtkInformationVector* inVec,
+  vtkInformationVector* selVec, std::set<vtkIdType>& selected, vtkBoundingBox& selectionBounds)
+{
+  selected.clear();
+  selectionBounds = vtkBoundingBox();
+  if (!inVec)
     return nullptr;
+  struct Part
+  {
+    vtkSmartPointer<vtkPolyData> Surface;
+    std::set<vtkIdType> Selected;
+    std::array<vtkIdType, 4> Counts;
+  };
+  std::vector<Part> parts;
+  std::array<vtkIdType, 4> totals = { 0, 0, 0, 0 };
+  const int nInputs = inVec->GetNumberOfInformationObjects();
+  const int nSel = selVec ? selVec->GetNumberOfInformationObjects() : 0;
+  for (int i = 0; i < nInputs; ++i)
+  {
+    vtkDataSet* ds = vtkDataSet::GetData(inVec, i);
+    if (!ds)
+      continue;
+    std::set<vtkIdType> originalSelected;
+    vtkSelection* sel = i < nSel ? vtkSelection::GetData(selVec, i) : nullptr;
+    if (sel && sel->GetNumberOfNodes() > 0)
+    {
+      vtkNew<vtkExtractSelection> extract;
+      extract->SetInputData(0, ds);
+      extract->SetInputData(1, sel);
+      extract->Update();
+      if (auto* extracted = vtkDataSet::SafeDownCast(extract->GetOutputDataObject(0)))
+      {
+        CollectCellsFromExtracted(ds, extracted, originalSelected);
+        double bounds[6];
+        extracted->GetBounds(bounds);
+        if (vtkMath::AreBoundsInitialized(bounds))
+          selectionBounds.AddBounds(bounds);
+      }
+    }
+    Part part;
+    if (auto* pd = vtkPolyData::SafeDownCast(ds))
+    {
+      part.Surface = pd;
+      part.Selected = std::move(originalSelected);
+    }
+    else
+    {
+      std::string idName = "__SHYXSelectionFillOriginalCellIds";
+      while (ds->GetCellData()->HasArray(idName.c_str()))
+        idName += "_";
+      vtkNew<vtkGeometryFilter> geometry;
+      geometry->SetInputData(ds);
+      geometry->PassThroughCellIdsOn();
+      geometry->SetOriginalCellIdsName(idName.c_str());
+      geometry->Update();
+      vtkPolyData* surface = geometry->GetOutput();
+      if (!surface || surface->GetNumberOfCells() == 0)
+        continue;
+      auto* originalIds = vtkIdTypeArray::SafeDownCast(
+        surface->GetCellData()->GetArray(idName.c_str()));
+      if (!originalSelected.empty())
+      {
+        if (!originalIds || originalIds->GetNumberOfTuples() != surface->GetNumberOfCells())
+        {
+          vtkErrorWithObjectMacro(ds, "Surface extraction did not preserve original cell ids.");
+          return nullptr;
+        }
+        for (vtkIdType cid = 0; cid < surface->GetNumberOfCells(); ++cid)
+          if (originalSelected.count(originalIds->GetValue(cid)))
+            part.Selected.insert(cid);
+      }
+      part.Surface = vtkSmartPointer<vtkPolyData>::New();
+      part.Surface->ShallowCopy(surface);
+      part.Surface->GetCellData()->RemoveArray(idName.c_str());
+    }
+    if (part.Surface->GetNumberOfCells() == 0)
+      continue;
+    part.Counts = { part.Surface->GetNumberOfVerts(), part.Surface->GetNumberOfLines(),
+      part.Surface->GetNumberOfPolys(), part.Surface->GetNumberOfStrips() };
+    for (std::size_t type = 0; type < totals.size(); ++type)
+      totals[type] += part.Counts[type];
+    parts.push_back(std::move(part));
+  }
+  if (parts.empty())
+    return nullptr;
+  std::array<vtkIdType, 4> preceding = { 0, 0, 0, 0 };
+  vtkNew<vtkAppendPolyData> append;
+  for (const Part& part : parts)
+  {
+    for (vtkIdType cid : part.Selected)
+    {
+      vtkIdType local = cid;
+      vtkIdType typeStart = 0;
+      for (std::size_t type = 0; type < totals.size(); ++type)
+      {
+        if (local < part.Counts[type])
+        {
+          selected.insert(typeStart + preceding[type] + local);
+          break;
+        }
+        local -= part.Counts[type];
+        typeStart += totals[type];
+      }
+    }
+    for (std::size_t type = 0; type < totals.size(); ++type)
+      preceding[type] += part.Counts[type];
+    append->AddInputData(part.Surface);
   }
   if (parts.size() == 1)
-  {
-    return parts[0];
-  }
-
-  vtkNew<vtkAppendPolyData> append;
-  for (auto& pd : parts)
-  {
-    append->AddInputData(pd);
-  }
+    return parts.front().Surface;
   append->Update();
   vtkPolyData* out = append->GetOutput();
   if (!out || out->GetNumberOfCells() == 0)
-  {
     return nullptr;
-  }
-
   vtkSmartPointer<vtkPolyData> merged = vtkSmartPointer<vtkPolyData>::New();
   merged->ShallowCopy(out);
   return merged;
 }
 
-void CollectCellsFromExtracted(vtkPolyData* mesh, vtkDataSet* extracted, std::set<vtkIdType>& selected)
+void CollectCellsFromExtracted(vtkDataSet* mesh, vtkDataSet* extracted, std::set<vtkIdType>& selected)
 {
   if (!mesh || !extracted)
   {
@@ -229,14 +281,13 @@ void CollectCellsFromExtracted(vtkPolyData* mesh, vtkDataSet* extracted, std::se
   {
     return;
   }
-  vtkIdType npts;
-  const vtkIdType* pids;
+  vtkNew<vtkIdList> pids;
   for (vtkIdType cid = 0; cid < nMeshCells; ++cid)
   {
-    mesh->GetCellPoints(cid, npts, pids);
-    for (vtkIdType k = 0; k < npts; ++k)
+    mesh->GetCellPoints(cid, pids);
+    for (vtkIdType k = 0; k < pids->GetNumberOfIds(); ++k)
     {
-      if (selPt.count(pids[k]) != 0u)
+      if (selPt.count(pids->GetId(k)) != 0u)
       {
         selected.insert(cid);
         break;
@@ -1186,10 +1237,11 @@ int vtkSHYXSelectionFillAlphaReunionFilter::RequestData(
   }
 
   std::set<vtkIdType> selected;
+  vtkBoundingBox selectionBounds;
   vtkInformationVector* selVec =
     (this->GetNumberOfInputConnections(1) > 0) ? inputVector[1] : nullptr;
   vtkSmartPointer<vtkPolyData> meshSP =
-    MergeInputsAndCollectSelection(inputVector[0], selVec, selected);
+    MergeInputsAndCollectSelection(inputVector[0], selVec, selected, selectionBounds);
   vtkPolyData* mesh = meshSP.GetPointer();
   if (!mesh || mesh->GetNumberOfCells() == 0)
   {
@@ -1199,6 +1251,7 @@ int vtkSHYXSelectionFillAlphaReunionFilter::RequestData(
 
   if (selected.empty() && this->SelectionCellArrayName && this->SelectionCellArrayName[0] != '\0')
   {
+    vtkBoundingBox surfaceMaskBounds;
     vtkDataArray* arr = mesh->GetCellData()->GetArray(this->SelectionCellArrayName);
     if (arr)
     {
@@ -1217,7 +1270,21 @@ int vtkSHYXSelectionFillAlphaReunionFilter::RequestData(
         if (take)
         {
           selected.insert(cid);
+          double bounds[6];
+          mesh->GetCellBounds(cid, bounds);
+          if (vtkMath::AreBoundsInitialized(bounds))
+          {
+            surfaceMaskBounds.AddBounds(bounds);
+          }
         }
+      }
+    }
+    if (!selectionBounds.IsValid())
+    {
+      selectionBounds = OriginalCellMaskBounds(inputVector[0], this->SelectionCellArrayName);
+      if (!selectionBounds.IsValid())
+      {
+        selectionBounds = surfaceMaskBounds;
       }
     }
   }
@@ -1245,14 +1312,23 @@ int vtkSHYXSelectionFillAlphaReunionFilter::RequestData(
   {
     vtkNew<vtkTriangleFilter> tSel;
     tSel->SetInputData(partSel);
+    tSel->PassVertsOff();
+    tSel->PassLinesOff();
     tSel->Update();
     triSel->ShallowCopy(tSel->GetOutput());
   }
   {
     vtkNew<vtkTriangleFilter> tUn;
     tUn->SetInputData(partUnsel);
+    tUn->PassVertsOff();
+    tUn->PassLinesOff();
     tUn->Update();
     triUnsel->ShallowCopy(tUn->GetOutput());
+  }
+  if (triSel->GetNumberOfPolys() == 0)
+  {
+    vtkErrorMacro("The selection contains no surface faces.");
+    return 0;
   }
 
   vtkNew<vtkPolyData> filledSel;
@@ -1265,6 +1341,24 @@ int vtkSHYXSelectionFillAlphaReunionFilter::RequestData(
     filledSel->ShallowCopy(h->GetOutput());
   }
 
+  double usedAlpha = 0.0;
+  double usedOffset = 0.0;
+  const auto recordWrapLengths = [&]() {
+    if (this->SkipAlphaWrapping)
+    {
+      return;
+    }
+    const char* names[] = { "SHYXSelectionFillAlpha", "SHYXSelectionFillOffset" };
+    const double values[] = { usedAlpha, usedOffset };
+    for (int i = 0; i < 2; ++i)
+    {
+      vtkNew<vtkDoubleArray> array;
+      array->SetName(names[i]);
+      array->InsertNextValue(values[i]);
+      output->GetFieldData()->RemoveArray(names[i]);
+      output->GetFieldData()->AddArray(array);
+    }
+  };
   vtkNew<vtkPolyData> selProcessed;
   if (this->SkipAlphaWrapping)
   {
@@ -1272,9 +1366,14 @@ int vtkSHYXSelectionFillAlphaReunionFilter::RequestData(
   }
   else
   {
-    const double longest = LongestAabbSide(filledSel);
-    const double alpha = ResolveWrapLength(this->Alpha, longest);
-    const double offset = ResolveWrapLength(this->Offset, longest);
+    const double longest = selectionBounds.IsValid()
+      ? selectionBounds.GetMaxLength() : LongestAabbSide(partSel);
+    // Match scaled_extent's scale-factor fallback for a zero-extent selection.
+    const double defaultExtent = longest == 0.0 ? 1.0 : longest;
+    const double alpha = ResolveWrapLength(this->Alpha, defaultExtent);
+    const double offset = ResolveWrapLength(this->Offset, defaultExtent);
+    usedAlpha = alpha;
+    usedOffset = offset;
     if (!(alpha > 0.0) || !(offset > 0.0))
     {
       vtkErrorMacro("Resolved Alpha (" << alpha << ") and Offset (" << offset
@@ -1294,6 +1393,7 @@ int vtkSHYXSelectionFillAlphaReunionFilter::RequestData(
   }
 
   vtkNew<vtkPolyData> filledUnsel;
+  if (triUnsel->GetNumberOfPolys() > 0)
   {
     vtkNew<vtkSHYXHoleFillFilter> h2;
     h2->SetFairingContinuity(this->FairingContinuity);
@@ -1310,6 +1410,7 @@ int vtkSHYXSelectionFillAlphaReunionFilter::RequestData(
       this->interpolateAttributes(mesh, selProcessed);
     }
     output->ShallowCopy(selProcessed);
+    recordWrapLengths();
     return 1;
   }
 
@@ -1320,6 +1421,7 @@ int vtkSHYXSelectionFillAlphaReunionFilter::RequestData(
       this->interpolateAttributes(mesh, selProcessed);
     }
     output->ShallowCopy(selProcessed);
+    recordWrapLengths();
     return 1;
   }
 
@@ -1439,5 +1541,6 @@ int vtkSHYXSelectionFillAlphaReunionFilter::RequestData(
     AttachBridgeMaskArray(output, bridgeMask, "SHYXBridgeCleanupMask");
   }
 
+  recordWrapLengths();
   return 1;
 }

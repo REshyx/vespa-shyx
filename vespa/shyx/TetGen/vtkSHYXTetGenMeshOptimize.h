@@ -1,6 +1,6 @@
 /**
  * @class   vtkSHYXTetGenMeshOptimize
- * @brief   Improves an existing tetrahedral mesh with TetGen without inserting Steiner points.
+ * @brief   Improves an existing tetrahedral mesh with TetGen; flip-only by default.
  *
  * Reads a vtkUnstructuredGrid that contains tetrahedra (VTK_TETRA). Non-tetrahedral cells
  * are ignored. TetGen reconstructs the mesh and runs mesh improvement with -S0/-Y so

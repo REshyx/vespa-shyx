@@ -1,12 +1,15 @@
 #include "vtkSHYXConvexHullFilter.h"
 
 #include "vtkCleanPolyData.h"
+#include "vtkCellArray.h"
 #include "vtkDataObject.h"
 #include "vtkDataSetSurfaceFilter.h"
 #include "vtkDelaunay3D.h"
+#include "vtkFieldData.h"
 #include "vtkInformation.h"
 #include "vtkInformationVector.h"
 #include "vtkObjectFactory.h"
+#include "vtkPointData.h"
 #include "vtkPolyData.h"
 #include "vtkTriangleFilter.h"
 
@@ -70,12 +73,32 @@ int vtkSHYXConvexHullFilter::RequestData(
   }
 
   vtkNew<vtkCleanPolyData> cleaner;
+  vtkNew<vtkPolyData> pointCloud;
   vtkNew<vtkDelaunay3D> delaunay;
   if (this->CleanInputPoints)
   {
-    cleaner->SetInputData(input);
+    // A hull depends on all point positions, including points unused by input cells.
+    // vtkCleanPolyData drops unused points, so give every position a vertex cell.
+    vtkNew<vtkCellArray> vertices;
+    vertices->AllocateEstimate(nPts, 1);
+    for (vtkIdType id = 0; id < nPts; ++id)
+    {
+      vertices->InsertNextCell(1, &id);
+    }
+    pointCloud->SetPoints(input->GetPoints());
+    pointCloud->SetVerts(vertices);
+    pointCloud->GetPointData()->ShallowCopy(input->GetPointData());
+    pointCloud->GetFieldData()->ShallowCopy(input->GetFieldData());
+    cleaner->SetInputData(pointCloud);
     cleaner->SetToleranceIsAbsolute(this->CleanInputToleranceIsAbsolute);
-    cleaner->SetTolerance(this->CleanInputTolerance);
+    if (this->CleanInputToleranceIsAbsolute)
+    {
+      cleaner->SetAbsoluteTolerance(this->CleanInputTolerance);
+    }
+    else
+    {
+      cleaner->SetTolerance(this->CleanInputTolerance);
+    }
     cleaner->Update();
     vtkPolyData* cleaned = cleaner->GetOutput();
     if (!cleaned || cleaned->GetNumberOfPoints() < 4)

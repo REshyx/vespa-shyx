@@ -4,11 +4,12 @@
  *
  * vtkSurfaceTipExtractor identifies tip / sharp points on a polygonal
  * surface by computing, for every vertex, the distance between the vertex
- * and the centroid of its geodesically-connected neighbourhood within a
- * user-specified search radius.
+ * and the centroid of candidates inside a Euclidean search sphere that are
+ * reachable from the vertex through shared cells within that candidate set.
+ * SearchRadius is not a geodesic path-length limit.
  *
- * A large centroid-offset indicates the point is at a sharp tip (e.g. a
- * tree crown apex), while a small value indicates a flat / smooth region.
+ * A large centroid-offset indicates an asymmetric neighborhood. It can highlight
+ * tips, but also concavities, boundaries, or uneven sampling; it has no convexity sign.
  *
  * The output is a copy of the input polydata with an additional point data
  * array "TipScore" containing the computed sharpness values.

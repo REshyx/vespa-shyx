@@ -17,12 +17,13 @@
  *    Useful when a "mesh" actually contains several physically disjoint bodies.
  *
  *  - Balanced Min-Cut Bisection: regions are produced by recursively bisecting the dual graph
- *    with a graph-theoretic minimum cut (Dinic max-flow / min-cut). Best cut quality, but the
- *    max-flow does not scale to millions of tetrahedra.
+ *    with a graph-theoretic minimum cut (Dinic max-flow / min-cut). Optimizes each bisection under its anchors;
+ *    max-flow can be expensive on large meshes and does not guarantee a global optimum.
  *
  *  - METIS k-way (default): multilevel k-way partitioning via METIS, run independently per
- *    connected component with the CONTIG option so each region stays connected. Scales to
- *    millions of tetrahedra in seconds. Requires building with METIS (VESPA_USE_METIS).
+ *    connected component. Small jobs use METIS recursive bisection; larger ones use k-way.
+ *    CONTIG is disabled; disconnected output parts are split afterwards, which may increase
+ *    the region count. The module CMake currently requires METIS and GKlib.
  *
  * All strategies split connected components first, so a region never straddles disconnected bodies.
  *
@@ -63,10 +64,10 @@ public:
      * Partitioning strategy.
      *  - CONNECTED_COMPONENTS (0): label each face-connected body.
      *  - BALANCED_MIN_CUT (1): recursively bisect the dual graph with a built-in Dinic min-cut.
-     *    Highest cut quality but does not scale (max-flow on millions of nodes is very slow).
-     *  - METIS_KWAY (2, default): multilevel k-way partitioning via METIS. Scales to millions of
-     *    tetrahedra in seconds. Run per connected component with the CONTIG option so every region
-     *    stays connected. Requires the plugin to be built with METIS (VESPA_USE_METIS).
+     *    Optimizes the anchored bisection; max-flow on large graphs can be expensive.
+     *  - METIS_KWAY (2, default): multilevel partitioning via METIS, run per connected component.
+     *    CONTIG is disabled; a connectivity pass splits disconnected output parts afterwards.
+     *    The module CMake currently requires METIS and GKlib.
      */
     vtkSetClampMacro(PartitionMethod, int, CONNECTED_COMPONENTS, METIS_KWAY);
     vtkGetMacro(PartitionMethod, int);
@@ -77,9 +78,9 @@ public:
 
     ///@{
     /**
-     * Target number of regions for BALANCED_MIN_CUT. If the mesh has more connected components
+     * Target number of regions for BALANCED_MIN_CUT or METIS_KWAY. If the mesh has more connected components
      * than this value, the number of connected components wins (regions are never merged across
-     * disconnected bodies). Ignored by CONNECTED_COMPONENTS. Default 4.
+     * disconnected bodies). Post-partition connectivity splitting can increase this count. Ignored by CONNECTED_COMPONENTS. Default 4.
      */
     vtkSetClampMacro(NumberOfRegions, int, 1, VTK_INT_MAX);
     vtkGetMacro(NumberOfRegions, int);
@@ -101,8 +102,8 @@ public:
 
     ///@{
     /**
-     * When ON, min-cut edge capacities are the shared-face areas, so bisections minimize
-     * interface area. When OFF (default), every shared face has unit capacity (minimize cut face count).
+     * When ON, both min-cut and METIS use shared-face areas as edge weights.
+     * When OFF (default), every shared face has unit weight (optimize cut face count).
      */
     vtkSetMacro(UseFaceAreaWeights, bool);
     vtkGetMacro(UseFaceAreaWeights, bool);

@@ -10,12 +10,13 @@
  * - **Strict region only**: intersection of perpendicular distance ≤ StentRadius to the axis polyline with
  *   the two half-spaces of a **flat-ended** stent (planes through the first/last axis points along the
  *   first/last segment tangents). Inside this slab, each vertex is moved along its **surface point
- *   normal** so that its distance to the axis becomes StentRadius (numerical solve along the normal).
+ *   normal** so that its distance to the axis becomes StentRadius (numerical solve along the normal,
+ *   with a radial projection fallback if that solve fails; a zero normal skips the move).
  *   Vertices within distance R of the axis but outside the flat slab (capsule hemispheres) are unchanged.
  *
  * Output point data includes an int array (AffectMaskArrayName, default StentPlacementAffectMask): 0 at
- * vertices updated in the strict region, -1 elsewhere. Values are set when applying each vertex move,
- * not by post-comparing coordinates.
+ * vertices classified in the strict region, -1 elsewhere. Classification happens before deformation;
+ * it does not certify a nonzero displacement, and mask -1 vertices may still move in the band pass.
  *
  * A vtkDoubleArray (GeodesicToZeroRegionArrayName, default StentGeodesicToZeroRegion) stores **weighted**
  * graph distance along mesh edges (each edge weight = Euclidean length on the **input** surface coordinates)
@@ -67,7 +68,7 @@ public:
     vtkGetMacro(StentAxisSampleSpacing, double);
     vtkSetClampMacro(StentAxisSampleSpacing, double, 0.0, VTK_DOUBLE_MAX);
 
-    /** If true, use point normals from the input surface when a "Normals" point array exists. */
+    /** If true, use the input surface's active point normals attribute when present. */
     vtkGetMacro(PreferInputPointNormals, bool);
     vtkSetMacro(PreferInputPointNormals, bool);
     vtkBooleanMacro(PreferInputPointNormals, bool);
@@ -77,7 +78,8 @@ public:
     vtkGetStringMacro(CenterlineRadiusArrayName);
     vtkSetStringMacro(CenterlineRadiusArrayName);
 
-    /** Point-data int array on output: 0 = vertex moved in strict region, -1 = untouched. */
+    /** Point-data int array: 0 = strict-region classification, -1 = outside that region.
+     *  Either value may have zero displacement; mask -1 can move in the band pass. */
     vtkGetStringMacro(AffectMaskArrayName);
     vtkSetStringMacro(AffectMaskArrayName);
 

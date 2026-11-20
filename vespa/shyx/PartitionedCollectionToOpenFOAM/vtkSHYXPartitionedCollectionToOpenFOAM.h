@@ -7,7 +7,10 @@
  * (fallback). Node sets are ignored. Output is vtkOpenFOAMReader's
  * vtkMultiBlockDataSet (internalMesh + patches). Also writes system/ (simpleFoam
  * skeleton) and 0/p, 0/U (zeroGradient on every PDC patch name) plus volume
- * PointData/CellData as 0/<array> volFields (boundary values from owner cells).
+ * PointData/CellData as 0/shyx_<array> volFields. Internal values prefer finite CellData,
+ * otherwise average PointData over the cell; boundary values prefer the face's PointData
+ * average, otherwise the owner's CellData. Point averages require every vertex to be finite;
+ * undefined values are written as zero. Patch names are sanitized and made unique.
  */
 
 #ifndef vtkSHYXPartitionedCollectionToOpenFOAM_h

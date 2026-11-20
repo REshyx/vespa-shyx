@@ -18,6 +18,6 @@
 | `DiscontinuityMultiplier` | 三种 QEM 的不连续权重。默认 100。 |
 | `EndpointRanking` | 仅端点子集。0 平面 QEM；1 折叠后最小内角。 |
 
-输入必须是纯三角 `vtkPolyData`（混合单元先 Triangulate）。约束或 link condition 可能使停止条件提前达到，此时会发 warning。
+输入必须是纯三角 `vtkPolyData`（混合单元先 Triangulate）。约束或 link condition 可能使算法在尚未达到目标前停止，此时会发 warning。
 
 首次显示到 RenderView 时，默认表示是 **Surface With Edges**。

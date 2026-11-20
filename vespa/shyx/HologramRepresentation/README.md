@@ -1,6 +1,6 @@
 # HologramRepresentation — Hologram
 
-Display 下拉 **`Hologram`**。不要 `HologramRepresentation()`。Python：`GetDisplayProperties().Representation = 'Hologram'`，属性用 **`HG_*`**。
+Display 下拉 **`Hologram`**。不要 `HologramRepresentation()`。Python：`GetDisplayProperties().Representation = 'Hologram'`，下表为 **SM exposed 键** `HG_*`。Python 用 `disp.SetPropertyWithName('HG_Animate', 1)` / `disp.GetPropertyValue('HG_Animate')`；这些 exposed 键也可直接作为点属性，例如 `disp.HG_Animate = 1`。
 
 表面网格按原样画。体网格会把每个体单元拆成它的全部面，内部的面也画，不是只留外皮：四面体是四个三角形，六面体和体素是六个四边形（GPU 剖开时对角线不当作线框），楔形、金字塔、五/六棱柱以及 Image / Rectilinear / Structured 的三维单元同样处理。高阶单元和多面体按各个面剖成三角形。相邻单元各出一份共面，背面剔除只留朝向相机的那一份，所以从里面也能看见。同一个数据集里的二维面保留，折线不画。
 

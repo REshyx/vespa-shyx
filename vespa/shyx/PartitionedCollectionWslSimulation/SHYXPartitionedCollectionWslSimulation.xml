@@ -5,7 +5,7 @@
                  label="SHYX Partitioned Collection WSL Simulation">
       <Documentation
           short_help="SHYX Partitioned Collection WSL Simulation: Export partitioned collection to WSL Exodus, run run.sh, load result.exo."
-          long_help="Accepts vtkPartitionedDataSetCollection (e.g. from SHYX DataSet To Partitioned Collection). Writes Input Exodus File Name under Work Directory (default UNC \\\\wsl.localhost\\Ubuntu-24.04\\home\\shyx\\Test), optionally runs Run Script Wsl Path via WSL (default /home/shyx/Test/run.sh in the same directory), then reads Result Exodus File Name (default result.exo) from the work directory into the output."/>
+          long_help="Accepts vtkPartitionedDataSetCollection (e.g. from SHYX DataSet To Partitioned Collection). Before any I/O or process launch, validates supported volume topologies, GlobalIds and element_side references; rejects collections marked SHYXExodusCompatible=0. Writes Input Exodus File Name under Work Directory (default UNC \\wsl.localhost\Ubuntu-24.04\home\shyx\Test), optionally runs Run Script Wsl Path via WSL (default /home/shyx/Test/run.sh in the same directory), then reads Result Exodus File Name (default result.exo) from the work directory into the output."/>
 
       <OutputPort name="Simulation result" index="0" id="port0"/>
 
@@ -21,7 +21,7 @@
 
       <StringVectorProperty name="WorkDirectory" label="Work Directory"
           command="SetWorkDirectory" number_of_elements="1"
-          default_values="\\\\wsl.localhost\\Ubuntu-24.04\\home\\shyx\\Test">
+          default_values="\\wsl.localhost\Ubuntu-24.04\home\shyx\Test">
         <Documentation>
           Directory for input.exo and result.exo. On Windows use the WSL UNC path
           (e.g. \\wsl.localhost\Ubuntu-24.04\home\shyx\Test).

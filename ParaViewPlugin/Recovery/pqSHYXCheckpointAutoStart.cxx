@@ -1,4 +1,6 @@
 #include "pqSHYXCheckpointAutoStart.h"
+#include "pqSHYXAtomicFile.h"
+#include "pqSHYXCheckpointStore.h"
 
 #include "pqSHYXStatusNotifier.h"
 
@@ -12,29 +14,29 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QPointer>
 #include <QSettings>
+#include <QScopedValueRollback>
+#include <QTemporaryFile>
 #include <QTimer>
 
 namespace
 {
 constexpr auto kSettingsGroup = "SHYX/Checkpoint";
 constexpr auto kEnabledKey = "enabled";
-constexpr auto kCheckpointFileName = "shyx_checkpoint.pvsm";
 // Let the load reaction finish rebuilding views before snapshotting. The
 // previous checkpoint stays valid until then.
 constexpr int kDeferredWriteDelayMs = 500;
+QString currentCheckpointName;
+QPointer<pqSHYXCheckpointAutoStart> checkpointInstance;
 
-const QString& checkpointName()
-{
-  static const QString name = QString::fromLatin1(kCheckpointFileName);
-  return name;
-}
 } // namespace
 
 //-----------------------------------------------------------------------------
 pqSHYXCheckpointAutoStart::pqSHYXCheckpointAutoStart(QObject* parent)
   : Superclass(parent)
 {
+  checkpointInstance = this;
   this->SaveTimer = new QTimer(this);
   this->SaveTimer->setSingleShot(true);
   this->SaveTimer->setInterval(kDeferredWriteDelayMs);
@@ -51,7 +53,8 @@ pqSHYXCheckpointAutoStart::~pqSHYXCheckpointAutoStart()
 //-----------------------------------------------------------------------------
 QString pqSHYXCheckpointAutoStart::checkpointFileName()
 {
-  return checkpointName();
+  return currentCheckpointName.isEmpty()
+    ? pqSHYXCheckpointStore::currentFileName() : currentCheckpointName;
 }
 
 //-----------------------------------------------------------------------------
@@ -73,6 +76,9 @@ void pqSHYXCheckpointAutoStart::setAutoSaveEnabled(bool enabled)
 //-----------------------------------------------------------------------------
 void pqSHYXCheckpointAutoStart::onStartup()
 {
+  this->ShuttingDown = false;
+  QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this,
+    &pqSHYXCheckpointAutoStart::onShutdown, Qt::UniqueConnection);
   if (pqApplicationCore* core = pqApplicationCore::instance())
   {
     // After the main window and the Server Manager model exist.
@@ -90,18 +96,32 @@ void pqSHYXCheckpointAutoStart::onStartup()
 //-----------------------------------------------------------------------------
 void pqSHYXCheckpointAutoStart::onShutdown()
 {
+  this->ShuttingDown = true;
   if (this->SaveTimer)
   {
     this->SaveTimer->stop();
   }
   this->Writing = false;
+  if (this->CheckpointSession)
+  {
+    this->CheckpointSession->remove();
+    this->CheckpointSession.reset();
+    currentCheckpointName.clear();
+    pqSHYXCheckpointStore::prune(QDir(QDir::tempPath()));
+  }
+}
+
+//-----------------------------------------------------------------------------
+void pqSHYXCheckpointAutoStart::cancelPendingCheckpoint()
+{
+  if (checkpointInstance) checkpointInstance->SaveTimer->stop();
 }
 
 //-----------------------------------------------------------------------------
 void pqSHYXCheckpointAutoStart::install()
 {
   pqApplicationCore* core = pqApplicationCore::instance();
-  if (!core)
+  if (!core || this->ShuttingDown)
   {
     return;
   }
@@ -124,14 +144,16 @@ void pqSHYXCheckpointAutoStart::install()
 //-----------------------------------------------------------------------------
 void pqSHYXCheckpointAutoStart::onModifiedStateChanged(pqServerManagerModelItem* item)
 {
-  const auto* source = qobject_cast<pqPipelineSource*>(item);
-  if (!source)
+  auto* source = qobject_cast<pqPipelineSource*>(item);
+  if (!source || this->Writing ||
+    (pqApplicationCore::instance() && pqApplicationCore::instance()->isLoadingState()))
   {
     return;
   }
 
   if (source->modifiedState() == pqProxy::UNMODIFIED)
   {
+    this->ContextName = source->getSMName();
     // Apply finished (pqApplyBehavior sets UNMODIFIED), including the first
     // apply of a newly created filter. Deferred so the new representations
     // created by the apply behavior are part of the snapshot.
@@ -147,26 +169,34 @@ void pqSHYXCheckpointAutoStart::onModifiedStateChanged(pqServerManagerModelItem*
   // Synchronous: this runs from pqPropertiesPanel::sourcePropertyChanged()
   // before changeFinished() starts the Apply (manual or auto). The edited
   // values still live in the unchecked SM properties here.
+  this->ContextName = source->getSMName();
   this->writeCheckpoint();
 }
 
 //-----------------------------------------------------------------------------
-void pqSHYXCheckpointAutoStart::onCreated()
+void pqSHYXCheckpointAutoStart::onCreated(pqPipelineSource* source)
 {
+  if (!source || this->Writing ||
+    (pqApplicationCore::instance() && pqApplicationCore::instance()->isLoadingState()))
+  {
+    return;
+  }
   // Before the auto-apply timer (or the user's Apply) gets a chance to run.
+  this->ContextName = source->getSMName();
   this->writeCheckpoint();
 }
 
 //-----------------------------------------------------------------------------
 void pqSHYXCheckpointAutoStart::onStateLoaded()
 {
+  this->ContextName = QStringLiteral("LoadedState");
   this->scheduleCheckpoint();
 }
 
 //-----------------------------------------------------------------------------
 void pqSHYXCheckpointAutoStart::scheduleCheckpoint()
 {
-  if (!autoSaveEnabled())
+  if (this->ShuttingDown || !autoSaveEnabled())
   {
     return;
   }
@@ -176,7 +206,7 @@ void pqSHYXCheckpointAutoStart::scheduleCheckpoint()
 //-----------------------------------------------------------------------------
 void pqSHYXCheckpointAutoStart::writeCheckpoint()
 {
-  if (this->Writing || !autoSaveEnabled())
+  if (this->ShuttingDown || this->Writing || !autoSaveEnabled())
   {
     return;
   }
@@ -187,32 +217,48 @@ void pqSHYXCheckpointAutoStart::writeCheckpoint()
     return;
   }
 
-  const QString path = QDir::tempPath() + QLatin1Char('/') + checkpointName();
-  const QString tmpPath = path + QStringLiteral(".tmp");
-  QFile::remove(tmpPath);
+  if (!this->CheckpointSession)
+  {
+    this->CheckpointSession =
+      std::make_unique<pqSHYXCheckpointStore::Session>(QDir(QDir::tempPath()));
+  }
+  if (!this->CheckpointSession->acquire())
+  {
+    pqSHYXStatusNotifier::warning(tr("SHYX checkpoint: could not lock this session's state file."));
+    return;
+  }
+  const QString path = this->CheckpointSession->path();
+  QTemporaryFile staged(QDir::tempPath() + QStringLiteral("/shyx_checkpoint-XXXXXX.pvsm"));
+  if (!staged.open())
+  {
+    pqSHYXStatusNotifier::warning(tr("SHYX checkpoint: could not create a temporary state file."));
+    return;
+  }
+  const QString tmpPath = staged.fileName();
+  staged.close();
 
-  this->Writing = true;
+  QScopedValueRollback<bool> writingGuard(this->Writing, true);
   const bool saved = core->saveState(tmpPath);
-  this->Writing = false;
 
   if (!saved || !QFileInfo(tmpPath).isFile() || QFileInfo(tmpPath).size() <= 0)
   {
-    QFile::remove(tmpPath);
     pqSHYXStatusNotifier::warning(
       tr("SHYX checkpoint: could not write %1.").arg(QDir::toNativeSeparators(path)));
     return;
   }
 
-  // Replace, not merge: one checkpoint file only. The temporary file keeps the
-  // previous checkpoint intact if ParaView dies while saving.
-  QFile::remove(path);
-  if (!QFile::rename(tmpPath, path))
+  QFile source(tmpPath);
+  QString error;
+  if (!source.open(QIODevice::ReadOnly) ||
+    !this->CheckpointSession->save(source, this->ContextName, &error))
   {
-    QFile::remove(tmpPath);
     pqSHYXStatusNotifier::warning(
-      tr("SHYX checkpoint: could not replace %1.").arg(QDir::toNativeSeparators(path)));
+      tr("SHYX checkpoint: could not replace %1: %2.")
+        .arg(QDir::toNativeSeparators(path), error.isEmpty() ? source.errorString() : error));
     return;
   }
 
+  currentCheckpointName = QFileInfo(this->CheckpointSession->path()).fileName();
   pqSHYXStatusNotifier::info(tr("checkpoint saved"));
+  pqSHYXCheckpointStore::prune(QDir(QDir::tempPath()));
 }

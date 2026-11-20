@@ -37,6 +37,8 @@ public:
     ~pqSHYXOpeningTable() override;
 
     bool event(QEvent* e) override;
+    void apply() override;
+    void reset() override;
 
     int extraColumnCount() const;
     void setExtraColumnCount(int count);
@@ -52,15 +54,20 @@ Q_SIGNALS:
 
 private Q_SLOTS:
     void onItemChanged(QStandardItem* item);
+    void initializeOpenings();
+    void refreshOpenings();
     void onAddExtra();
     void onRemoveExtra();
 
 private:
+    QString cameraFrames();
     void rebuildFromDynamicProperty(const QString& dynPropName);
     void writeBackProperty(const QString& dynPropName);
     void applyExtraColumnLayout();
     void updateRowAppearance(int row);
     void sortRowsBySeedPointId();
+    void placeZoomButtons();
+    void alignCameraToOpening(const QString& name);
     Qt::CheckState columnCheckState(int col) const;
     bool rowEligibleForColumn(int row, int col) const;
     bool rowHasAnyExtra(int row) const;
@@ -86,6 +93,9 @@ private:
     QStringList PendingExtraRoles;
     bool HavePendingExtraRoles = false;
 
+    QString PreviewCameraFrames;
+    QString PreviewThreshold;
+    bool HavePreview = false;
     bool UpdatingFromDynamicProperty = false;
     bool UpdatingFromUI = false;
     bool UpdatingFromColumnToggle = false;

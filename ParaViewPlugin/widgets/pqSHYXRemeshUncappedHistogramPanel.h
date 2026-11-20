@@ -5,6 +5,7 @@
 
 #include <QPointer>
 #include <QVector>
+#include <memory>
 
 class QCheckBox;
 class QLabel;
@@ -40,6 +41,7 @@ private Q_SLOTS:
 
 private:
   class Canvas;
+  struct PreviewState;
 
   bool liveRefreshEnabled() const;
   void executePreview();
@@ -54,6 +56,7 @@ private:
   vtkEventQtSlotConnect* PropertyConnect = nullptr;
   QTimer* DebounceTimer = nullptr;
   bool PreviewPending = false;
+  std::shared_ptr<PreviewState> Preview;
 };
 
 #endif

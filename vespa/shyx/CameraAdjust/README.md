@@ -1,5 +1,7 @@
 # vtkSHYXCameraAdjust
 
+需要在焦点处标记小球、逐行显隐和右侧快速应用按钮时，使用新增的 [SHYX Camera Landmarks](CameraLandmarks.md) 源节点。
+
 把**相机配置**存进 pipeline 节点，而不是全局视图或脚本变量。出现在 **Sources → SHYX**（`sources` 组，不是 Filters）：无输入，预设全部存在节点自己的 SM 属性里，所以工程 / Load State / 分支复制都会带着走。
 
 ## 面板

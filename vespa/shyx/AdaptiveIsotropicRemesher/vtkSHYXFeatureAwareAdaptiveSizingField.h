@@ -86,8 +86,8 @@ namespace pmp_sf = CGAL::Polygon_mesh_processing;
  * indexed by `vertex_descriptor::idx()`. The pointer is cleared after that pass so later
  * `recompute_curvature` / remesh iterations do not overwrite the snapshot.
  *
- * Copy semantics: copy-constructible; the only non-trivial member is a property-map handle that
- * refers to data living on the surface mesh, exactly like CGAL's Adaptive_sizing_field. The named
+ * Copy semantics: copy-constructible; sizing settings and stored boundary samples are copied,
+ * while the property-map handle continues to refer to data on the same surface mesh. The named
  * property map is cleaned up when the mesh itself is destroyed (each RequestData call constructs a
  * fresh CGAL_Surface via vtkCGALHelper, so nothing leaks across runs).
  *
@@ -131,7 +131,7 @@ public:
     std::vector<FT>* uncapped_sizes_out = nullptr, FT icc_ball_radius = FT(-1),
     int icc_neighborhood_rings = 0, FT size_field_scale = FT(1), bool anchor_boundary_size = false,
     FT boundary_size_scale = FT(1), const std::vector<OpeningScaleSample>* opening_scales = nullptr,
-    const PrincipalCurvatures* principal_curvatures = nullptr)
+    const PrincipalCurvatures* principal_curvatures = nullptr, bool reuse_principal_curvatures = false)
     : tol_g_(tol)
     , short_g_(bounds.first)
     , long_g_(bounds.second)
@@ -151,7 +151,7 @@ public:
     map_g_ =
       mesh.template add_property_map<vertex_descriptor, FT>("v:vespa_size_global", FT(0)).first;
 
-    this->update_sizes(mesh, face_range, principal_curvatures);
+    this->update_sizes(mesh, face_range, principal_curvatures, reuse_principal_curvatures);
     // Snapshot only the pre-remesh ICC pass; iteration refreshes must not mutate the preview.
     uncapped_sizes_out_ = nullptr;
   }
@@ -167,7 +167,7 @@ public:
       mesh.property_map<vertex_descriptor, CGAL_Kernel::Vector_3>("v:vespa_icc_normal");
     if (vn_opt.has_value())
     {
-      pmp_sf::compute_vertex_normals(mesh, *vn_opt);
+      ComputeRemeshVertexNormals(mesh, *vn_opt);
     }
     compute_sizes_(mesh);
   }
@@ -175,11 +175,11 @@ public:
   // Refill using the current normals and current patch, including after topology changes.
   template <typename FaceRange>
   void update_sizes(CGAL_Surface& mesh, const FaceRange& face_range,
-    const PrincipalCurvatures* principal_curvatures = nullptr)
+    const PrincipalCurvatures* principal_curvatures = nullptr, bool reuse_principal_curvatures = false)
   {
     if (face_range.size() == mesh.number_of_faces())
     {
-      compute_sizes_(mesh, nullptr, principal_curvatures);
+      compute_sizes_(mesh, nullptr, principal_curvatures, reuse_principal_curvatures);
       return;
     }
 
@@ -195,7 +195,7 @@ public:
     }
     for (vertex_descriptor v : mesh.vertices())
       put(map_g_, v, FT(0));
-    compute_sizes_(mesh, &targets, principal_curvatures);
+    compute_sizes_(mesh, &targets, principal_curvatures, reuse_principal_curvatures);
   }
 
   FT at(const vertex_descriptor v, const CGAL_Surface& /*sm*/) const { return get(map_g_, v); }
@@ -261,7 +261,7 @@ private:
   }
 
   void compute_sizes_(CGAL_Surface& mesh, const std::vector<vertex_descriptor>* targets = nullptr,
-    const PrincipalCurvatures* principal_curvatures = nullptr)
+    const PrincipalCurvatures* principal_curvatures = nullptr, bool reuse_principal_curvatures = false)
   {
     using Kernel = typename CGAL::Kernel_traits<Point_3>::Kernel;
     using Principal = vespa_shyx::Custom_principal_curvatures_and_directions<Kernel>;
@@ -269,7 +269,7 @@ private:
     if (uncapped_sizes_out_)
       uncapped_sizes_out_->assign(mesh.number_of_vertices(), nan);
 
-    if (principal_curvatures && targets)
+    if (principal_curvatures && targets && !reuse_principal_curvatures)
     {
       for (vertex_descriptor v : mesh.vertices())
         (*principal_curvatures)[v] = { nan, nan };
@@ -305,7 +305,23 @@ private:
         put(map_g_, v, vertex_size_(tol_g_, short_g_, long_g_, max_abs));
       }
     };
-    if (targets)
+    if (reuse_principal_curvatures && principal_curvatures)
+    {
+      const auto storeCached = [&](vertex_descriptor v) {
+        const auto k = get(*principal_curvatures, v);
+        const FT maxAbs = (CGAL::max)(CGAL::abs(k[1]), CGAL::abs(k[0]));
+        if (uncapped_sizes_out_ && v.idx() < uncapped_sizes_out_->size())
+          (*uncapped_sizes_out_)[v.idx()] = uncapped_vertex_size_(tol_g_, maxAbs);
+        put(map_g_, v, vertex_size_(tol_g_, short_g_, long_g_, maxAbs));
+      };
+      if (targets)
+        for (auto v : *targets)
+          storeCached(v);
+      else
+        for (auto v : mesh.vertices())
+          storeCached(v);
+    }
+    else if (targets)
     {
       std::unordered_map<vertex_descriptor, Principal> curvatures;
       curvatures.reserve(targets->size());
@@ -400,17 +416,20 @@ private:
   void gradient_limit_vertex_sizes_multiplicative_dijkstra_(CGAL_Surface& mesh, FT R)
   {
     using Node = std::pair<FT, vertex_descriptor>;
-    std::priority_queue<Node, std::vector<Node>, std::greater<Node>> pq;
-
+    std::vector<Node> seeds;
+    seeds.reserve(mesh.number_of_vertices());
     for (vertex_descriptor v : vertices(mesh))
     {
       const FT s = get(map_g_, v);
       if (s > FT(0))
       {
-        pq.push(Node(s, v));
+        seeds.emplace_back(s, v);
       }
     }
 
+    // Heapify all seeds in O(V), instead of V separate O(log V) insertions.
+    std::priority_queue<Node, std::vector<Node>, std::greater<Node>> pq(
+      std::greater<Node>{}, std::move(seeds));
     while (!pq.empty())
     {
       const Node top = pq.top();

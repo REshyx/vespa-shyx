@@ -15,7 +15,7 @@
  * When VESPA_USE_SMP is enabled at build time, selection and output assembly use vtkSMPTools.
  * In weighted mode the draws are from a deterministic SplitMix64 stream keyed by (Seed, point id),
  * so results differ from the non-SMP path (VTK minimal standard RNG) but are reproducible for a
- * fixed Seed and thread count.
+ * fixed Seed and input point ordering, independently of thread count and scheduling.
  */
 
 #ifndef vtkSHYXArrayProbabilityPointCull_h

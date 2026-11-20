@@ -1,5 +1,7 @@
 # RadiusNeighborCount (固定半径邻域点计数)
 
+参数名按 C++ / Server Manager（SM）键列出。Python 点属性名由 XML label 生成，可能与这些键不同；按键访问可用 `proxy.SetPropertyWithName("SM键", value)` 和 `proxy.GetPropertyValue("SM键")`。
+
 ## 示意图
 
 ![RadiusNeighborCount](../../../illustrate/RadiusNeighborCount.png)

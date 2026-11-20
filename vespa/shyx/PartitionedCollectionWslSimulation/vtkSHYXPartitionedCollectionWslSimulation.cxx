@@ -1,22 +1,34 @@
 #include "vtkSHYXPartitionedCollectionWslSimulation.h"
 
 #include "vtkDataArraySelection.h"
+#include "vtkCallbackCommand.h"
+#include "vtkCellData.h"
+#include "vtkCellType.h"
+#include "vtkCellTypes.h"
 #include "vtkDataAssembly.h"
 #include "vtkDataObject.h"
 #include "vtkDirectory.h"
+#include "vtkDataSet.h"
 #include "vtkErrorCode.h"
+#include "vtkFieldData.h"
+#include "vtkIdTypeArray.h"
+#include "vtkIntArray.h"
 #include "vtkInformation.h"
 #include "vtkInformationVector.h"
 #include "vtkIOSSReader.h"
 #include "vtkIOSSWriter.h"
 #include "vtkObjectFactory.h"
 #include "vtkPartitionedDataSetCollection.h"
+#include "vtkPartitionedDataSet.h"
+#include "vtkPointData.h"
 
 #include "vtkLogger.h"
 
 #include <cctype>
 #include <cstring>
 #include <cstdlib>
+#include <map>
+#include <set>
 #include <sstream>
 #include <string>
 
@@ -40,8 +52,7 @@ struct WslUncPathInfo
 
 bool CharIEqual(char a, char b)
 {
-  return std::tolower(static_cast<unsigned char>(a)) ==
-    std::tolower(static_cast<unsigned char>(b));
+  return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
 }
 
 bool ContainsI(const std::string& haystack, const char* needle)
@@ -272,8 +283,8 @@ bool EnsureWindowsDirectory(const std::string& dir)
 }
 #endif
 
-WslUncPathInfo ResolveLinuxWorkDir(
-  const std::string& workDir, const std::string& defaultDistro, const std::string& runScriptLinuxPath)
+WslUncPathInfo ResolveLinuxWorkDir(const std::string& workDir, const std::string& defaultDistro,
+  const std::string& runScriptLinuxPath)
 {
   WslUncPathInfo wsl = ParseWslUncPath(workDir);
   if (!wsl.Valid && ContainsI(workDir, "wsl"))
@@ -324,6 +335,166 @@ bool EnsureDirectory(
   return vtkDirectory::MakeDirectory(dir.c_str()) != 0;
 }
 
+int ExodusFaceCount(int cellType)
+{
+  switch (cellType)
+  {
+    case VTK_TETRA:
+      return 4;
+    case VTK_HEXAHEDRON:
+      return 6;
+    case VTK_WEDGE:
+    case VTK_PYRAMID:
+      return 5;
+    default:
+      return 0;
+  }
+}
+
+/** Reject collections the writer would only partly export, before any directory or process
+ * operation. */
+bool ValidateExodusCollection(vtkPartitionedDataSetCollection* input, std::string& error)
+{
+  if (auto* flag = input->GetFieldData()->GetArray("SHYXExodusCompatible"))
+  {
+    if (flag->GetNumberOfTuples() > 0 && flag->GetComponent(0, 0) == 0)
+    {
+      error = "Input is marked SHYXExodusCompatible=0. Enable Require Exodus Compatibility on "
+              "SHYX DataSet To Partitioned Collection or convert unsupported volume cells first.";
+      return false;
+    }
+  }
+  auto* assembly = input->GetDataAssembly();
+  if (!assembly)
+  {
+    error = "Exodus export requires a collection assembly with element_blocks and side_sets.";
+    return false;
+  }
+  const std::string prefix = std::string("/") + assembly->GetRootNodeName();
+  const auto        elements =
+    assembly->GetDataSetIndices(assembly->SelectNodes({ prefix + "/element_blocks" }));
+  const auto sides = assembly->GetDataSetIndices(assembly->SelectNodes({ prefix + "/side_sets" }));
+  std::map<vtkIdType, int> elementFaces;
+  std::set<vtkIdType>      pointIds;
+  for (unsigned int index : elements)
+  {
+    if (index >= input->GetNumberOfPartitionedDataSets())
+    {
+      error = "Assembly references an element block outside the collection.";
+      return false;
+    }
+    auto* block = input->GetPartitionedDataSet(index);
+    if (!block)
+    {
+      error = "Assembly references a missing element block.";
+      return false;
+    }
+    for (unsigned int part = 0; part < block->GetNumberOfPartitions(); ++part)
+    {
+      auto* data = vtkDataSet::SafeDownCast(block->GetPartition(part));
+      if (!data || data->GetNumberOfCells() == 0)
+      {
+        continue;
+      }
+      auto* cells  = vtkIdTypeArray::SafeDownCast(data->GetCellData()->GetGlobalIds());
+      auto* points = vtkIdTypeArray::SafeDownCast(data->GetPointData()->GetGlobalIds());
+      if (!cells || !points || cells->GetNumberOfComponents() != 1 ||
+        points->GetNumberOfComponents() != 1 ||
+        cells->GetNumberOfTuples() != data->GetNumberOfCells() ||
+        points->GetNumberOfTuples() != data->GetNumberOfPoints())
+      {
+        error = "Element blocks require one-component point/cell GlobalIds of the correct length.";
+        return false;
+      }
+      for (vtkIdType i = 0; i < data->GetNumberOfPoints(); ++i)
+      {
+        if (points->GetValue(i) <= 0)
+        {
+          error = "Element block point GlobalIds must be positive.";
+          return false;
+        }
+        pointIds.insert(points->GetValue(i));
+      }
+      for (vtkIdType i = 0; i < data->GetNumberOfCells(); ++i)
+      {
+        const int count = ExodusFaceCount(data->GetCellType(i));
+        if (!count)
+        {
+          error = "Unsupported Exodus element cell type " +
+            std::string(vtkCellTypes::GetClassNameFromTypeId(data->GetCellType(i))) +
+            ". Use tet/hex/wedge/pyramid; normalize voxels through SHYX DataSet To Partitioned "
+            "Collection.";
+          return false;
+        }
+        if (cells->GetValue(i) <= 0 || !elementFaces.emplace(cells->GetValue(i), count).second)
+        {
+          error = "Element cell GlobalIds must be positive and unique across element blocks.";
+          return false;
+        }
+      }
+    }
+  }
+  if (elementFaces.empty())
+  {
+    error = "No supported volume elements were found under the assembly's element_blocks.";
+    return false;
+  }
+  for (unsigned int index : sides)
+  {
+    if (index >= input->GetNumberOfPartitionedDataSets())
+    {
+      error = "Assembly references a side set outside the collection.";
+      return false;
+    }
+    auto* block = input->GetPartitionedDataSet(index);
+    if (!block)
+    {
+      error = "Assembly references a missing side set.";
+      return false;
+    }
+    for (unsigned int part = 0; part < block->GetNumberOfPartitions(); ++part)
+    {
+      auto* data = vtkDataSet::SafeDownCast(block->GetPartition(part));
+      if (!data || data->GetNumberOfCells() == 0)
+      {
+        continue;
+      }
+      auto* side   = vtkIntArray::SafeDownCast(data->GetCellData()->GetArray("element_side"));
+      auto* points = vtkIdTypeArray::SafeDownCast(data->GetPointData()->GetGlobalIds());
+      if (!side || side->GetNumberOfComponents() != 2 ||
+        side->GetNumberOfTuples() != data->GetNumberOfCells() || !points ||
+        points->GetNumberOfComponents() != 1 ||
+        points->GetNumberOfTuples() != data->GetNumberOfPoints())
+      {
+        error = "Each side set requires a two-component vtkIntArray element_side and matching "
+                "point GlobalIds.";
+        return false;
+      }
+      for (vtkIdType i = 0; i < side->GetNumberOfTuples(); ++i)
+      {
+        const int  element = side->GetTypedComponent(i, 0);
+        const int  face    = side->GetTypedComponent(i, 1);
+        const auto found   = elementFaces.find(element);
+        if (found == elementFaces.end() || face < 1 || face > found->second)
+        {
+          error =
+            "A side set references an unknown element GlobalId or an invalid Exodus side number.";
+          return false;
+        }
+      }
+      for (vtkIdType i = 0; i < data->GetNumberOfPoints(); ++i)
+      {
+        if (pointIds.count(points->GetValue(i)) == 0)
+        {
+          error = "A side-set point GlobalId is absent from the volume block.";
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
 bool WritePartitionedCollectionExodus(
   vtkPartitionedDataSetCollection* input, const std::string& filePath)
 {
@@ -341,14 +512,20 @@ bool WritePartitionedCollectionExodus(
     (asmTree && asmTree->GetRootNodeName() && asmTree->GetRootNodeName()[0] != '\0')
     ? asmTree->GetRootNodeName()
     : "IOSS";
-  writer->SetAssemblyName(assemblyName);
+  writer->SetAssemblyName("Assembly");
   const std::string asmPrefix = std::string("/") + assemblyName;
   writer->AddElementBlockSelector((asmPrefix + "/element_blocks").c_str());
   writer->AddNodeSetSelector((asmPrefix + "/node_sets").c_str());
   writer->AddSideSetSelector((asmPrefix + "/side_sets").c_str());
 
-  writer->Write();
-  return writer->GetErrorCode() == vtkErrorCode::NoError;
+  bool                       writerError = false;
+  vtkNew<vtkCallbackCommand> onError;
+  onError->SetClientData(&writerError);
+  onError->SetCallback(
+    [](vtkObject*, unsigned long, void* state, void*) { *static_cast<bool*>(state) = true; });
+  writer->AddObserver(vtkCommand::ErrorEvent, onError);
+  const int wrote = writer->Write();
+  return wrote != 0 && !writerError && writer->GetErrorCode() == vtkErrorCode::NoError;
 }
 
 bool ReadExodusToCollection(const std::string& filePath, vtkPartitionedDataSetCollection* output)
@@ -404,9 +581,10 @@ void AppendWslCopyFromWindows(
 
 /** Copy Exodus (and optional option file) to WSL work dir, run script, copy result back. */
 int RunWslTransferAndScript(const std::string& distro, const std::string& linuxWorkDir,
-  const std::string& winInputExo, const std::string& winResultExo, const std::string& linuxInputName,
-  const std::string& linuxResultName, const std::string& runScript, bool runScriptFlag,
-  const std::string& winOptionFile, const std::string& linuxOptionDest)
+  const std::string& winInputExo, const std::string& winResultExo,
+  const std::string& linuxInputName, const std::string& linuxResultName,
+  const std::string& runScript, bool runScriptFlag, const std::string& winOptionFile,
+  const std::string& linuxOptionDest)
 {
   const std::string winIn = ToWslpathWindowsArg(winInputExo);
   const std::string winOut = ToWslpathWindowsArg(winResultExo);
@@ -419,8 +597,8 @@ int RunWslTransferAndScript(const std::string& distro, const std::string& linuxW
   {
     AppendWslCopyFromWindows(body, winOptionFile, linuxOptionDest);
   }
-  body << "cp -f \"$(wslpath -u " << BashSingleQuote(winIn) << ")\" "
-       << BashSingleQuote(linuxInput) << "; ";
+  body << "cp -f \"$(wslpath -u " << BashSingleQuote(winIn) << ")\" " << BashSingleQuote(linuxInput)
+       << "; ";
   if (runScriptFlag)
   {
     body << "bash " << BashSingleQuote(runScript) << "; ";
@@ -477,18 +655,22 @@ void vtkSHYXPartitionedCollectionWslSimulation::PrintSelf(ostream& os, vtkIndent
   this->Superclass::PrintSelf(os, indent);
   os << indent << "WorkDirectory: " << (this->WorkDirectory ? this->WorkDirectory : "(null)")
      << "\n";
-  os << indent << "WslDistribution: "
-     << (this->WslDistribution ? this->WslDistribution : "(null)") << "\n";
-  os << indent << "RunScriptWslPath: "
-     << (this->RunScriptWslPath ? this->RunScriptWslPath : "(null)") << "\n";
-  os << indent << "InputExoFileName: "
-     << (this->InputExoFileName ? this->InputExoFileName : "(null)") << "\n";
-  os << indent << "ResultExoFileName: "
-     << (this->ResultExoFileName ? this->ResultExoFileName : "(null)") << "\n";
+  os << indent << "WslDistribution: " << (this->WslDistribution ? this->WslDistribution : "(null)")
+     << "\n";
+  os << indent
+     << "RunScriptWslPath: " << (this->RunScriptWslPath ? this->RunScriptWslPath : "(null)")
+     << "\n";
+  os << indent
+     << "InputExoFileName: " << (this->InputExoFileName ? this->InputExoFileName : "(null)")
+     << "\n";
+  os << indent
+     << "ResultExoFileName: " << (this->ResultExoFileName ? this->ResultExoFileName : "(null)")
+     << "\n";
   os << indent << "OptionFilePath: " << (this->OptionFilePath ? this->OptionFilePath : "(null)")
      << "\n";
-  os << indent << "OptionFileWslName: "
-     << (this->OptionFileWslName ? this->OptionFileWslName : "(null)") << "\n";
+  os << indent
+     << "OptionFileWslName: " << (this->OptionFileWslName ? this->OptionFileWslName : "(null)")
+     << "\n";
   os << indent << "RunScript: " << this->RunScript << "\n";
 }
 
@@ -536,14 +718,24 @@ int vtkSHYXPartitionedCollectionWslSimulation::RequestData(vtkInformation* vtkNo
     return 0;
   }
 
+  std::string validationError;
+  if (!ValidateExodusCollection(input, validationError))
+  {
+    output->Initialize();
+    vtkErrorMacro(<< "Exodus preflight failed: " << validationError);
+    return 0;
+  }
+
   const char* workDir = this->WorkDirectory ? this->WorkDirectory : "";
   const char* distro = this->WslDistribution ? this->WslDistribution : "Ubuntu-24.04";
   const char* inputName = this->InputExoFileName ? this->InputExoFileName : "input.exo";
   const char* resultName = this->ResultExoFileName ? this->ResultExoFileName : "result.exo";
-  const char* runScript = this->RunScriptWslPath ? this->RunScriptWslPath : "/home/shyx/Test/run.sh";
+  const char* runScript =
+    this->RunScriptWslPath ? this->RunScriptWslPath : "/home/shyx/Test/run.sh";
   const char* optionFilePath = this->OptionFilePath ? this->OptionFilePath : "";
-  const char* optionWslName =
-    (this->OptionFileWslName && this->OptionFileWslName[0] != '\0') ? this->OptionFileWslName : "opt";
+  const char* optionWslName  = (this->OptionFileWslName && this->OptionFileWslName[0] != '\0')
+     ? this->OptionFileWslName
+     : "opt";
 
   if (workDir[0] == '\0')
   {
@@ -641,7 +833,8 @@ int vtkSHYXPartitionedCollectionWslSimulation::RequestData(vtkInformation* vtkNo
     {
       if (!winOptionFile.empty())
       {
-        rc = CopyOptionFileToWsl(effectiveDistro, wslInfo.LinuxPath, winOptionFile, linuxOptionDest);
+        rc =
+          CopyOptionFileToWsl(effectiveDistro, wslInfo.LinuxPath, winOptionFile, linuxOptionDest);
         if (rc != 0)
         {
           vtkErrorMacro(<< "Failed to copy option file to WSL (exit " << rc << ").");
@@ -670,7 +863,8 @@ int vtkSHYXPartitionedCollectionWslSimulation::RequestData(vtkInformation* vtkNo
 #endif
   else if (!winOptionFile.empty() && wslInfo.Valid)
   {
-    const int rc = CopyOptionFileToWsl(effectiveDistro, wslInfo.LinuxPath, winOptionFile, linuxOptionDest);
+    const int rc =
+      CopyOptionFileToWsl(effectiveDistro, wslInfo.LinuxPath, winOptionFile, linuxOptionDest);
     if (rc != 0)
     {
       vtkErrorMacro(<< "Failed to copy option file to WSL (exit " << rc << ").");

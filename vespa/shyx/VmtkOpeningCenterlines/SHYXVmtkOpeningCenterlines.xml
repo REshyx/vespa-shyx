@@ -9,7 +9,7 @@
         (fixed threshold rule; only the array may be chosen). Each connected component defines one opening.
         The representative point is the mesh vertex closest to that patch centroid (for disk-like inlets/outlets).
 
-        The **Inlets (openings)** list is filled after Apply, sorted by **SurfacePointId**. Each row is keyed as **SeedPoint: &lt;SurfacePointId&gt;**
+        The **Inlets (openings)** list is populated automatically when the properties panel is created, without Apply, sorted by **SurfacePointId**. Each row is keyed as **SeedPoint: &lt;SurfacePointId&gt;**
         (representative surface vertex id); identical ids get **#2**, **#3** suffixes. Check entries that are **inlets** (VMTK source seeds); unchecked openings are
         **outlets** (targets). Turn **Calculate centerline** on only after marking inlets so
         centerlines are not computed during exploration.
@@ -19,7 +19,7 @@
         openings that remain unchecked here.
 
         Changing **Threshold array** clears prior inlet/outlet, remove, and Extra_n roles
-        and rebuilds the opening list on the next Apply/update.
+        when **Refresh** detects the new array. Refresh always recomputes openings using pending Input and Threshold array settings, without applying this filter or calculating centerlines. Choose inlet/outlet and Extra roles, then Apply once.
 
         Output 0 is VMTK geometry when **Calculate centerline** is on. **Centerline method**
         **Voronoi tree** needs at least one checked inlet and one unchecked outlet among
@@ -37,6 +37,10 @@
         OpeningIndex, SurfacePointId, IsInlet; **SurfacePointId** is the active scalars array for display.
 
         Requires VMTK compatible with this ParaView VTK (same as SHYX VMTK Centerlines).
+        VESPA_LOG_ENABLED=1 enables diagnostic file logs (default off). Voronoi stage timings
+        in milliseconds and mesh sizes append to centerlines.log in the shared UTC-time/PID session
+        directory under VESPA_LOG_DIR (default Windows root: %LOCALAPPDATA%/VESPA/logs).
+        Each computation has a distinct run ID shared with its parallel Extra jobs.
       </Documentation>
 
       <OutputPort name="Centerlines (optional)" index="0" id="port0"/>
@@ -90,6 +94,18 @@
                             information_only="1"
                             si_class="vtkSIDataArraySelectionProperty" />
 
+      <StringVectorProperty name="OpeningCameraFrames"
+                            command="GetOpeningCameraFrames"
+                            information_only="1"
+                            number_of_elements="1"
+                            panel_visibility="never">
+        <Documentation>
+          Last-execution camera frames for all openings, including removed ones.
+          Each line is an exact opening name, a tab, then centroid xyz, oriented unit normal xyz,
+          and bounding radius. Used by the table's Zoom to Data buttons without rerunning centerlines.
+        </Documentation>
+      </StringVectorProperty>
+
       <!-- Bumped on each Apply when openings are recomputed; ties ArraySelectionDomain to pipeline updates. -->
       <IntVectorProperty name="OpeningListRevision"
                          command="GetOpeningListRevision"
@@ -115,12 +131,15 @@
           </RequiredProperties>
         </ArraySelectionDomain>
         <Documentation>
-          One entry per connected component after thresholding, sorted by SurfacePointId. Apply once to populate the list.
+          One entry per connected component after thresholding, sorted by SurfacePointId. The panel automatically detects openings at creation without Apply. Refresh forces detection using pending input/threshold settings without changing actual outputs or computing centerlines. Unchanged names on the same threshold array retain Inlet, Remove and Extra roles; changing the array clears them.
           Checked = inlet (VMTK source seed); unchecked = outlet (target). Names reflect threshold
           array magnitudes (mean per patch). Voronoi method needs at least one of each when
           Calculate centerline is on. Network method ignores these checks.
           The Inlet column header has a tri-state checkbox: empty = none, filled = all eligible
           (non-removed) openings, partial = mixed. Click it to select all or clear all.
+          Each row also has a Zoom to Data button: face the opening along its patch normal,
+          center the camera and rotation on its centroid, and fit its diameter to about 60%
+          of the shorter view side. Removed openings can still be located.
         </Documentation>
       </StringVectorProperty>
 
@@ -160,6 +179,8 @@
           Number of Extra_n columns on the openings table (0–16). Use **Add Extra** /
           **Remove Extra** on the table. Each Extra_n is an independent many-to-many extra
           Voronoi group (in × out) after the tree, reusing the cached Delaunay/Voronoi.
+          Editing only Extra roles also reuses the raw main-tree result. Independent
+          Extra inlet solves run concurrently within a budget based on available memory.
         </Documentation>
       </IntVectorProperty>
 
@@ -229,6 +250,61 @@
         </Hints>
       </IntVectorProperty>
 
+      <IntVectorProperty name="AddExtraInnerSeedPoint"
+                         label="Add extra inner seed point"
+                         command="SetAddExtraInnerSeedPoint"
+                         number_of_elements="1"
+                         default_values="0"
+                         animateable="0">
+        <BooleanDomain name="bool"/>
+        <Documentation>
+          Enable an editable list of extra inner-seed paths. Each item has exactly three
+          handles A, P, B. A and B snap to existing centerline samples on release; P moves
+          freely and is mapped to the nearest valid Voronoi node only on Apply. Each path
+          traces A to P to B using the cached geometry and joins its endpoints exactly.
+          Disabling keeps the saved list and omits these paths from the next calculation.
+        </Documentation>
+      </IntVectorProperty>
+
+      <DoubleVectorProperty name="InnerSeedPaths"
+                            command="AddInnerSeedPath"
+                            clean_command="RemoveAllInnerSeedPaths"
+                            number_of_elements="0"
+                            number_of_elements_per_command="9"
+                            repeat_command="1"
+                            default_values="none"
+                            animateable="0"
+                            panel_visibility="never">
+        <Documentation>
+          Packed triples of points: Ax Ay Az Px Py Pz Bx By Bz for each path.
+          P is the requested free position; computed snapped positions are returned
+          separately in InnerSeedPathResults. Edits do not rebuild the Voronoi geometry.
+        </Documentation>
+      </DoubleVectorProperty>
+
+      <StringVectorProperty name="InnerSeedPathResults"
+                            command="GetInnerSeedPathResults"
+                            information_only="1"
+                            number_of_elements="1"
+                            panel_visibility="never">
+        <Documentation>
+          Last-Apply records: status, snapped Voronoi node ID, nine requested coordinates,
+          and nine resolved coordinates. Original editable coordinates are preserved.
+        </Documentation>
+      </StringVectorProperty>
+
+      <PropertyGroup label="Extra inner seed paths" panel_widget="shyx_inner_seed_paths">
+        <Property name="AddExtraInnerSeedPoint"/>
+        <Property name="InnerSeedPaths"/>
+        <Property name="InnerSeedPathResults"/>
+        <Hints>
+          <PropertyWidgetDecorator type="GenericDecorator" mode="visibility"
+                                   property="CenterlineMethod" value="0"/>
+          <PropertyWidgetDecorator type="GenericDecorator" mode="enabled_state"
+                                   property="CalculateCenterline" value="1"/>
+        </Hints>
+      </PropertyGroup>
+
       <IntVectorProperty name="AppendEndPointsToCenterlines"
                          label="Append End Points"
                          command="SetAppendEndPointsToCenterlines"
@@ -278,6 +354,66 @@
                                        inverse="1"/>
             </Expression>
           </PropertyWidgetDecorator>
+        </Hints>
+      </IntVectorProperty>
+
+      <IntVectorProperty name="CGALParallelDelaunayAvailable"
+                         command="GetCGALParallelDelaunayAvailable"
+                         information_only="1" number_of_elements="1" default_values="0"
+                         panel_visibility="never"/>
+
+      <IntVectorProperty name="DelaunayBackend"
+                         label="Delaunay backend"
+                         command="SetDelaunayBackend"
+                         number_of_elements="1" default_values="@VESPA_VMTK_DEFAULT_DELAUNAY_BACKEND@"
+                         panel_visibility="advanced">
+        <EnumerationDomain name="enum">
+          <Entry text="VTK" value="0"/>
+          <Entry text="CGAL parallel" value="1"/>
+        </EnumerationDomain>
+        <Documentation>
+          VTK uses the existing incremental Delaunay implementation and optional octree locator.
+          CGAL parallel uses exact predicates, parallel insertion and spatial locks with TBB;
+          insertion uses up to 8 local workers and non-blocking locks. Points that exceed
+          64 lock attempts are inserted sequentially after each parallel batch completes.
+          It requires a build with CGAL and CGAL::TBB_support. The selector is disabled otherwise.
+          CGAL preserves input surface point IDs and merges only exactly coincident coordinates;
+          its triangulation and resulting centerlines may differ from VTK, particularly for
+          nearly coincident or cospherical points. Octree applies only to VTK.
+          CGAL parallel is the default when compiled with CGAL + TBB; otherwise VTK is
+          the default. Changing the backend rebuilds the Voronoi cache.
+        </Documentation>
+        <Hints>
+          <PropertyWidgetDecorator type="GenericDecorator" mode="visibility"
+                                  property="CenterlineMethod" value="0"/>
+          <PropertyWidgetDecorator type="GenericDecorator" mode="enabled_state"
+                                  property="CalculateCenterline" value="1"/>
+          <PropertyWidgetDecorator type="GenericDecorator" mode="enabled_state"
+                                  property="CGALParallelDelaunayAvailable" value="1"/>
+        </Hints>
+      </IntVectorProperty>
+
+      <IntVectorProperty name="UseOctreeDelaunay"
+                         label="Octree Delaunay locator"
+                         command="SetUseOctreeDelaunay"
+                         number_of_elements="1"
+                         default_values="0"
+                         panel_visibility="advanced">
+        <BooleanDomain name="bool"/>
+        <Documentation>
+          Use an incremental octree for point location during Delaunay insertion.
+          Useful for large or elongated surfaces. The uniform locator is the default.
+          Equidistant candidates in degenerate point sets can produce different tetrahedra.
+          Only used by the VTK Delaunay backend; CGAL parallel uses its own spatial search.
+          Changing this option rebuilds the VTK Voronoi cache.
+        </Documentation>
+        <Hints>
+          <PropertyWidgetDecorator type="GenericDecorator" mode="visibility"
+                                  property="CenterlineMethod" value="0"/>
+          <PropertyWidgetDecorator type="GenericDecorator" mode="enabled_state"
+                                  property="CalculateCenterline" value="0" inverse="1"/>
+          <PropertyWidgetDecorator type="GenericDecorator" mode="enabled_state"
+                                  property="DelaunayBackend" value="0"/>
         </Hints>
       </IntVectorProperty>
 
@@ -403,6 +539,8 @@
         <Property name="AppendEndPointsToCenterlines"/>
         <Property name="FlipNormals"/>
         <Property name="StopFastMarchingOnReachingTarget"/>
+        <Property name="DelaunayBackend"/>
+        <Property name="UseOctreeDelaunay"/>
         <Property name="AdvancementRatio"/>
       </PropertyGroup>
 

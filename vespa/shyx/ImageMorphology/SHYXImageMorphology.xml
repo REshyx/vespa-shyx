@@ -113,7 +113,9 @@
           How Binary (and Hit-or-Miss) decides foreground vs background.
           Threshold (default): voxel &gt;= Threshold is foreground, otherwise background;
           result is written as 1 / 0. Equal: voxel == Foreground Value or == Background
-          Value (strict); any other label is copied unchanged.
+          Value (after conversion to the input scalar type). Other labels pass through
+          Dilate/Erode/Open/Close. Gradients and top-hats output differences, so those
+          locations can become zero. Hit-or-Miss outputs only the foreground/background labels.
         </Documentation>
         <Hints>
           <PropertyWidgetDecorator type="CompositeDecorator">
@@ -138,8 +140,9 @@
                             default_values="1">
         <DoubleRangeDomain name="range"/>
         <Documentation>
-          Equal match: exact foreground label. Dilate grows this value. Other labels
-          besides Foreground / Background are left unchanged.
+          Equal match: foreground label, converted to the input scalar type. Dilate grows
+          this value. Other labels pass through Dilate/Erode/Open/Close; difference operations
+          and Hit-or-Miss do not preserve those labels.
         </Documentation>
         <Hints>
           <PropertyWidgetDecorator type="CompositeDecorator">
@@ -240,7 +243,9 @@
         </EnumerationDomain>
         <Documentation>
           Neighbors inside the KernelSize box. Box = every voxel; Cross = axis-aligned plus;
-          Ellipsoid = inscribed ellipse/ellipsoid (VTK DilateErode default).
+          Ellipsoid uses integer half-widths KernelSize/2 and a normalized squared-distance
+          limit of 1. The default 3x3x3 ellipsoid has seven voxels. Its footprint need not match
+          vtkImageDilateErode3D for the same KernelSize.
         </Documentation>
       </IntVectorProperty>
 

@@ -3,8 +3,8 @@
 
 The state file is the recipe: pipeline filters, property values, and the
 piecewise transfer curve are read from the .pvsm. Each input volume replaces
-the reader's filename; the terminal filter (here SHYXShapeSmoothing) is written
-next to the batch output directory.
+the reader's filename; the last terminal filter in the parsed pipeline (here
+SHYXShapeSmoothing) is written into the batch output directory.
 
 Run with ParaView's pvpython (VESPAPlugin must be the matching build):
 

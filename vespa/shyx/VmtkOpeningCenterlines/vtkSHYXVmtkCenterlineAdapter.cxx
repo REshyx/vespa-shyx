@@ -1,188 +1,122 @@
 #include "vtkSHYXVmtkCenterlineAdapter.h"
+#include "vtkSHYXVmtkCenterlineSolver.h"
+#include "vtkSHYXVmtkTimingLog.h"
 
-#include "vtkvmtkInternalTetrahedraExtractor.h"
-#include "vtkvmtkNonManifoldFastMarching.h"
-#include "vtkvmtkSteepestDescentLineTracer.h"
-#include "vtkvmtkVoronoiDiagram3D.h"
-
-#include <vtkArrayCalculator.h>
-#include <vtkDelaunay3D.h>
+#include <vtkDoubleArray.h>
+#include <vtkCellArray.h>
 #include <vtkIdList.h>
 #include <vtkNew.h>
 #include <vtkObjectFactory.h>
-#include <vtkOutputWindow.h>
-#include <vtkPointData.h>
 #include <vtkPoints.h>
+#include <vtkPointData.h>
 #include <vtkPolyData.h>
-#include <vtkPolyDataNormals.h>
 
-#include <chrono>
 #include <iomanip>
 #include <sstream>
-#include <string>
+#include <utility>
 
 vtkStandardNewMacro(vtkSHYXVmtkCenterlineAdapter);
 
-namespace
+void vtkSHYXVmtkCenterlineAdapter::SetVoronoiData(std::shared_ptr<const SHYXVmtkVoronoiData> data)
 {
-using Clock = std::chrono::steady_clock;
+  this->Data = std::move(data);
+  this->Modified();
+}
 
-void LogStage(const char* stage, Clock::time_point start, const std::string& counts = {})
+void vtkSHYXVmtkCenterlineAdapter::LogStage(
+  const char* stage, std::chrono::steady_clock::time_point start, const std::string& details)
 {
-  const std::chrono::duration<double> elapsed = Clock::now() - start;
   std::ostringstream message;
-  message << "[SHYX VMTK Opening Centerlines] " << stage << " = " << std::fixed
-          << std::setprecision(3) << elapsed.count() << " s" << counts << '\n';
-  vtkOutputWindowDisplayText(message.str().c_str());
-}
-
-// The existing local tracer includes surface IDs in warnings. Upstream VMTK
-// also builds this adapter and emits its usual warnings.
-template <typename Tracer>
-auto SetTraceSurfaceSeeds(Tracer* tracer, vtkIdList* targets, int)
-  -> decltype(tracer->SetSeedSurfacePointIds(targets), void())
-{
-  tracer->SetSeedSurfacePointIds(targets);
-}
-
-void SetTraceSurfaceSeeds(vtkvmtkSteepestDescentLineTracer*, vtkIdList*, long) {}
-} // namespace
-
-bool vtkSHYXVmtkCenterlineAdapter::BuildInternalTetrahedra(vtkPolyDataNormals* surfaceNormals)
-{
-  auto* normals = surfaceNormals->GetOutput()->GetPointData()->GetNormals();
-  if (!normals || !normals->GetName())
+  message << "[SHYX VMTK Opening Centerlines] ";
+  if (!this->LogContext.empty())
   {
-    vtkErrorMacro("Centerline extraction failed to compute surface normals.");
-    return false;
+    message << this->LogContext << ' ';
   }
-
-  vtkNew<vtkDelaunay3D> delaunay;
-  delaunay->CreateDefaultLocator();
-  delaunay->SetInputConnection(surfaceNormals->GetOutputPort());
-  delaunay->SetTolerance(this->GetDelaunayTolerance());
-  const auto delaunayStart = Clock::now();
-  delaunay->Update();
-  LogStage("Delaunay", delaunayStart,
-    "  tetrahedra=" + std::to_string(delaunay->GetOutput()->GetNumberOfCells()));
-  delaunay->GetOutput()->GetPointData()->AddArray(normals);
-
-  vtkNew<vtkvmtkInternalTetrahedraExtractor> internal;
-  internal->SetInputConnection(delaunay->GetOutputPort());
-  internal->SetOutwardNormalsArrayName(normals->GetName());
-  const auto internalStart = Clock::now();
-  internal->Update();
-  LogStage("Internal tetrahedra", internalStart,
-    "  internal_tetrahedra=" + std::to_string(internal->GetOutput()->GetNumberOfCells()));
-  this->SetDelaunayTessellation(internal->GetOutput());
-  return true;
-}
-
-void vtkSHYXVmtkCenterlineAdapter::BuildVoronoi()
-{
-  vtkNew<vtkvmtkVoronoiDiagram3D> voronoi;
-  voronoi->SetInputData(this->GetDelaunayTessellation());
-  voronoi->SetRadiusArrayName(this->GetRadiusArrayName());
-  const auto voronoiStart = Clock::now();
-  voronoi->Update();
-  auto* diagram = voronoi->GetOutput();
-  LogStage("Voronoi construction", voronoiStart,
-    "  voronoi_points=" + std::to_string(diagram->GetNumberOfPoints()) +
-      "  voronoi_polys=" + std::to_string(diagram->GetNumberOfPolys()));
-
-  vtkNew<vtkPolyData> diagramCopy;
-  diagramCopy->DeepCopy(diagram);
-  this->SetVoronoiDiagram(diagramCopy);
-  vtkNew<vtkIdList> poleIds;
-  poleIds->DeepCopy(voronoi->GetPoleIds());
-  this->SetPoleIds(poleIds);
+  message << stage << " = " << std::fixed << std::setprecision(3)
+          << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() << " ms"
+          << details << '\n';
+  this->TimingLog += message.str();
+  this->DiskLog->Timing(stage, std::chrono::duration<double, std::milli>(
+    std::chrono::steady_clock::now() - start).count(), details,
+    !this->DeferredLogging, this->LogContext);
 }
 
 int vtkSHYXVmtkCenterlineAdapter::RequestData(
   vtkInformation*, vtkInformationVector** inputVector, vtkInformationVector* outputVector)
 {
+  using Clock = std::chrono::steady_clock;
+  this->TimingLog.clear();
+  if (!this->DiskLog)
+  {
+    this->DiskLog = std::make_shared<SHYXVmtkTimingLog>();
+  }
   auto* surface = vtkPolyData::GetData(inputVector[0], 0);
-  auto* output = vtkPolyData::GetData(outputVector, 0);
+  auto* output  = vtkPolyData::GetData(outputVector, 0);
   auto* sources = this->GetSourceSeedIds();
   auto* targets = this->GetTargetSeedIds();
-
-  vtkNew<vtkPolyDataNormals> normals;
-  normals->SetInputData(surface);
-  normals->SplittingOff();
-  normals->AutoOrientNormalsOn();
-  normals->SetFlipNormals(this->GetFlipNormals());
-  normals->ComputePointNormalsOn();
-  normals->ConsistencyOn();
-  normals->Update();
-
-  if (!this->GetVoronoiDiagram())
+  if (!surface || !sources || !targets || sources->GetNumberOfIds() == 0 ||
+    targets->GetNumberOfIds() == 0)
   {
-    if (!this->BuildInternalTetrahedra(normals))
-    {
-      return 0;
-    }
-    this->BuildVoronoi();
+    vtkErrorMacro("Centerline extraction requires a surface and nonempty source/target lists.");
+    return 0;
   }
-
-  auto* poles = this->GetPoleIds();
-  auto* voronoi = this->GetVoronoiDiagram();
+  if (!this->Data)
+  {
+    this->Data =
+      SHYXBuildVmtkVoronoi(surface, this->GetFlipNormals() != 0, this->GetDelaunayTolerance(),
+        this->GetRadiusArrayName(), this->UseOctreeDelaunay, this->DelaunayBackend, *this->DiskLog);
+  }
+  if (!this->Data)
+  {
+    vtkErrorMacro("Centerline extraction failed to construct Voronoi geometry.");
+    return 0;
+  }
+  const auto&       data = *this->Data;
   vtkNew<vtkIdList> sourcePoles;
   vtkNew<vtkIdList> targetPoles;
-  for (vtkIdType i = 0; i < sources->GetNumberOfIds(); ++i)
+  const auto        resolvePoles = [&](vtkIdList* seeds, vtkIdList* poles)
   {
-    sourcePoles->InsertNextId(poles->GetId(sources->GetId(i)));
-  }
-  for (vtkIdType i = 0; i < targets->GetNumberOfIds(); ++i)
+    for (vtkIdType i = 0; i < seeds->GetNumberOfIds(); ++i)
+    {
+      const vtkIdType seed = seeds->GetId(i);
+      if (seed < 0 || seed >= data.PoleIds->GetNumberOfIds())
+      {
+        return false;
+      }
+      const vtkIdType pole = data.PoleIds->GetId(seed);
+      if (pole < 0 || pole >= static_cast<vtkIdType>(data.Points.size()))
+      {
+        return false;
+      }
+      poles->InsertNextId(pole);
+    }
+    return true;
+  };
+  if (!resolvePoles(sources, sourcePoles) || !resolvePoles(targets, targetPoles))
   {
-    targetPoles->InsertNextId(poles->GetId(targets->GetId(i)));
+    vtkErrorMacro("A surface seed has no valid internal Voronoi pole.");
+    return 0;
   }
 
-  vtkNew<vtkArrayCalculator> cost;
-  cost->SetInputData(voronoi);
-  cost->SetAttributeTypeToPointData();
-  cost->AddScalarVariable("R", this->GetRadiusArrayName(), 0);
-  cost->SetFunction(this->GetCostFunction());
-  cost->SetResultArrayName(this->GetCostFunctionArrayName());
-  cost->Update();
-
-  vtkNew<vtkvmtkNonManifoldFastMarching> fastMarching;
-  fastMarching->SetInputConnection(cost->GetOutputPort());
-  fastMarching->SetCostFunctionArrayName(this->GetCostFunctionArrayName());
-  fastMarching->SetSolutionArrayName(this->GetEikonalSolutionArrayName());
-  fastMarching->SeedsBoundaryConditionsOn();
-  fastMarching->SetSeeds(sourcePoles);
+  const auto fastMarchingStart = Clock::now();
+  vtkIdList* stopTargets       = nullptr;
   if (this->GetStopFastMarchingOnReachingTarget())
   {
-    fastMarching->SetStopSeedId(targetPoles);
+    stopTargets = targetPoles;
   }
-  const auto fastMarchingStart = Clock::now();
-  fastMarching->Update();
-  LogStage("Fast Marching", fastMarchingStart);
-  voronoi->ShallowCopy(fastMarching->GetOutput());
+  auto times = SHYXSolveVmtkFastMarching(data, sourcePoles, stopTargets);
+  this->LogStage("Fast Marching", fastMarchingStart);
+  const auto        backtracingStart = Clock::now();
+  vtkNew<vtkIdList> hitTargets;
+  SHYXTraceVmtkCenterlines(data, times, sourcePoles, targetPoles, targets,
+    this->GetRadiusArrayName(), this->GetEdgeArrayName(), this->GetEdgePCoordArrayName(), output,
+    hitTargets);
+  this->LogStage(
+    "Backtracing", backtracingStart, "  paths=" + std::to_string(output->GetNumberOfLines()));
 
-  vtkNew<vtkvmtkSteepestDescentLineTracer> backtracing;
-  backtracing->SetInputConnection(fastMarching->GetOutputPort());
-  backtracing->SetDataArrayName(this->GetRadiusArrayName());
-  backtracing->SetDescentArrayName(this->GetEikonalSolutionArrayName());
-  backtracing->SetEdgeArrayName(this->GetEdgeArrayName());
-  backtracing->SetEdgePCoordArrayName(this->GetEdgePCoordArrayName());
-  backtracing->SetSeeds(targetPoles);
-  SetTraceSurfaceSeeds(backtracing.GetPointer(), targets, 0);
-  backtracing->MergePathsOff();
-  backtracing->StopOnTargetsOn();
-  backtracing->SetTargets(sourcePoles);
-  const auto backtracingStart = Clock::now();
-  backtracing->Update();
-  auto* paths = backtracing->GetOutput();
-  LogStage("Backtracing", backtracingStart,
-    "  paths=" + std::to_string(paths->GetNumberOfLines()));
-
-  output->ShallowCopy(paths);
-  auto* hitTargets = backtracing->GetHitTargets();
   if (this->GetAppendEndPointsToCenterlines() &&
     hitTargets->GetNumberOfIds() == targets->GetNumberOfIds())
   {
-    // The tracer runs from each outlet pole back to its reached inlet pole.
     vtkNew<vtkPoints> endPointPairs;
     for (vtkIdType i = 0; i < targets->GetNumberOfIds(); ++i)
     {
@@ -190,7 +124,32 @@ int vtkSHYXVmtkCenterlineAdapter::RequestData(
       endPointPairs->InsertNextPoint(surface->GetPoint(targets->GetId(i)));
       endPointPairs->InsertNextPoint(surface->GetPoint(sources->GetId(sourceIndex)));
     }
+    // VMTK's endpoint extension only retains the radius array. Keep the edge
+    // locations as well: an inner path must start at the picked centerline
+    // sample, including samples between two Voronoi vertices.
+    vtkNew<vtkPointData> tracedData;
+    tracedData->ShallowCopy(output->GetPointData());
+    const vtkIdType tracedPoints = output->GetNumberOfPoints();
     this->AppendEndPoints(endPointPairs);
+    vtkNew<vtkPointData> extendedData;
+    extendedData->CopyAllocate(tracedData, output->GetNumberOfPoints());
+    for (vtkIdType point = 0; point < tracedPoints; ++point)
+    {
+      extendedData->CopyData(tracedData, point, point);
+    }
+    vtkNew<vtkIdList> line;
+    auto* lines = output->GetLines();
+    lines->InitTraversal();
+    while (lines->GetNextCell(line))
+    {
+      const auto n = line->GetNumberOfIds();
+      if (n >= 4)
+      {
+        extendedData->CopyData(tracedData, line->GetId(1), line->GetId(0));
+        extendedData->CopyData(tracedData, line->GetId(n - 2), line->GetId(n - 1));
+      }
+    }
+    output->GetPointData()->ShallowCopy(extendedData);
   }
   this->ReverseCenterlines();
   return 1;

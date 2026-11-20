@@ -61,7 +61,7 @@
                             default_values="1.0"
                             animateable="1">
         <DoubleRangeDomain name="range" min="0.0" max="1e12"/>
-        <Documentation>Target perpendicular distance from the local centerline tangent (world units).</Documentation>
+        <Documentation>Target distance to the walked stent-axis polyline (world units).</Documentation>
       </DoubleVectorProperty>
 
       <DoubleVectorProperty name="StentAxisSampleSpacing"
@@ -74,7 +74,8 @@
         <Documentation>
           Maximum arc length between consecutive samples on the internal stent axis polyline. Zero keeps
           only graph-walk vertices; a positive value subdivides each axis segment so the piecewise-linear
-          axis used for closest-point queries is denser (often smoother deformation near bends).
+          axis used for closest-point queries is denser. Subdivision preserves the existing
+          piecewise-linear geometry; it does not smooth centerline bends.
         </Documentation>
       </DoubleVectorProperty>
 
@@ -86,7 +87,7 @@
                          animateable="0">
         <BooleanDomain name="bool"/>
         <Documentation>
-          When on, use the input surface point-data Normals array if present; otherwise vtkPolyDataNormals
+          When on, use the input surface active point normals attribute if present; otherwise vtkPolyDataNormals
           is run on the surface (splitting off, consistency + auto-orient).
         </Documentation>
       </IntVectorProperty>
@@ -123,8 +124,10 @@
                             animateable="0"
                             panel_visibility="never">
         <Documentation>
-          Name of the vtkIntArray written on output point data: 0 for vertices moved in the strict
-          flat-capped region, -1 for all others. Cleared or empty falls back to StentPlacementAffectMask.
+          Name of the vtkIntArray on output point data: 0 for vertices classified in the strict
+          flat-capped region before deformation, -1 for all others. It is not a test for nonzero
+          displacement; mask -1 vertices may still move in the band pass.
+          Cleared or empty falls back to StentPlacementAffectMask.
         </Documentation>
       </StringVectorProperty>
 
@@ -152,7 +155,7 @@
         <DoubleRangeDomain name="range" min="0.0" max="1e12"/>
         <Documentation>
           Threshold x in **world length** (same units as weighted surface geodesic: sum of edge lengths on the
-          strict-deformed mesh): mask -1 vertices with geodesic g in (0, x) and **R &gt; d** (StentRadius vs
+          undeformed input mesh): mask -1 vertices with geodesic g in (0, x) and **R &gt; d** (StentRadius vs
           perp distance d to full centerline) are displaced by S*(R-d)*n. Default 5.0 is a length on the
           surface, not an edge count; tune with mesh scale. Zero disables this band pass.
         </Documentation>
@@ -167,8 +170,9 @@
         <DoubleRangeDomain name="range" min="0.1" max="10.0"/>
         <Documentation>
           Exponent λ in blend strength S = (1 - g/x)^λ with g/x in (0, 1), clamped to [0.1, 10]. g and x are
-          weighted geodesic lengths. λ &gt; 1 makes the falloff more convex (steeper near the outer edge g→x);
-          λ &lt; 1 more concave (gentler).
+          weighted geodesic lengths. λ &gt; 1 gives lower interior weights and a falloff that is
+          steeper near g=0 and flatter near g=x. λ &lt; 1 gives higher interior weights and a
+          falloff that is steeper near the outer edge g=x.
         </Documentation>
       </DoubleVectorProperty>
 

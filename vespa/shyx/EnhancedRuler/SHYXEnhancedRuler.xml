@@ -16,8 +16,10 @@
           <DataType value="vtkDataSet"/>
         </DataTypeDomain>
         <Documentation>
-          Surface or polyline vtkDataSet. Path uses triangle mesh edges when polygons are present;
-          otherwise walks line / poly-line segments between input points.
+          Any vtkDataSet, including ImageData and RectilinearGrid. Non-PolyData inputs are
+          surfaced with original point ids preserved. Endpoint ids always refer to Input;
+          interior or unused points absent from the surface have no path. Paths use triangle
+          edges or line/poly-line segments.
         </Documentation>
       </InputProperty>
 
@@ -87,7 +89,7 @@
                             information_only="1"
                             panel_visibility="default">
         <Documentation>
-          Shortest path distance along the surface mesh or polyline graph (-1 if unreachable).
+          Shortest edge/segment path distance (-1 if unreachable, unsupported, or both endpoint ids coincide).
         </Documentation>
       </DoubleVectorProperty>
 

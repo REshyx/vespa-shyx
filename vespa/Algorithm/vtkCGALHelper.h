@@ -4,8 +4,8 @@
  *
  * This helper namespace defines useful functions to translate from VTK datasets
  * to CGAL surfaces back and forth.
- * This also ensures face orientation consistency during the VTK to CGAL
- * export.
+ * The Vespa_surface conversion preprocesses face orientation with vtkPolyDataNormals;
+ * the Vespa_soup conversion copies points and connectivity without that preprocessing.
  */
 
 #ifndef vtkCGALHelper_h
@@ -32,7 +32,7 @@ namespace vtkCGALHelper
 {
 /**
  * Container for CGAL surfaces
- * Stores a set of points and triangles
+ * Stores points and polygon connectivity; this container does not enforce triangles.
  */
 struct Vespa_soup
 {
@@ -42,7 +42,7 @@ struct Vespa_soup
 
 /**
  * Container for CGAL surfaces
- * Stores a 2-manifold triangulation
+ * Stores a CGAL Surface_mesh; conversion reports invalid faces and does not triangulate polygons.
  */
 struct Vespa_surface
 {
@@ -53,7 +53,7 @@ struct Vespa_surface
 };
 
 /**
- * Convert a vtkPolyData to a CGAL surface mesh.
+ * Convert a vtkPolyData to a CGAL polygon soup.
  * This method fills the internal points and cells
  * in the Vespa_soup data object.
  * return true if operation was successful.

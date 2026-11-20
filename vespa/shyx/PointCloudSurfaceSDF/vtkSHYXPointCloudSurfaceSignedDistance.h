@@ -8,7 +8,9 @@
  * surface accepts vtkPolyData or vtkDataSet; non-polydata inputs are converted with
  * vtkDataSetSurfaceFilter. The surface does not need to be closed. Optional cell normals
  * on the surface are used when present; otherwise VTK computes triangle normals from
- * geometry.
+ * geometry. TakeAbsoluteValue is ON by default, so SDF stores unsigned distances.
+ * With it OFF, a closed outward-oriented surface has the usual inside-negative sign;
+ * open or non-manifold surfaces do not provide a reliable inside/outside classification.
  */
 
 #ifndef vtkSHYXPointCloudSurfaceSignedDistance_h

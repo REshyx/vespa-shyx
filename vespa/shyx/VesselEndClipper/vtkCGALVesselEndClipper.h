@@ -124,7 +124,8 @@ public:
     /**
      * If true, after each successful endpoint clip the open boundary is
      * filled with CGAL PMP (same strategy as vtkCGALPatchFilling), so the
-     * mesh stays closed between clips. New cap triangles receive cell-data
+     * mesh is intended to remain closed between clips. A failed fill emits a warning
+     * and does not guarantee a closed result. New cap triangles receive cell-data
      * EndpointIndex equal to that endpoint's 1-based index (first endpoint is 1).
      * Patch smoothness is
      * controlled by FairingContinuity. Requires the input vessel mesh to be

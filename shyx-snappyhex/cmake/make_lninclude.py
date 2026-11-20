@@ -1,7 +1,8 @@
 """Copy OpenFOAM headers into a flat lnInclude directory.
 
 On Windows the destination is NTFS case-sensitive so lduMatrix.H and
-LduMatrix.H can coexist, and so #include <string> does not pick up string.H.
+LduMatrix.H can coexist. The CMake include-path setup separately keeps Foam's
+string.H from shadowing the CRT string.h header.
 """
 from __future__ import annotations
 

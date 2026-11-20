@@ -39,7 +39,7 @@ class vtkSMPropertyGroup;
  *
  * Hosts one of three client-side VTK 3D widgets chosen by the SeedShape property:
  *  - Line: vtkLineWidget2; each endpoint can snap to the nearest snap-surface vertex on release.
- *  - Sphere: vtkSphereWidget2 with middle-button radius scaling; center snaps on release.
+ *  - Sphere: vtkSphereWidget2; left-drag moves it, panel or right-drag changes radius; center snaps on release.
  *  - Rectangle: a hand-rolled plane editor; center snaps on release and Width / Height / Normal
  *    stay put.
  *

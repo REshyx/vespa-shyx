@@ -1,0 +1,4 @@
+vtk_add_test_cxx(vtkSHYXSelectionFillAlphaReunionFilterCxxTests tests
+  NO_DATA NO_VALID NO_OUTPUT
+  TestSHYXSelectionFillInputMapping.cxx)
+vtk_test_cxx_executable(vtkSHYXSelectionFillAlphaReunionFilterCxxTests tests)

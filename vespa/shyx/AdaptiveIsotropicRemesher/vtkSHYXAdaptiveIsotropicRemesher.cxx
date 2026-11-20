@@ -93,12 +93,14 @@ namespace pmp = CGAL::Polygon_mesh_processing;
 
 #include "vtkSHYXAdaptiveIsotropicRemesherInternals.h"
 #include "vtkSHYXFeatureAwareAdaptiveSizingField.h"
+#include "vtkSHYXRemeshSizingCache.h"
 
 using namespace vespa_shyx_air_remesh_internals;
 
 //------------------------------------------------------------------------------
 vtkSHYXAdaptiveIsotropicRemesher::vtkSHYXAdaptiveIsotropicRemesher()
 {
+  this->SizingCache = std::make_unique<vtkSHYXRemeshSizingCache>();
   this->SetNumberOfInputPorts(2);
   this->SetNumberOfOutputPorts(2);
   this->SetInputArrayToProcess(0, 0, 0, vtkDataObject::FIELD_ASSOCIATION_NONE, nullptr);
@@ -114,6 +116,11 @@ vtkSHYXAdaptiveIsotropicRemesher::~vtkSHYXAdaptiveIsotropicRemesher()
 vtkDoubleArray* vtkSHYXAdaptiveIsotropicRemesher::GetHistogramSizes()
 {
   return this->HistogramSizes;
+}
+
+unsigned long vtkSHYXAdaptiveIsotropicRemesher::GetSizingCurvatureBuildCount() const
+{
+  return this->SizingCache->CurvatureBuildCount;
 }
 
 //------------------------------------------------------------------------------
@@ -328,6 +335,7 @@ int vtkSHYXAdaptiveIsotropicRemesher::FillOutputPortInformation(int port, vtkInf
 int vtkSHYXAdaptiveIsotropicRemesher::RequestData(
   vtkInformation*, vtkInformationVector** inputVector, vtkInformationVector* outputVector)
 {
+  RemeshPhaseTimer totalTimer(this->HistogramOnly ? "Adaptive histogram preview" : "Adaptive total");
   vtkPolyData* input = vtkPolyData::GetData(inputVector[0]);
   vtkPolyData* output = vtkPolyData::GetData(outputVector, 0);
   vtkMultiBlockDataSet* diagnostics = vtkMultiBlockDataSet::GetData(outputVector, 1);
@@ -448,9 +456,19 @@ int vtkSHYXAdaptiveIsotropicRemesher::RequestData(
     std::unique_ptr<vtkCGALHelper::Vespa_surface> cgalMesh =
       std::make_unique<vtkCGALHelper::Vespa_surface>();
     std::vector<Graph_Faces> vtkCellToCgalFace;
-    if (!vtkCGALHelper::toCGAL(input, cgalMesh.get(), &vtkCellToCgalFace))
     {
-      throw std::runtime_error("conversion returned false (check triangles and manifold)");
+      RemeshPhaseTimer timer("Adaptive input conversion");
+      if (this->SizingCache->Matches(input, "adaptive"))
+      {
+        this->SizingCache->Restore(*cgalMesh);
+        vtkCellToCgalFace = this->SizingCache->CellToFace;
+      }
+      else
+      {
+        if (!vtkCGALHelper::toCGAL(input, cgalMesh.get(), &vtkCellToCgalFace))
+          throw std::runtime_error("conversion returned false (check triangles and manifold)");
+        this->SizingCache->Store(input, "adaptive", *cgalMesh, vtkCellToCgalFace);
+      }
     }
 
     step = "Map remesh region";
@@ -540,9 +558,21 @@ int vtkSHYXAdaptiveIsotropicRemesher::RequestData(
         put(*patchIds, f, 1 + get(components, f));
     }
 
+    // CGAL propagates these IDs through split/collapse. Reuse them across
+    // iterations instead of rediscovering connected patches on every call.
+    auto fullPatchIds = cgalMesh->surface.add_property_map<Graph_Faces, std::size_t>(
+      "f:vespa_full_patch", 0).first;
+    if (!patchRemesh && this->EnableRemesh && !this->HistogramOnly)
+      pmp::connected_components(cgalMesh->surface, fullPatchIds,
+        pmp::parameters::edge_is_constrained_map(featureEdges));
+
     step = "Build ICC sizing field";
+    const int iccRings = this->IccNeighborhoodMode == ICC_NEIGHBORHOOD_RINGS
+      ? this->IccNeighborhoodRings : 0;
+    const double iccRadius = this->IccNeighborhoodMode == ICC_NEIGHBORHOOD_BALL
+      ? this->IccBallRadius : -1.0;
+    std::vector<char> iccFaceMask;
     {
-      std::vector<char> iccFaceMask;
       const std::vector<char>* iccMaskPtr = nullptr;
       if (this->FeatureMaskEnabled && inputFeatureMaskOk)
       {
@@ -550,8 +580,12 @@ int vtkSHYXAdaptiveIsotropicRemesher::RequestData(
           iccFaceMask);
         iccMaskPtr = &iccFaceMask;
       }
-      PrepareIccVertexNormalsForAdaptiveSizing(cgalMesh->surface, iccMaskPtr);
+      if (!this->HistogramOnly ||
+          !this->SizingCache->HasCurvatures(iccRings, iccRadius, remeshFaces, iccFaceMask))
+        PrepareIccVertexNormalsForAdaptiveSizing(cgalMesh->surface, iccMaskPtr);
     }
+    const bool reuseCurvatures =
+      this->SizingCache->HasCurvatures(iccRings, iccRadius, remeshFaces, iccFaceMask);
 
     const auto remeshNp = [&](unsigned int iteration_count) {
       return pmp::parameters::number_of_iterations(iteration_count)
@@ -571,32 +605,29 @@ int vtkSHYXAdaptiveIsotropicRemesher::RequestData(
 
     using SizingTy = FeatureAwareAdaptiveSizingField;
     std::vector<double> uncappedSizes;
-    const int iccRings = (this->IccNeighborhoodMode == ICC_NEIGHBORHOOD_RINGS)
-      ? this->IccNeighborhoodRings
-      : 0;
-    const double iccRadius = (this->IccNeighborhoodMode == ICC_NEIGHBORHOOD_BALL)
-      ? this->IccBallRadius
-      : -1.0;
     auto& surface = cgalMesh->surface;
     const double nanDiag = std::numeric_limits<double>::quiet_NaN();
-    std::optional<SizingTy::PrincipalCurvatures> principalCurvatures;
-    if (!this->HistogramOnly)
-    {
-      principalCurvatures = surface.add_property_map<CGAL_Surface::Vertex_index,
-        std::array<double, 2>>("v:vespa_icc_principal", { nanDiag, nanDiag }).first;
-    }
-    const auto* principalMap = principalCurvatures ? &*principalCurvatures : nullptr;
+    auto principalCurvatures = surface.add_property_map<CGAL_Surface::Vertex_index,
+      std::array<double, 2>>("v:vespa_icc_principal", { nanDiag, nanDiag }).first;
+    const auto* principalMap = &principalCurvatures;
+    if (reuseCurvatures)
+      this->SizingCache->RestoreCurvatures(surface, *principalMap);
 
     std::optional<SizingTy> sizingStorage;
     const auto initSizing = [&](const auto& facesToSize) {
+      RemeshPhaseTimer timer(reuseCurvatures ? "Adaptive cached sizing" : "Adaptive ICC sizing");
       sizingStorage.emplace(this->AdaptiveTolerance, std::make_pair(minLen, maxLen), facesToSize,
         surface, this->AdaptiveSizingNeighborMaxRatio, this->ScaleToRange, &uncappedSizes,
-        iccRadius, iccRings, this->SizingFieldScale, false, 1.0, nullptr, principalMap);
+        iccRadius, iccRings, this->SizingFieldScale, false, 1.0, nullptr, principalMap, reuseCurvatures);
     };
     if (patchRemesh)
       initSizing(remeshFaces);
     else
       initSizing(surface.faces());
+
+    if (!reuseCurvatures)
+      this->SizingCache->StoreCurvatures(
+        surface, *principalMap, iccRings, iccRadius, remeshFaces, iccFaceMask);
 
     this->FillUncappedSizeHistogram(uncappedSizes);
     SizingTy& sizing = *sizingStorage;
@@ -614,7 +645,7 @@ int vtkSHYXAdaptiveIsotropicRemesher::RequestData(
     }
 
     const auto writeSizingMesh = [&](vtkPolyData* mesh) {
-      if (!vtkCGALHelper::toVTK(cgalMesh.get(), mesh))
+      if (!WriteRemeshSurface(cgalMesh->surface, mesh))
         throw std::runtime_error("sizing preview toVTK returned false");
     };
 
@@ -709,26 +740,32 @@ int vtkSHYXAdaptiveIsotropicRemesher::RequestData(
         if (pass > 0 && this->RemeshRecomputeCurvatureEachIteration)
         {
           step = "Recompute curvature " + iteration;
+          RemeshPhaseTimer curvatureTimer("Adaptive curvature " + iteration);
           recomputeSizing(isLast ? sizingPreview.GetPointer() : nullptr);
         }
         if (isLast)
           fillSizingIccPreviewPort();
 
         step = "Isotropic remesh " + iteration;
+        RemeshPhaseTimer timer("Adaptive remesh " + iteration);
         if (patchIds)
         {
           if (remeshFaces.empty())
             break;
-          pmp::isotropic_remeshing(
-            remeshFaces, sizing, surface, remeshNp(1).face_patch_map(*patchIds));
+          RunIsotropicRemesh(remeshFaces, sizing, surface,
+            remeshNp(1).face_patch_map(*patchIds), this->RemeshDoProject, "Adaptive remesh " + iteration);
         }
         else
         {
-          pmp::isotropic_remeshing(surface.faces(), sizing, surface, remeshNp(1));
+          RunIsotropicRemesh(surface.faces(), sizing, surface,
+            remeshNp(1).face_patch_map(fullPatchIds), this->RemeshDoProject, "Adaptive remesh " + iteration);
         }
 
-        if (surface.has_garbage())
-          surface.collect_garbage();
+        {
+          RemeshPhaseTimer garbageTimer("Adaptive remesh " + iteration + " / garbage collection");
+          if (surface.has_garbage())
+            surface.collect_garbage();
+        }
         if (patchIds && !isLast)
         {
           remeshFaces.clear();
@@ -742,12 +779,15 @@ int vtkSHYXAdaptiveIsotropicRemesher::RequestData(
     }
 
     step = "Write remeshed surface";
-    if (!vtkCGALHelper::toVTK(cgalMesh.get(), output))
+    if (!WriteRemeshSurface(cgalMesh->surface, output))
     {
       throw std::runtime_error("toVTK returned false");
     }
     step = "Transfer input attributes";
-    this->interpolateAttributes(input, output);
+    {
+      RemeshPhaseTimer timer("Adaptive attribute transfer");
+      this->interpolateAttributes(input, output);
+    }
 
     step = "Extract sharp feature lines";
     if (this->EnableRemesh && this->DetectFeatureEdges)

@@ -7,7 +7,9 @@
         For each point in the first input (point cloud vtkDataSet), evaluates signed distance to the
         second input using vtkImplicitPolyDataDistance (internal clean + triangulation, vtkCellLocator,
         angle-weighted pseudonormals). Non-polydata reference surfaces are extracted with
-        vtkDataSetSurfaceFilter. Open surfaces are allowed. The scalar array is named SDF.
+        vtkDataSetSurfaceFilter. Open surfaces are allowed, but their sign is a local pseudonormal convention rather than
+        a reliable inside/outside classification. Take Absolute Value is ON by default, so the
+        SDF array stores unsigned distances unless that option is disabled.
       </Documentation>
 
       <InputProperty name="PointCloud"
@@ -49,7 +51,8 @@
         <BooleanDomain name="bool"/>
         <Documentation>
           If ON (default), store the absolute value of the signed distance in the SDF array.
-          If OFF, keep the signed distance (negative inside / positive outside).
+          If OFF, keep the signed distance (negative inside / positive outside for a closed,
+          outward-oriented surface; open or inconsistently oriented surfaces have no such guarantee).
         </Documentation>
       </IntVectorProperty>
 

@@ -28,9 +28,9 @@
 | **MaxTriangleAngle** | `double` | 110.0 | **最大三角形角度 (度)**。在曲率流收缩过程的局部重网格化 (Remeshing) 中，内角超过此值的退化三角形将被拆分，以维持数值计算的网格质量。 |
 | **MinEdgeLength** | `double` | **0.001×包围盒最长边** | **最小边长限制**。局部重网格化过程中，长度短于该值的边缘会被执行折叠操作。自动规则为输入**轴对齐包围盒最长边**的 **0.001** 倍，与 ParaView 内置 `vtkSMBoundsDomain` 的 `scaled_extent`（`scale_factor=0.001`）一致；属性默认 `0` 与手动填 `0` 均表示自动。ParaView 属性面板会在该数值旁显示与 Stream Tracer 等滤镜相同的**缩放**与**按数据重置**控件。仅 **大于 0** 时按该绝对长度使用。 |
 | **MaxIterations** | `int` | 500 | **最大迭代次数**。限制平均曲率流收缩步骤的最高循环次数。此参数用于防止在某些复杂几何体上出现无法收敛的过度计算耗时。 |
-| **AreaThreshold** | `double` | 1e-4 | **面积阈值比率**。控制收缩的终止条件。当收缩后网格的总表面积与初始表面积的比值小于此阈值时，迭代将停止。 |
+| **AreaThreshold** | `double` | 1e-4 | **面积变化阈值比率**。对应 CGAL `area_variation_factor`：单次收缩迭代前后的面积差绝对值除以输入原始表面积，小于该阈值时停止；也受 `MaxIterations` 限制。它不是收缩后剩余总面积与初始面积的比值。 |
 | **QualitySpeedTradeoff** | `double` | 0.1 | **质量与速度的权衡系数 (w_H)**。较小的值能够提升系统收敛速度，但提取出的骨架平滑度可能下降；较大的值有助于提高骨架的最终拓扑和几何质量。 |
-| **MediallyCentered** | `bool` | true | **是否居中计算**。启用该项后，算法将在收缩的后期施加排斥力，计算严格居中于原始模型几何内部的骨架曲线。 |
+| **MediallyCentered** | `bool` | true | **是否向中轴靠拢**。启用后，在收缩过程中加入向输入网格近似中轴的吸引项；结果是中轴近似，不保证严格的几何中轴。 |
 | **MediallyCenteredSpeedTradeoff**| `double` | 0.2 | **居中平滑度权衡 (w_M)**。仅在开启 `MediallyCentered` 时有效。较高的值能够使生成的骨架更加逼近精确的内侧轴 (Medial Axis)，但也可能适度增加迭代收敛的耗时。 |
 | **AppendCapEndpoints** | `bool` | false | **接到端帽中心**。开启后，把 cap 数组（默认 cell `EndpointIndex`）首分量 > 0 的每个连通片中心连到骨架上最近的点（必要时拆边）。接到的点度数 > 1 时当作新分支：cell **`NewCapBranch`** = 1 并 warning；接到叶端（度 1）则视为续支，该 stub 为 0。适合已封口网格；数组缺失或没有正值单元时跳过并告警。 |
 | **CapEndpointArrayName** | cell array | `EndpointIndex` | **端帽数组**。仅在 `AppendCapEndpoints` 开启时使用；墙体约定为 ≤ 0。 |

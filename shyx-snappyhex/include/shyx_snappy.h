@@ -92,7 +92,8 @@ typedef int (*ShyxSnappyProgressFn)(double fraction, const char* text, void* use
  * Write a cartesian background hex mesh + snappyHexMeshDict, then run
  * castellated / snap / addLayers into case_dir/constant/polyMesh.
  *
- * stl_path: closed triangulated surface (ASCII or binary STL). May be NULL when
+ * stl_path: triangulated surface (ASCII or binary STL). Closed surfaces are needed
+ *           for reliable inside/outside refinement; open surfaces may define patches. NULL when
  *           p->n_geometries > 0.
  * case_dir: OpenFOAM case root (created if needed).
  * err/err_len: optional error buffer.

@@ -2,7 +2,7 @@
 
 Display 下拉 **`Point Label`**（不是 Filters 菜单）。不要 `PointLabelRepresentation()`。
 
-Python：`GetDisplayProperties().Representation = 'Point Label'`，属性用 **exposed 名** `PL_*`：
+Python：`GetDisplayProperties().Representation = 'Point Label'`，下表为 **SM exposed 键** `PL_*`。Python 用 `disp.SetPropertyWithName('PL_ShowPointLabels', 1)` / `disp.GetPropertyValue('PL_ShowPointLabels')`；这些 exposed 键也可直接作为点属性，例如 `disp.PL_ShowPointLabels = 1`：
 
 | 属性 | 默认 | 说明 |
 |------|------|------|

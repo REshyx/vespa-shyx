@@ -2,10 +2,14 @@
  * @class   vtkSHYXEnhancedRuler
  * @brief   Surface ruler with vertex snapping and geodesic path distance.
  *
- * Port 0 input is a vtkDataSet (typically a surface vtkPolyData). Endpoints snap to the nearest
- * input point id when SnapToInputVertices is on. Output port 0 is the shortest path polyline:
+ * Port 0 accepts any vtkDataSet, including implicit-coordinate image/rectilinear grids.
+ * Non-PolyData inputs are surfaced with original point ids preserved; endpoint ids always
+ * refer to the original input, and points absent from the surface have no path. Valid endpoint ids
+ * take precedence over world positions; out-of-range ids fall back to nearest input points.
+ * Output port 0 is the shortest path polyline:
  * Dijkstra on triangle mesh edges when polygons are present, otherwise along VTK_LINE /
- * VTK_POLY_LINE segments. GeodesicDistance is updated on each execution (-1 when unreachable).
+ * VTK_POLY_LINE segments. GeodesicDistance is updated on each execution (-1 when unreachable,
+ * unsupported, or both endpoint ids are the same).
  */
 
 #ifndef vtkSHYXEnhancedRuler_h

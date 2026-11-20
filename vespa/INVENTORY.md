@@ -5,10 +5,12 @@
 
 图例：
 
-- **XML**：上游 VESPA 在 [`smxml/VESPAFilters.xml`](../ParaViewPlugin/smxml/VESPAFilters.xml)（仅 `VESPA_BUILT_WITH_CGAL` 时注册）；SHYX 各一份 `vespa/shyx/<Feature>/SHYX*.xml`，由该模块 `CMakeLists.txt` 的 `vespa_plugin_xml()` 注册。
+- **XML**：上游 VESPA 在 [`smxml/VESPAFilters.xml`](../ParaViewPlugin/smxml/VESPAFilters.xml)（仅 `VESPA_BUILT_WITH_CGAL` 时注册）；SHYX 在 `vespa/shyx/<Feature>/` 中按 proxy 提供 XML（同模块可有多份），由该模块 `CMakeLists.txt` 的 `vespa_plugin_xml()` 注册。
 - **图标**：`SVG` = 独立的 `SHYX_*.svg` 资源，预览见 [图标一览](../icon/README.md)。
 - **GROUPS**（`vtk.module`）：`Core` / `Meshing` / `Vascular` / `Flow` / `PointCloud`；表示层保持 `ParaView`。
 - **后端**：模块 `vtk.module` 实际依赖，不是类名里的 `CGAL` 字样。
+
+当前 TetGen 库无条件加入构建；Tet Mesh Region Partition 的模块 CMake 必须找到 GKlib/METIS，路径为开发机约定。
 
 CMake **用户选项**：`VESPA_USE_CGAL`（默认 ON）、`VESPA_USE_VMTK`、`VESPA_USE_SNAPPYHEXMESH`（需 `FOAM_SOURCE_DIR`）、`USE_CERES`（Mesh Smoothing）、`VESPA_BUILD_PV_PLUGIN`、`VESPA_USE_SMP`、`VESPA_USE_MKL`。  
 **内部状态**（`CACHE INTERNAL`，由 CGAL 版本 / Ceres 自动 FORCE，不要当 cmake-gui 开关）：`VESPA_ALPHA_WRAPPING`（CGAL ≥ 5.5）、`VESPA_MESH_SMOOTHING`（`USE_CERES`）、`VESPA_ADAPTIVE_REMESHING`（CGAL ≥ 6）。
@@ -20,7 +22,7 @@ CMake **用户选项**：`VESPA_USE_CGAL`（默认 ON）、`VESPA_USE_VMTK`、`V
 | 目录 | 模块 NAME | 类 | ParaView | 说明 |
 |------|-----------|----|----------|------|
 | [`Algorithm/`](Algorithm/) | `vtkCGALAlgorithm` | `vtkCGALPolyDataAlgorithm`, `vtkCGALHelper` | 无 | VTK↔CGAL；仅 CGAL 滤镜 `DEPENDS` |
-| [`Core/`](Core/) | `vtkVESPACore` | `vtkVESPAAttributeTransfer` | 无 | 纯 VTK 属性传递 |
+| [`Core/`](Core/) | `vtkVESPACore` | `vtkVESPAAttributeTransfer`、`vespa::Log` / `LogRun` / `LogScope` | 无 | 纯 VTK 属性传递；Remesh / Opening Centerlines / Clebsch 共用诊断文件接口（`VESPA_LOG_ENABLED`、`VESPA_LOG_DIR`） |
 
 ---
 
@@ -39,15 +41,15 @@ Kitware 原版 CGAL 滤镜，全部需 **`VESPA_USE_CGAL`**，只作保留（对
 | SHYX Mesh Checker | `vtkSHYXMeshChecker` | MeshChecker | SHYXMeshChecker.xml | SVG | [有](shyx/MeshChecker/README.md) | CGAL |
 | SHYX Auto Mesh Repair | `vtkSHYXAutoMeshRepair` | AutoMeshRepair | SHYXAutoMeshRepair.xml | SVG | [有](shyx/AutoMeshRepair/README.md) | CGAL ≥ 5.5 |
 | SHYX Alpha Wrapping | `vtkSHYXAlphaWrapping` | AlphaWrapping | SHYXAlphaWrapping.xml | SVG | [有](shyx/AlphaWrapping/README.md) | CGAL ≥ 5.5 |
-| SHYX Hole Fill (CGAL) | `vtkSHYXHoleFillFilter` | HoleFill | SHYXHoleFillFilter.xml | SVG | [有](shyx/HoleFill/README.md) | CGAL |
+| SHYX Hole Fill (CGAL，开口面积排序/定位/勾选补洞) | `vtkSHYXHoleFillFilter` | HoleFill | SHYXHoleFillFilter.xml | SVG | [有](shyx/HoleFill/README.md) | CGAL |
 | SHYX Repair Degeneracies (CGAL) | `vtkSHYXRepairDegeneracies` | RepairDegeneracies | SHYXRepairDegeneracies.xml | SVG | [有](shyx/RepairDegeneracies/README.md) | CGAL |
 | SHYX Boolean (CGAL, relaxed) | `vtkSHYXBooleanOperationFilter` | BooleanOperation | SHYXBooleanOperationFilter.xml | SVG | [有](shyx/BooleanOperation/README.md) | CGAL |
 | SHYX Shape Smoothing | `vtkSHYXShapeSmoothing` | ShapeSmoothing | SHYXShapeSmoothing.xml | SVG | [有](shyx/ShapeSmoothing/README.md) | CGAL |
 | SHYX Edge Collapse (CGAL) | `vtkSHYXEdgeCollapse` | EdgeCollapse | SHYXEdgeCollapse.xml | SVG | [有](shyx/EdgeCollapse/README.md) | CGAL |
 | SHYX Subset Coarsen | `vtkSHYXSubsetCoarsen` | SubsetCoarsen | SHYXSubsetCoarsen.xml | SVG | [有](shyx/SubsetCoarsen/README.md) | CGAL |
 | SHYX Mesh Simplification | `vtkSHYXMeshSimplification` | MeshSimplification | SHYXMeshSimplification.xml | SVG | [有](shyx/MeshSimplification/README.md) | CGAL |
-| SHYX Adaptive Isotropic Remesher | `vtkSHYXAdaptiveIsotropicRemesher` | AdaptiveIsotropicRemesher | SHYXAdaptiveIsotropicRemesher.xml | SVG | [有](shyx/AdaptiveIsotropicRemesher/README.md) | CGAL ≥ 6 |
-| SHYX Remesh With Endpoint | `vtkSHYXRemeshWithEndpoint` | 同上模块 | SHYXRemeshWithEndpoint.xml | SVG | （同 Remesher README） | CGAL ≥ 6 |
+| SHYX Adaptive Isotropic Remesher | `vtkSHYXAdaptiveIsotropicRemesher` | AdaptiveIsotropicRemesher | SHYXAdaptiveIsotropicRemesher.xml | SVG | [有](shyx/AdaptiveIsotropicRemesher/README.md) | CGAL ≥ 6；SMP ICC、后台缓存预览 |
+| SHYX Remesh With Endpoint | `vtkSHYXRemeshWithEndpoint` | 同上模块 | SHYXRemeshWithEndpoint.xml | SVG | （同 Remesher README） | CGAL ≥ 6；SMP ICC、独立固定 cap 并行；wall/cap 开关独立，支持固定壁面仅重建 cap |
 | SHYX Convex Hull | `vtkSHYXConvexHullFilter` | ConvexHullFilter | SHYXConvexHullFilter.xml | SVG | [有](shyx/ConvexHullFilter/README.md) | VTK |
 | SHYX Resample Lines | `vtkSHYXResampleLines` | ResampleLines | SHYXResampleLines.xml | SVG | [有](shyx/ResampleLines/README.md) | VTK |
 | SHYX Disconnected Region Fuse | `vtkSHYXDisconnectedRegionFuse` | DisconnectedRegionFuse | SHYXDisconnectedRegionFuse.xml | SVG | [有](shyx/DisconnectedRegionFuse/README.md) | VTK |
@@ -78,14 +80,14 @@ Vascular 顺序（[`VESPAVascularCategory.xml`](../ParaViewPlugin/smxml/VESPAVas
 | SHYX SnappyHexMesh | `vtkSHYXSnappyHexMesh` | SnappyHexMesh | SHYXSnappyHexMesh.xml | SVG | [有](shyx/SnappyHexMesh/README.md) | 可选 `VESPA_USE_SNAPPYHEXMESH` + `FOAM_SOURCE_DIR` | |
 | SHYX Extended Feature Edge Mesh | `vtkSHYXExtendedFeatureEdgeMesh` | ExtendedFeatureEdgeMesh | SHYXExtendedFeatureEdgeMesh.xml | SVG | [有](shyx/ExtendedFeatureEdgeMesh/README.md) | 可选 `VESPA_USE_SNAPPYHEXMESH` + `FOAM_SOURCE_DIR` | |
 | SHYX OpenFOAM eMesh Reader | `vtkSHYXEMeshReader` | EMeshReader | SHYXEMeshReader.xml | SVG | [有](shyx/EMeshReader/README.md) | VTK（ASCII FoamFile，无 OpenFOAM 运行时） | |
-| SHYX Tet Mesh Region Partition | `vtkSHYXTetMeshRegionPartition` | TetMeshRegionPartition | SHYXTetMeshRegionPartition.xml | SVG | [有](shyx/TetMeshRegionPartition/README.md) | VTK | |
+| SHYX Tet Mesh Region Partition | `vtkSHYXTetMeshRegionPartition` | TetMeshRegionPartition | SHYXTetMeshRegionPartition.xml | SVG | [有](shyx/TetMeshRegionPartition/README.md) | VTK + GKlib/METIS（当前 CMake 必需） | |
 | SHYX DataSet To Partitioned Collection | `vtkSHYXDataSetToPartitionedCollection` | DataSetToPartitionedCollection | SHYXDataSetToPartitionedCollection.xml | SVG | [有](shyx/DataSetToPartitionedCollection/README.md) | VTK | 7 |
 | SHYX Partitioned Collection Boundary Assignment | `vtkSHYXPartitionedCollectionBoundaryAssignment` | PartitionedCollectionBoundaryAssignment | SHYXPartitionedCollectionBoundaryAssignment.xml | SVG | [有](shyx/PartitionedCollectionBoundaryAssignment/README.md) | VTK | 8 |
 | SHYX Partitioned Collection Boundary Fields | `vtkSHYXPartitionedCollectionBoundaryFields` | PartitionedCollectionBoundaryFields | SHYXPartitionedCollectionBoundaryFields.xml | SVG | [有](shyx/PartitionedCollectionBoundaryFields/README.md) | VTK | |
 | SHYX Partitioned Collection WSL Simulation | `vtkSHYXPartitionedCollectionWslSimulation` | PartitionedCollectionWslSimulation | SHYXPartitionedCollectionWslSimulation.xml | SVG | [有](shyx/PartitionedCollectionWslSimulation/README.md) | VTK | |
 | SHYX Partitioned Collection To OpenFOAM | `vtkSHYXPartitionedCollectionToOpenFOAM` | PartitionedCollectionToOpenFOAM | SHYXPartitionedCollectionToOpenFOAM.xml | SVG | [有](shyx/PartitionedCollectionToOpenFOAM/README.md) | VTK | |
 | SHYX VMTK Centerlines | `vtkSHYXVmtkPolyDataCenterlines` | VmtkPolyDataCenterlines | SHYXVmtkPolyDataCenterlines.xml | SVG | [有](shyx/VmtkPolyDataCenterlines/README.md) | VMTK | |
-| SHYX VMTK Opening Centerlines | `vtkSHYXVmtkOpeningCenterlines` | VmtkOpeningCenterlines | SHYXVmtkOpeningCenterlines.xml | SVG | [有](shyx/VmtkOpeningCenterlines/README.md) | VMTK | |
+| SHYX VMTK Opening Centerlines | `vtkSHYXVmtkOpeningCenterlines` | VmtkOpeningCenterlines | SHYXVmtkOpeningCenterlines.xml | SVG | [有](shyx/VmtkOpeningCenterlines/README.md) | VMTK；可选 CGAL/TBB | 开口表逐行 Zoom to Data；A/P/B 内部种子路径列表；Delaunay 可选 VTK/Octree 或 CGAL 并行 |
 | SHYX VMTK Centerline Merge | `vtkSHYXVmtkCenterlineMerge` | VmtkCenterlineMerge | SHYXVmtkCenterlineMerge.xml | SVG | [有](shyx/VmtkCenterlineMerge/README.md) | VMTK | |
 | SHYX Vascular Stent Placement | `vtkSHYXVascularStentPlacement` | VascularStentPlacement | SHYXVascularStentPlacement.xml | SVG | [有](shyx/VascularStentPlacement/README.md) | VTK | |
 | SHYX Endpoint Stent Placement | `vtkSHYXEndpointStentPlacement` | EndpointStentPlacement | SHYXEndpointStentPlacement.xml | SVG | [有](shyx/EndpointStentPlacement/README.md) | VTK | |
@@ -129,6 +131,7 @@ Vascular 顺序（[`VESPAVascularCategory.xml`](../ParaViewPlugin/smxml/VESPAVas
 | 界面标签 | 类 | 目录 | XML | 图标 | README | 后端 |
 |----------|----|------|-----|------|--------|------|
 | SHYX Camera Adjust | `vtkSHYXCameraAdjust` | CameraAdjust | SHYXCameraAdjust.xml（`sources`，非 `filters`） | （无） | [有](shyx/CameraAdjust/README.md) | VTK（source，无输入）；预设存在节点属性里，Cameras 表 Add / Update / Delete / Apply |
+| SHYX Camera Landmarks | `vtkSHYXCameraLandmarks` | CameraAdjust | SHYXCameraLandmarks.xml（`sources`） | 默认 SVG（待设计） | [有](shyx/CameraAdjust/CameraLandmarks.md) | VTK（source，无输入）；焦点小球、首列眼睛显隐、逐行恢复相机；状态保存 |
 | SHYX AI Assistant | `pqSHYXAIAssistantPanel` | AIAssistant | —（View dock，`ParaViewPlugin/AIAssistant/`） | — | [有](shyx/AIAssistant/README.md) | 客户端 Qt（OpenAI 兼容 HTTP）。Memory 为 `%APPDATA%/SHYX/AIAssistant/memory` 下的 Agent.md 与 skills，不进注册表、不进 state。无 SM XML / 无 VTK 模块；不要 `SHYXAIAssistant()` |
 
 ---
@@ -141,6 +144,9 @@ Vascular 顺序（[`VESPAVascularCategory.xml`](../ParaViewPlugin/smxml/VESPAVas
 | Animated Streamline | `vtkAnimatedStreamlineRepresentation` | AnimatedStreamlineRepresentation | AnimatedStreamlineRepresentation.xml | [有](shyx/AnimatedStreamlineRepresentation/README.md) |
 | Point Label | `vtkPointLabelRepresentation` | PointLabelRepresentation | PointLabelRepresentation.xml | [有](shyx/PointLabelRepresentation/README.md) |
 | Hologram | `vtkHologramRepresentation` | HologramRepresentation | HologramRepresentation.xml | [有](shyx/HologramRepresentation/README.md) |
+| Graph | `vtkSHYXGraphRepresentation` | GraphRepresentation | GraphRepresentation.xml | [有](shyx/GraphRepresentation/README.md) |
+
+Graph 已注册到 Display；助手支持 `describe_proxy('Graph')` 与 `inspect_view` 的 `GR_` 当前值，详见 [Graph README](shyx/GraphRepresentation/README.md)。
 
 自定义 SM Domain（无菜单项）：`vtkSMSHYXSelectionBoundsDomain`（[`SelectionBoundsDomain/`](shyx/SelectionBoundsDomain/)），XML 标签 `SHYXSelectionBoundsDomain`。给 Alpha/Offset 的 Reset 按**选区** AABB 刷新（`SHYXSelectionFillAlphaReunionFilter`）；**Copy Input Selections** 也会对同一 Domain 做一次 Reset。无 ParaView 插件构建时与 Representation 一并排除。
 
@@ -163,7 +169,7 @@ Vascular 顺序（[`VESPAVascularCategory.xml`](../ParaViewPlugin/smxml/VESPAVas
 | Quick filter wheel（3D 视图里按住 ` / · 键约 200ms 即在光标处弹出轮盘；**鼠标移到扇区上松开该键即执行**，也可左键点击；在中心孔/环外松开、Esc 或点环外取消；第一格起始边固定在 9 点钟、之后顺时针；这一格是 **Last recent**（琥珀色，滤镜名下标 `(last recent)`）：上次新建的、带 `Input` 的滤镜（菜单、轮盘或其它创建都会更新；存在 `QSettings` 的 `SHYX/QuickFilterWheel/lastRecent`，还没有这条时用 ParaView Filters → Recent 里第一个仍带 `Input` 的；若它也在勾选里则不重复）；其余扇区由 **+** 的勾选列表决定，默认全不勾（还没有用过滤镜时只有 **+**）；列表分 SHYX 与 ParaView / VESPA built-in 两节，列出任意带 `Input` 的滤镜（含 SHYX Delete Selected Cells、Extract Surface、Contour、Clip 等）；选择存 `QSettings`（`SHYX/QuickFilterWheel/items`）；不可用的项灰显；不占用 Ctrl，Ctrl+点击/拖拽照常） | `ParaViewPlugin/selection/QuickFilterWheel/`（`pqSHYXQuickFilterWheelConfigDialog.*` 是勾选对话框） | （无独立图标） |
 | Invert Selection（选择右键，反选） | `ParaViewPlugin/selection/SelectSimilar/` + Grow controller | （无独立图标） |
 | Status notices（状态栏左侧 SHYX 提示） | `ParaViewPlugin/widgets/pqSHYXStatusNotifier.*` | （无） |
-| File → Recovery（temp 文件夹里的 `.pvsm` 下拉，一键载入；`shyx_checkpoint.pvsm` 自动维护——源进入 `MODIFIED`（每轮 Apply 的第一个待提交改动）、GUI 创建 source/filter/reader、Apply 成功（源变为 `UNMODIFIED`）、载入状态后覆盖写入（原子替换，单文件；存的是已 apply 的 checked 值；每次写成功在状态栏 **SHYX Information** 弹一条提示）；菜单顶部可取消 **Auto-save checkpoint**） | `ParaViewPlugin/Recovery/` | （无） |
+| File → Recovery（temp 文件夹里的 `.pvsm` 下拉，一键载入；`shyx_checkpoint_<UTC时间>_<PID>_<UUID>_<节点名>.pvsm`（后缀为最近触发保存的 Pipeline Browser 节点名，载入状态后为 `LoadedState`；支持中文、自定义名称，非法字符替换为下划线，最多 64 字符）每个 ParaView 进程独立维护——源进入 `MODIFIED`（每轮 Apply 的第一个待提交改动）、GUI 创建 source/filter/reader、Apply 成功（源变为 `UNMODIFIED`）、载入状态后覆盖写入（完整状态先写唯一临时文件，再通过 QSaveFile 原子替换；禁用直接写入回退，失败保留旧文件；每进程仅保留自己的单文件，正常关闭时删除本进程 checkpoint、崩溃时保留供恢复，更新后缀时先完成新文件再移除旧名称，会话锁不随名称变化，成功保存及退出时清理最旧非活动文件，最多 10 个，运行中实例受锁保护（超过 10 个运行实例时临时超限）；存的是已 apply 的 checked 值；每次写成功在状态栏 **SHYX Information** 弹一条提示）；菜单顶部可取消 **Auto-save checkpoint**，**Refresh** 后的 **Clear** 一键删除临时目录直属的全部 `.pvsm`（含手工状态和活动会话），取消本进程待执行的延迟保存并刷新列表，下次管线改动继续自动保存） | `ParaViewPlugin/Recovery/` | （无） |
 | Vascular 菜单/工具条 | `ParaViewPlugin/VascularCategory/` + [`smxml/VESPAVascularCategory.xml`](../ParaViewPlugin/smxml/VESPAVascularCategory.xml) | 各滤镜的 SVG |
 
 ---

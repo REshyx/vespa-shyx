@@ -13,10 +13,10 @@
 ```
 
 - **必须**有 `element_blocks` 里的一块体积 `vtkUnstructuredGrid`（点 GlobalIds 1..N）
-- **side_sets** 变成 `polyMesh/boundary` 里的 patch；名字来自 PDC 块 `NAME`（DataSet To Partitioned Collection 面板可改），**不会**改成 inlet/outlet/wall
+- **side_sets** 变成 `polyMesh/boundary` 里的 patch；名字来自 PDC 块 `NAME`（DataSet To Partitioned Collection 面板可改），会清理成 OpenFOAM 合法名称，并为重名追加后缀；不按面积角色自动改名为 inlet/outlet/wall
 - **node_sets 忽略**（OpenFOAM patch 只有面）
 
-漂浮、对不上体网格的 side：**跳过该块**，Output Messages 点名。空 patch 不写。两块 side 抢同一张体面则失败。
+对不上体网格的 side 面会逐面跳过并在 Output Messages 点名；同一块中匹配成功的面仍会写出，整块没有有效面时才跳过该块。匹配到体网格内部面、或两块 side 抢同一张体边界面时失败。空 patch 不写。
 
 未认领的体边界面默认失败；高级项 **Allow Default Faces** 才打进 `defaultFaces`（`type wall`）。
 

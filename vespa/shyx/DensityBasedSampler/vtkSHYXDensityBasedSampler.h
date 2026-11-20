@@ -1,12 +1,13 @@
 /**
  * @class   vtkSHYXDensityBasedSampler
- * @brief   Samples random points inside a closed mesh with density controlled by a scalar field.
+ * @brief   Probabilistically retains interior Cartesian lattice points using a scalar density field.
  *
  * vtkSHYXDensityBasedSampler accepts either a volume mesh (vtkUnstructuredGrid,
- * e.g. .vtu) or a closed surface mesh (vtkPolyData) and generates random
- * sample points within the enclosed volume. The spatial density of the
+ * e.g. .vtu) or a closed surface mesh (vtkPolyData) and generates Cartesian
+ * lattice candidates within the enclosed volume. The retention probability of the
  * output point cloud is governed by a user-selected scalar array on the
- * input, automatically linearly mapped from its value range to 0-100%.
+ * input, linearly mapped from its value range to 0-100% (constant arrays use 50%).
+ * Uniform mode retains every interior lattice point without randomizing its position.
  *
  * The output is a vtkPolyData containing only vertices (the sampled point cloud).
  */
@@ -28,8 +29,9 @@ public:
 
     ///@{
     /**
-     * Number of pre-sample grid points (Cartesian lattice).
-     * Grid resolution is derived from bounding box aspect ratio.
+     * Target number of pre-sample grid points (Cartesian lattice).
+     * Grid resolution is derived from bounding box aspect ratio and rounded per axis;
+     * the actual candidate count is nx * ny * nz and may differ from this target.
      * Output count = interior points kept after density filtering.
      */
     vtkGetMacro(PreSampleCount, int);
@@ -47,7 +49,9 @@ public:
 
     ///@{
     /**
-     * Random seed for reproducibility.  Default is 0.
+     * Seed for probability filtering. Default is 0; ignored in uniform mode.
+     * Candidates are restored to grid order before probability filtering, so
+     * serial/SMP builds and thread scheduling use the same seeded sequence.
      */
     vtkGetMacro(Seed, int);
     vtkSetMacro(Seed, int);

@@ -8,3 +8,5 @@ DEPENDS
   VTK::CommonCore
   VTK::CommonDataModel
   VTK::CommonExecutionModel
+  VTK::FiltersCore
+  VTK::FiltersSources

@@ -25,7 +25,8 @@
                            default_values="25">
         <DoubleRangeDomain name="range" min="1" max="90"/>
         <Documentation>
-          Lower bound for angles of surface facets (degrees). Smaller values give finer surface approximation.
+          Lower bound for angles of surface facets (degrees). Larger values impose a stricter
+          minimum-angle criterion; this is not a direct surface-resolution control.
         </Documentation>
       </DoubleVectorProperty>
 
@@ -69,7 +70,8 @@
                            default_values="0">
         <DoubleRangeDomain name="range" min="0" max="1e6"/>
         <Documentation>
-          Upper bound on circumradii of tetrahedra. 0 means no explicit bound (driven by surface criteria). Set &gt; 0 for coarser volume mesh.
+          Upper bound on circumradii of tetrahedra. 0 means no explicit cell-size bound.
+          A positive value adds that bound; smaller positive values require finer volume sampling.
         </Documentation>
       </DoubleVectorProperty>
 

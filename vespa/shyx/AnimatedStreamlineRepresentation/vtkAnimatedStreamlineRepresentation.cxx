@@ -144,7 +144,7 @@ void vtkAnimatedStreamlineRepresentation::SetTimeSource(int source)
   this->TimeSource = next;
   if (next == TimeSourceRenderFrames)
   {
-    // Start the sequence at frame 0 so repeated exports of the same range match frame by frame.
+    // Reset the counter; the next animated REQUEST_RENDER increments it before shader use.
     this->RenderFrame = 0;
   }
   this->Modified();
@@ -273,7 +273,8 @@ void vtkAnimatedStreamlineRepresentation::UpdateShaderReplacements()
   sp->ClearAllShaderReplacements();
 
   // animCoordx / animCoordy: X from tcoord.x when a point array exists; Y from tcoord.y only if a
-  // Y array is chosen (otherwise tcoord.y is 1.0 on CPU). No-array fallback: arc length and animCoordy=1.
+  // Y array is chosen (otherwise tcoord.y is 1.0 on CPU). No-array fallback: distance from
+  // the model-coordinate origin and animCoordy=1 (not cumulative streamline arc length).
   if (this->CachedUsesIntegrationTimeAttribute)
   {
     sp->AddVertexShaderReplacement(
@@ -306,7 +307,7 @@ void vtkAnimatedStreamlineRepresentation::UpdateShaderReplacements()
       false);
   }
 
-  // Alpha pulse along animCoordx / animCoordy (tcoords or arc length fallback).
+  // Alpha pulse along animCoordx / animCoordy (tcoords or model-origin distance fallback).
   sp->AddFragmentShaderReplacement(
     "//VTK::Light::Dec", true,
     "//VTK::Light::Dec\n"

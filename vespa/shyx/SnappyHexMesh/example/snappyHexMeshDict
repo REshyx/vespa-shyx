@@ -1,5 +1,5 @@
 /*--------------------------------*- C++ -*----------------------------------*\
-| SHYX SnappyHexMesh example — matches the filter defaults                    |
+| SHYX SnappyHexMesh example — near defaults, but addLayers is disabled       |
 | Copy to <case>/system/snappyHexMeshDict                                     |
 | Each Input partition is one STL at constant/triSurface/<name>.stl           |
 | (no STL solid regions / firstSolid / secondSolid)                           |

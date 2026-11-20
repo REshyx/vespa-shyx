@@ -1,5 +1,7 @@
 # VortexCriteria (涡流识别判据)
 
+参数名按 C++ / Server Manager（SM）键列出。Python 点属性名由 XML label 生成，可能与这些键不同；按键访问可用 `proxy.SetPropertyWithName("SM键", value)` 和 `proxy.GetPropertyValue("SM键")`。
+
 ## 示意图
 
 ![VortexCriteria](../../../illustrate/VortexCriteria.png)
@@ -25,11 +27,11 @@
 
 | 参数名称 | 默认值 | 效果与物理含义 |
 | :--- | :--- | :--- |
-| `VelocityArrayName` | `nullptr` | **目标速度场名称**：指定计算目标的三维速度数据列名称。若不指定，算法将采用输入数据集检测到的首个活动三分量矢量数组。 |
+| `VelocityArrayName` | `nullptr` | **目标速度场名称**：指定三维速度数组。指定名称时先找 Point Data，再找 Cell Data；留空时先用活动点矢量，再依次寻找第一个三分量点数组、三分量单元数组。 |
 | `Epsilon` | `1e-10` | **安全容差常数 ($\epsilon$)**：浮点保护常量，用于避免归一化过程及数学公式计算中因分母为零导致的除零错误 (Zero Division)。 |
-| `ComputeVelocity` | `0` (Off) | **输出速度**：将引用的原始速度数组复刻输出到 PointData 以便于在相同工作管线内执行流线 (Streamline) 验证。 |
+| `ComputeVelocity` | `0` (Off) | **输出速度**：复制为名为 `Velocity` 的三分量数组，保留原关联类型：输入点数组写 Point Data，输入单元数组写 Cell Data。其它判据也写在同一关联类型下。 |
 | `ComputeVorticity` | `1` (On) | **计算涡量 (Vorticity)**：计算流场旋转的角速度向量。该值直观呈现旋转物理表现，但也易受边界强剪切层梯度的影响。 |
-| `ComputeGradient` | `0` (Off) | **计算速度梯度张量**：将计算取得的完整 $3 \times 3$ 矩阵 $J$ 存储并输出。 |
+| `ComputeGradient` | `0` (Off) | **计算速度梯度张量**：额外输出名为 `VelocityGradient` 的完整 $3 \times 3$ 矩阵 $J$。只要任一判据需要梯度，`vtkGradientFilter` 产生的内部 `Gradients` 数组仍会随输出浅拷贝保留，关闭此开关不会删除它。 |
 | `ComputeStrainRate` | `0` (Off) | **计算应变率张量 ($S$)**：输出流场形变的对称部分 $S$。 |
 | `ComputeRotationTensor` | `0` (Off) | **计算旋转张量 ($O$)**：输出体现刚体旋转效应的反对称部分 $O$。 |
 | `ComputeQCriterion` | `1` (On) | **计算 Q 准则 (Q-criterion)**：利用公式 $Q = \frac{1}{2}(\|O\|_F^2 - \|S\|_F^2)$ 求出标量。当 $Q > 0$ 表明流体微团的旋转率主导了局部应变率，是广泛采用的三维涡识别指标。 |

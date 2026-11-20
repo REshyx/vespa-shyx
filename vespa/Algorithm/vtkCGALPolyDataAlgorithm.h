@@ -45,8 +45,7 @@ public:
    * Cell data is copied from the input cell nearest each output cell centroid
    * (vtkStaticCellLocator::FindClosestPoint) onto output **cells** only. vtkPolyData::BuildCells
    * is invoked on input and output before SMP; centroid + lookup run in vtkSMPTools::For with
-   * thread-local vtkGenericCell; CopyData is serial. Default [smp-probe] unless VESPA_VTKCGAL_SMP_PROBE=0
-   * (or off/false/no).
+   * thread-local vtkGenericCell; CopyData is serial.
    * Default is true.
    **/
   vtkGetMacro(UpdateAttributes, bool);

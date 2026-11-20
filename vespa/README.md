@@ -1,6 +1,7 @@
 # VTK modules
 
-This tree is scanned recursively (`vtk_module_find_modules` on `vespa/`).
+This tree is scanned recursively (`file(GLOB_RECURSE ... CONFIGURE_DEPENDS)`
+for `vtk.module` under `vespa/`, followed by `vtk_module_scan`).
 Each first-level folder is an **author / origin** namespace, not a CGAL dump.
 
 | Path | Who | What |

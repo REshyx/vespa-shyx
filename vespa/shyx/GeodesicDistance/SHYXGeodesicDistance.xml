@@ -4,7 +4,7 @@
                  class="vtkGeodesicDistanceFilter"
                  label="SHYX Geodesic Distance">
       <Documentation
-          long_help="Compute the shortest surface (geodesic) distance from every vertex to a user-specified source vertex using Dijkstra's algorithm. The result is stored as a point data array named 'GeodesicDistance'."
+          long_help="Compute shortest paths on the mesh edge graph from a user-specified source vertex using Dijkstra's algorithm. Triangulate upstream; this filter does not triangulate the input. Paths do not cross triangle interiors. The result is stored as a point data array named 'GeodesicDistance', with -1 for unreachable vertices."
           short_help="SHYX Geodesic Distance: Compute geodesic distance from all vertices to a source vertex."/>
 
       <InputProperty name="Input" command="SetInputConnection">

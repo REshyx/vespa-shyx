@@ -1,6 +1,7 @@
 #include "pqSHYXRecoveryAutoStart.h"
 
 #include "pqSHYXCheckpointAutoStart.h"
+#include "pqSHYXCheckpointStore.h"
 #include "pqSHYXStatusNotifier.h"
 
 #include "pqApplicationCore.h"
@@ -183,7 +184,8 @@ void pqSHYXRecoveryAutoStart::refreshMenu()
   QAction* autoSave = menu->addAction(tr("Auto-save checkpoint"));
   autoSave->setCheckable(true);
   autoSave->setChecked(pqSHYXCheckpointAutoStart::autoSaveEnabled());
-  autoSave->setToolTip(tr("Keep %1 up to date after pipeline changes and state loads.")
+  autoSave->setToolTip(tr("Keep this session's %1 up to date after pipeline changes and state loads. "
+                        "Keep up to 10 checkpoints; running instances are protected.")
                          .arg(pqSHYXCheckpointAutoStart::checkpointFileName()));
   QObject::connect(
     autoSave, &QAction::toggled, this, [](bool enabled) {
@@ -216,7 +218,11 @@ void pqSHYXRecoveryAutoStart::refreshMenu()
       QString label = info.fileName();
       if (info.fileName() == pqSHYXCheckpointAutoStart::checkpointFileName())
       {
-        label = tr("Latest checkpoint - %1").arg(info.fileName());
+        label = tr("Current session checkpoint - %1").arg(info.fileName());
+      }
+      else if (pqSHYXCheckpointStore::isCheckpoint(info.fileName()))
+      {
+        label = tr("Session checkpoint - %1").arg(info.fileName());
       }
       label += QStringLiteral("  (%1)").arg(info.lastModified().toString(timeFormat));
 
@@ -244,6 +250,31 @@ void pqSHYXRecoveryAutoStart::refreshMenu()
   // own triggered slot is unsafe.
   QObject::connect(refresh, &QAction::triggered, this,
     [this]() { QTimer::singleShot(0, this, &pqSHYXRecoveryAutoStart::refreshMenu); });
+
+  QAction* clear = menu->addAction(tr("Clear"));
+  clear->setObjectName(QStringLiteral("actionSHYXRecoveryClear"));
+  clear->setToolTip(tr("Delete all .pvsm files in the temp folder, including manual states and "
+                       "active checkpoints. Auto-save continues on the next pipeline change."));
+  QObject::connect(clear, &QAction::triggered, this,
+    [this]() { QTimer::singleShot(0, this, &pqSHYXRecoveryAutoStart::clearStates); });
+}
+
+//-----------------------------------------------------------------------------
+void pqSHYXRecoveryAutoStart::clearStates()
+{
+  pqSHYXCheckpointAutoStart::cancelPendingCheckpoint();
+  const auto result = pqSHYXCheckpointStore::clear(QDir(QDir::tempPath()));
+  if (result.Failed.isEmpty())
+  {
+    pqSHYXStatusNotifier::info(tr("SHYX Recovery: cleared %1 state file(s).").arg(result.Removed));
+  }
+  else
+  {
+    pqSHYXStatusNotifier::warning(
+      tr("SHYX Recovery: cleared %1 state file(s); could not delete: %2.")
+        .arg(result.Removed).arg(result.Failed.join(QStringLiteral(", "))));
+  }
+  this->refreshMenu();
 }
 
 //-----------------------------------------------------------------------------

@@ -4,7 +4,7 @@
  *
  * vtkCGALSurfaceToVolumeMesh takes a closed triangulated surface mesh (vtkPolyData)
  * as input and generates a tetrahedral volume mesh (vtkUnstructuredGrid) that fills
- * the interior of the surface. It uses CGAL's Mesh_3 package with Polyhedral_mesh_domain_3
+ * the interior of the surface. It uses CGAL's Mesh_3 package with Polyhedral_mesh_domain_with_features_3
  * and Delaunay refinement.
  *
  * The input surface must be:
@@ -29,7 +29,8 @@ public:
     ///@{
     /**
      * Facet angle (degrees). Lower bound for angles of surface facets.
-     * Default 25. Smaller values give finer surface approximation.
+     * Default 25. Larger values impose a stricter minimum-angle criterion;
+     * this is not a direct surface-resolution control.
      */
     vtkGetMacro(FacetAngle, double);
     vtkSetClampMacro(FacetAngle, double, 1.0, 90.0);
@@ -66,7 +67,8 @@ public:
     ///@{
     /**
      * Cell size. Upper bound on circumradii of tetrahedra. Default 0.0 means
-     * no explicit bound (driven by surface criteria). Set > 0 for coarser volume mesh.
+     * no explicit cell-size bound. A positive value adds that bound;
+     * smaller positive values require finer volume sampling.
      */
     vtkGetMacro(CellSize, double);
     vtkSetClampMacro(CellSize, double, 0.0, 1e6);

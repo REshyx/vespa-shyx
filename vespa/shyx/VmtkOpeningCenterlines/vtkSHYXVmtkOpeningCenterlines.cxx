@@ -1,6 +1,10 @@
 #include "vtkSHYXVmtkOpeningCenterlines.h"
 
 #include "vtkSHYXVmtkCenterlineAdapter.h"
+#include "vtkSHYXVmtkTimingLog.h"
+#include "vtkSHYXVmtkCGALDelaunay.h"
+#include "vtkSHYXVmtkExtraScheduling.h"
+#include "vtkSHYXVmtkInnerSeedPaths.h"
 #include "vtkvmtkCenterlineAttributesFilter.h"
 #include "vtkvmtkCenterlineBranchExtractor.h"
 #include "vtkvmtkCenterlineGeometry.h"
@@ -17,6 +21,7 @@
 #include <vtkInformation.h>
 #include <vtkInformationVector.h>
 #include <vtkIntArray.h>
+#include <vtkMath.h>
 #include <vtkNew.h>
 #include <vtkObjectFactory.h>
 #include <vtkOutputWindow.h>
@@ -24,15 +29,19 @@
 #include <vtkPoints.h>
 #include <vtkPolyData.h>
 #include <vtkPolyDataConnectivityFilter.h>
+#include <vtkSMPTools.h>
 #include <vtkIdList.h>
-#include <vtkUnstructuredGrid.h>
+#include <vtksys/SystemInformation.hxx>
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <iomanip>
 #include <limits>
+#include <locale>
 #include <set>
 #include <sstream>
 #include <string>
@@ -49,6 +58,23 @@ namespace
 {
 constexpr const char kRadiusArrayName[] = "MaximumInscribedSphereRadius";
 
+std::optional<std::uint64_t> AvailableMemoryBytes()
+{
+  vtksys::SystemInformation information;
+  // These methods report KiB; "GetHostMemoryAvailable" is the total allowance,
+  // not currently free RAM. Subtract actual host usage instead.
+  const auto total = information.GetHostMemoryTotal();
+  const auto used = information.GetHostMemoryUsed();
+  if (total <= 0 || used < 0 || used > total)
+    return std::nullopt;
+  auto available = total - used;
+  const auto processLimit = information.GetProcMemoryAvailable();
+  const auto processUsed = information.GetProcMemoryUsed();
+  if (processLimit > 0 && processUsed >= 0)
+    available = (std::min)(available, (std::max)(0LL, processLimit - processUsed));
+  return static_cast<std::uint64_t>(available) * 1024;
+}
+
 bool CopyIfNonEmpty(vtkPolyData* dst, vtkPolyData* src)
 {
   if (!dst || !src || src->GetNumberOfCells() == 0)
@@ -57,26 +83,6 @@ bool CopyIfNonEmpty(vtkPolyData* dst, vtkPolyData* src)
   }
   dst->ShallowCopy(src);
   return true;
-}
-
-void AppendCenterlines(vtkPolyData* dst, vtkPolyData* add)
-{
-  if (!dst || !add || add->GetNumberOfCells() == 0)
-  {
-    return;
-  }
-  if (dst->GetNumberOfCells() == 0)
-  {
-    dst->DeepCopy(add);
-    return;
-  }
-  vtkNew<vtkPolyData> left;
-  left->ShallowCopy(dst);
-  vtkNew<vtkAppendPolyData> app;
-  app->AddInputData(left);
-  app->AddInputData(add);
-  app->Update();
-  dst->ShallowCopy(app->GetOutput());
 }
 
 } // namespace
@@ -323,120 +329,132 @@ bool ExtractSelectedCells(vtkPolyData* input, const std::set<vtkIdType>& selecte
   return outMesh->GetNumberOfCells() > 0;
 }
 
-double ComputeRegionRepresentativeScalar(vtkPolyData* labeled, int regionIndex, vtkDataArray* rid,
-  vtkDataArray* thrArr, bool thrPointMode, vtkDataArray* origPt, vtkDataArray* origCell)
+struct OpeningRegion
 {
-  std::vector<double> samples;
-  if (thrPointMode)
+  vtkIdType Seed = -1;
+  vtkIdType PointCount = 0;
+  vtkIdType ScalarCount = 0;
+  std::array<double, 3> Centroid = { 0.0, 0.0, 0.0 };
+  std::array<double, 3> Normal = { 0.0, 0.0, 0.0 };
+  double Radius = 0.0;
+  double ScalarSum = 0.0;
+  double BestDistance = std::numeric_limits<double>::infinity();
+};
+
+std::vector<OpeningRegion> ComputeOpeningRegions(vtkPolyData* labeled, vtkDataArray* regionIds,
+  vtkDataArray* originalPoints, vtkDataArray* originalCells, vtkDataArray* threshold,
+  bool pointScalars, int numberOfRegions)
+{
+  std::vector<OpeningRegion> regions(numberOfRegions);
+  const auto regionOf = [&](vtkIdType point) {
+    return static_cast<int>(std::llround(regionIds->GetTuple1(point)));
+  };
+  // Each region receives values in the same encounter order as the old per-region scans.
+  for (vtkIdType point = 0; point < labeled->GetNumberOfPoints(); ++point)
   {
-    if (!origPt || origPt->GetNumberOfTuples() != labeled->GetNumberOfPoints())
+    auto& region = regions[regionOf(point)];
+    double coordinate[3];
+    labeled->GetPoint(point, coordinate);
+    for (int axis = 0; axis < 3; ++axis)
     {
-      return std::numeric_limits<double>::quiet_NaN();
+      region.Centroid[axis] += coordinate[axis];
     }
-    for (vtkIdType i = 0; i < labeled->GetNumberOfPoints(); ++i)
+    ++region.PointCount;
+    if (pointScalars)
     {
-      if (static_cast<int>(std::llround(rid->GetTuple1(i))) != regionIndex)
+      region.ScalarSum += TupleMagnitude(threshold, ReadTupleAsPointId(originalPoints, point));
+      ++region.ScalarCount;
+    }
+  }
+  if (!pointScalars)
+  {
+    for (vtkIdType cell = 0; cell < labeled->GetNumberOfCells(); ++cell)
+    {
+      vtkIdType numberOfPoints;
+      const vtkIdType* points;
+      labeled->GetCellPoints(cell, numberOfPoints, points);
+      if (numberOfPoints == 0)
       {
         continue;
       }
-      samples.push_back(TupleMagnitude(thrArr, ReadTupleAsPointId(origPt, i)));
-    }
-  }
-  else
-  {
-    if (!origCell || origCell->GetNumberOfTuples() != labeled->GetNumberOfCells())
-    {
-      return std::numeric_limits<double>::quiet_NaN();
-    }
-    for (vtkIdType cid = 0; cid < labeled->GetNumberOfCells(); ++cid)
-    {
-      vtkIdType npts;
-      const vtkIdType* pts;
-      labeled->GetCellPoints(cid, npts, pts);
-      bool cellInRegion = true;
-      for (vtkIdType k = 0; k < npts; ++k)
+      const auto regionId = regionOf(points[0]);
+      bool sameRegion = true;
+      for (vtkIdType i = 1; i < numberOfPoints; ++i)
       {
-        if (static_cast<int>(std::llround(rid->GetTuple1(pts[k]))) != regionIndex)
-        {
-          cellInRegion = false;
-          break;
-        }
+        sameRegion = sameRegion && regionOf(points[i]) == regionId;
       }
-      if (!cellInRegion)
+      if (sameRegion)
       {
-        continue;
+        auto& region = regions[regionId];
+        region.ScalarSum += TupleMagnitude(threshold, ReadTupleAsPointId(originalCells, cell));
+        ++region.ScalarCount;
       }
-      samples.push_back(TupleMagnitude(thrArr, ReadTupleAsPointId(origCell, cid)));
     }
   }
-  if (samples.empty())
+  for (auto& region : regions)
   {
-    return 0.0;
-  }
-  double sum = 0.0;
-  for (double v : samples)
-  {
-    sum += v;
-  }
-  return sum / static_cast<double>(samples.size());
-}
-
-vtkIdType SeedVertexForOpeningRegion(vtkPolyData* labeled, vtkDataArray* rid, vtkDataArray* origPt,
-  int regionIndex)
-{
-  if (!labeled || !rid || !origPt || rid->GetNumberOfTuples() != labeled->GetNumberOfPoints() ||
-    origPt->GetNumberOfTuples() != labeled->GetNumberOfPoints())
-  {
-    return -1;
-  }
-
-  std::vector<vtkIdType> indices;
-  indices.reserve(static_cast<size_t>(labeled->GetNumberOfPoints()));
-  for (vtkIdType i = 0; i < labeled->GetNumberOfPoints(); ++i)
-  {
-    if (static_cast<int>(std::llround(rid->GetTuple1(i))) == regionIndex)
+    if (region.PointCount > 0)
     {
-      indices.push_back(i);
+      const double inverse = 1.0 / static_cast<double>(region.PointCount);
+      for (double& coordinate : region.Centroid)
+      {
+        coordinate *= inverse;
+      }
     }
   }
-  if (indices.empty())
+  for (vtkIdType point = 0; point < labeled->GetNumberOfPoints(); ++point)
   {
-    return -1;
-  }
-
-  double cx = 0.0;
-  double cy = 0.0;
-  double cz = 0.0;
-  for (vtkIdType ii : indices)
-  {
-    double p[3];
-    labeled->GetPoint(ii, p);
-    cx += p[0];
-    cy += p[1];
-    cz += p[2];
-  }
-  const double inv = 1.0 / static_cast<double>(indices.size());
-  cx *= inv;
-  cy *= inv;
-  cz *= inv;
-
-  vtkIdType bestIdx = indices[0];
-  double bestD2 = std::numeric_limits<double>::infinity();
-  for (vtkIdType ii : indices)
-  {
-    double p[3];
-    labeled->GetPoint(ii, p);
-    const double dx = p[0] - cx;
-    const double dy = p[1] - cy;
-    const double dz = p[2] - cz;
-    const double d2 = dx * dx + dy * dy + dz * dz;
-    if (d2 < bestD2)
+    auto& region = regions[regionOf(point)];
+    double coordinate[3];
+    labeled->GetPoint(point, coordinate);
+    const double dx = coordinate[0] - region.Centroid[0];
+    const double dy = coordinate[1] - region.Centroid[1];
+    const double dz = coordinate[2] - region.Centroid[2];
+    const double distance = dx * dx + dy * dy + dz * dz;
+    region.Radius = std::max(region.Radius, std::sqrt(distance));
+    if (region.Seed < 0)
     {
-      bestD2 = d2;
-      bestIdx = ii;
+      region.Seed = ReadTupleAsPointId(originalPoints, point);
+    }
+    if (distance < region.BestDistance)
+    {
+      region.BestDistance = distance;
+      region.Seed = ReadTupleAsPointId(originalPoints, point);
     }
   }
-  return ReadTupleAsPointId(origPt, bestIdx);
+  // Sum oriented polygon area vectors. Subtract the centroid for numerical stability.
+  for (vtkIdType cell = 0; cell < labeled->GetNumberOfCells(); ++cell)
+  {
+    vtkIdType count;
+    const vtkIdType* points;
+    labeled->GetCellPoints(cell, count, points);
+    if (count < 3)
+    {
+      continue;
+    }
+    auto& region = regions[regionOf(points[0])];
+    for (vtkIdType i = 0; i < count; ++i)
+    {
+      double a[3], b[3], cross[3];
+      labeled->GetPoint(points[i], a);
+      labeled->GetPoint(points[(i + 1) % count], b);
+      for (int axis = 0; axis < 3; ++axis)
+      {
+        a[axis] -= region.Centroid[axis];
+        b[axis] -= region.Centroid[axis];
+      }
+      vtkMath::Cross(a, b, cross);
+      for (int axis = 0; axis < 3; ++axis)
+      {
+        region.Normal[axis] += cross[axis];
+      }
+    }
+  }
+  for (auto& region : regions)
+  {
+    vtkMath::Normalize(region.Normal.data());
+  }
+  return regions;
 }
 
 std::string MakeSeedPointLabel(vtkIdType sid,
@@ -530,12 +548,25 @@ vtkIdType CountBoundaryEdges(vtkPolyData* pd)
 
 vtkSHYXVmtkOpeningCenterlines::vtkSHYXVmtkOpeningCenterlines()
 {
+  this->DelaunayBackend = SHYXHasCGALParallelDelaunay() ? 1 : 0;
   this->SetNumberOfInputPorts(1);
   this->SetNumberOfOutputPorts(2);
   this->SetInputArrayToProcess(
     0, 0, 0, vtkDataObject::FIELD_ASSOCIATION_CELLS, "EndpointIndex");
   this->InletSelection = vtkSmartPointer<vtkDataArraySelection>::New();
   this->ExcludedOpeningSelection = vtkSmartPointer<vtkDataArraySelection>::New();
+}
+
+void vtkSHYXVmtkOpeningCenterlines::SetInputArrayToProcess(
+  int idx, int port, int connection, int fieldAssociation, const char* name)
+{
+  this->Superclass::SetInputArrayToProcess(idx, port, connection, fieldAssociation, name);
+  // Clear old-array roles before the UI pushes its newly chosen roles. Initial
+  // construction/state restore leaves the fingerprint unset until RequestData.
+  if (idx == 0 && !this->CachedOpeningThresholdFingerprint.empty())
+  {
+    this->InvalidateInletSelectionIfOpeningThresholdChanged();
+  }
 }
 
 vtkSHYXVmtkOpeningCenterlines::~vtkSHYXVmtkOpeningCenterlines() = default;
@@ -610,56 +641,132 @@ void vtkSHYXVmtkOpeningCenterlines::SetExtraRole(
 
 void vtkSHYXVmtkOpeningCenterlines::ClearVoronoiCache()
 {
-  this->CachedDelaunay = nullptr;
-  this->CachedVoronoi = nullptr;
-  this->CachedPoleIds = nullptr;
+  this->ClearTreeCache();
+  this->CachedVoronoiData.reset();
   this->CachedSurfaceNPoints = -1;
   this->CachedSurfaceNCells = -1;
   this->CachedPointsMTime = 0;
+  this->CachedTopologyMTime = 0;
   this->CachedFlipNormals = -1;
+  this->CachedUseOctreeDelaunay = -1;
+  this->CachedDelaunayBackend = -1;
+}
+
+void vtkSHYXVmtkOpeningCenterlines::RemoveAllInnerSeedPaths()
+{
+  if (!this->InnerSeedPaths.empty())
+  {
+    this->InnerSeedPaths.clear();
+    this->Modified();
+  }
+}
+
+void vtkSHYXVmtkOpeningCenterlines::AddInnerSeedPath(double ax, double ay, double az,
+  double px, double py, double pz, double bx, double by, double bz)
+{
+  this->InnerSeedPaths.push_back({ ax, ay, az, px, py, pz, bx, by, bz });
+  this->Modified();
+}
+
+vtkPolyData* vtkSHYXVmtkOpeningCenterlines::GetInnerSeedAnchorCenterlines()
+{
+  return this->InnerSeedAnchorCenterlines;
+}
+
+vtkPolyData* vtkSHYXVmtkOpeningCenterlines::GetInnerSeedPreviewCenterlines()
+{
+  return this->InnerSeedPreviewCenterlines;
+}
+
+void vtkSHYXVmtkOpeningCenterlines::ClearTreeCache()
+{
+  this->CachedTreeOutput = nullptr;
+  this->CachedTreeSources.clear();
+  this->CachedTreeTargets.clear();
+  this->CachedTreeAppendEndPoints = -1;
+  this->CachedTreeStopFastMarching = -1;
+}
+
+bool vtkSHYXVmtkOpeningCenterlines::TreeCacheMatches(vtkIdList* sources, vtkIdList* targets) const
+{
+  if (!this->CachedVoronoiData || !this->CachedTreeOutput ||
+    this->CachedTreeAppendEndPoints != this->AppendEndPointsToCenterlines ||
+    this->CachedTreeStopFastMarching != this->StopFastMarchingOnReachingTarget)
+    return false;
+  const auto matches = [](const std::vector<vtkIdType>& ids, vtkIdList* requested)
+  {
+    if (ids.size() != static_cast<std::size_t>(requested->GetNumberOfIds())) return false;
+    for (std::size_t i = 0; i < ids.size(); ++i)
+      if (ids[i] != requested->GetId(static_cast<vtkIdType>(i))) return false;
+    return true;
+  };
+  return matches(this->CachedTreeSources, sources) && matches(this->CachedTreeTargets, targets);
+}
+
+void vtkSHYXVmtkOpeningCenterlines::StoreTreeCache(
+  vtkPolyData* tree, vtkIdList* sources, vtkIdList* targets)
+{
+  this->CachedTreeOutput = vtkSmartPointer<vtkPolyData>::New();
+  this->CachedTreeOutput->DeepCopy(tree);
+  this->CachedTreeSources.resize(sources->GetNumberOfIds());
+  this->CachedTreeTargets.resize(targets->GetNumberOfIds());
+  for (vtkIdType i = 0; i < sources->GetNumberOfIds(); ++i)
+    this->CachedTreeSources[i] = sources->GetId(i);
+  for (vtkIdType i = 0; i < targets->GetNumberOfIds(); ++i)
+    this->CachedTreeTargets[i] = targets->GetId(i);
+  this->CachedTreeAppendEndPoints = this->AppendEndPointsToCenterlines;
+  this->CachedTreeStopFastMarching = this->StopFastMarchingOnReachingTarget;
+}
+
+int vtkSHYXVmtkOpeningCenterlines::GetCGALParallelDelaunayAvailable()
+{
+  return SHYXHasCGALParallelDelaunay() ? 1 : 0;
 }
 
 bool vtkSHYXVmtkOpeningCenterlines::VoronoiCacheMatches(vtkPolyData* surface) const
 {
-  if (!surface || !this->CachedDelaunay || !this->CachedVoronoi || !this->CachedPoleIds)
+  if (!surface || !this->CachedVoronoiData)
   {
     return false;
   }
   if (surface->GetNumberOfPoints() != this->CachedSurfaceNPoints ||
     surface->GetNumberOfCells() != this->CachedSurfaceNCells ||
-    this->FlipNormals != this->CachedFlipNormals)
+    this->FlipNormals != this->CachedFlipNormals ||
+    this->DelaunayBackend != this->CachedDelaunayBackend ||
+    (this->DelaunayBackend == 0 && this->UseOctreeDelaunay != this->CachedUseOctreeDelaunay))
   {
     return false;
   }
   vtkPoints* pts = surface->GetPoints();
   const vtkMTimeType ptsMTime = pts ? pts->GetMTime() : 0;
-  return ptsMTime == this->CachedPointsMTime;
+  const auto topologyMTime = std::max({ surface->GetPolys()->GetMTime(), surface->GetStrips()->GetMTime(),
+    surface->GetLines()->GetMTime(), surface->GetVerts()->GetMTime() });
+  return ptsMTime == this->CachedPointsMTime && topologyMTime == this->CachedTopologyMTime;
 }
 
 void vtkSHYXVmtkOpeningCenterlines::StoreVoronoiCache(
-  vtkvmtkPolyDataCenterlines* centerlines, vtkPolyData* surface)
+  vtkSHYXVmtkCenterlineAdapter* centerlines, vtkPolyData* surface)
 {
-  if (!centerlines || !surface || !centerlines->GetDelaunayTessellation() ||
-    !centerlines->GetVoronoiDiagram() || !centerlines->GetPoleIds())
+  if (!centerlines || !surface || !centerlines->GetVoronoiData())
   {
     this->ClearVoronoiCache();
     return;
   }
-  this->CachedDelaunay = vtkSmartPointer<vtkUnstructuredGrid>::New();
-  this->CachedDelaunay->DeepCopy(centerlines->GetDelaunayTessellation());
-  this->CachedVoronoi = vtkSmartPointer<vtkPolyData>::New();
-  this->CachedVoronoi->DeepCopy(centerlines->GetVoronoiDiagram());
-  this->CachedPoleIds = vtkSmartPointer<vtkIdList>::New();
-  this->CachedPoleIds->DeepCopy(centerlines->GetPoleIds());
+  this->CachedVoronoiData = centerlines->GetVoronoiData();
   this->CachedSurfaceNPoints = surface->GetNumberOfPoints();
   this->CachedSurfaceNCells = surface->GetNumberOfCells();
   vtkPoints* pts = surface->GetPoints();
   this->CachedPointsMTime = pts ? pts->GetMTime() : 0;
+  this->CachedTopologyMTime = std::max({ surface->GetPolys()->GetMTime(), surface->GetStrips()->GetMTime(),
+    surface->GetLines()->GetMTime(), surface->GetVerts()->GetMTime() });
   this->CachedFlipNormals = this->FlipNormals;
+  this->CachedUseOctreeDelaunay = this->UseOctreeDelaunay;
+  this->CachedDelaunayBackend = this->DelaunayBackend;
 }
 
 int vtkSHYXVmtkOpeningCenterlines::RunVoronoiCenterlines(
-  vtkPolyData* surface, vtkIdList* sources, vtkIdList* targets, vtkPolyData* out)
+  vtkPolyData* surface, vtkIdList* sources, vtkIdList* targets, vtkPolyData* out,
+  const std::shared_ptr<SHYXVmtkTimingLog>& timingLog)
 {
   if (!surface || !sources || !targets || !out)
   {
@@ -670,14 +777,18 @@ int vtkSHYXVmtkOpeningCenterlines::RunVoronoiCenterlines(
     return 0;
   }
 
+  if (this->DelaunayBackend == 1 && !this->GetCGALParallelDelaunayAvailable())
+  {
+    vtkErrorMacro("CGAL parallel Delaunay is unavailable in this build. "
+                  "Build with VESPA_USE_CGAL=ON and CGAL::TBB_support, or select VTK.");
+    return 0;
+  }
+
   const bool reuse = this->VoronoiCacheMatches(surface);
   using Clock = std::chrono::steady_clock;
-  const auto logTime = [](const char* stage, Clock::time_point start) {
-    const std::chrono::duration<double> elapsed = Clock::now() - start;
-    std::ostringstream message;
-    message << "[SHYX VMTK Opening Centerlines] " << stage << " = " << std::fixed
-            << std::setprecision(3) << elapsed.count() << " s\n";
-    vtkOutputWindowDisplayText(message.str().c_str());
+  const auto logTime = [&](const char* stage, Clock::time_point start) {
+    timingLog->Timing(stage, std::chrono::duration<double, std::milli>(
+      Clock::now() - start).count());
   };
   std::ostringstream runInfo;
   runInfo << "[SHYX VMTK Opening Centerlines] cache=" << (reuse ? "hit" : "miss")
@@ -685,61 +796,61 @@ int vtkSHYXVmtkOpeningCenterlines::RunVoronoiCenterlines(
           << "  surface_cells=" << surface->GetNumberOfCells()
           << "  inlets=" << sources->GetNumberOfIds() << "  outlets=" << targets->GetNumberOfIds()
           << '\n';
-  vtkOutputWindowDisplayText(runInfo.str().c_str());
+  timingLog->Write(runInfo.str());
 
   vtkNew<vtkSHYXVmtkCenterlineAdapter> centerlines;
+  centerlines->SetDiskLog(timingLog);
   centerlines->SetInputData(surface);
   centerlines->SetSourceSeedIds(sources);
   centerlines->SetTargetSeedIds(targets);
   centerlines->SetRadiusArrayName(kRadiusArrayName);
   centerlines->SetFlipNormals(this->FlipNormals);
+  centerlines->SetUseOctreeDelaunay(this->UseOctreeDelaunay != 0);
+  centerlines->SetDelaunayBackend(this->DelaunayBackend);
   centerlines->SetDelaunayTolerance(1e-3);
   centerlines->SetAppendEndPointsToCenterlines(this->AppendEndPointsToCenterlines);
   const int stopFM =
     (this->StopFastMarchingOnReachingTarget != 0 && targets->GetNumberOfIds() == 1) ? 1 : 0;
   centerlines->SetStopFastMarchingOnReachingTarget(stopFM);
 
-  vtkNew<vtkUnstructuredGrid> delaunayWork;
-  vtkNew<vtkPolyData> voronoiWork;
-  vtkNew<vtkIdList> poleWork;
   if (reuse)
   {
     this->SetProgressText("VMTK Fast Marching (cached Voronoi)");
     const auto copyStart = Clock::now();
-    delaunayWork->ShallowCopy(this->CachedDelaunay);
-    voronoiWork->DeepCopy(this->CachedVoronoi);
-    poleWork->DeepCopy(this->CachedPoleIds);
+    centerlines->SetVoronoiData(this->CachedVoronoiData);
     logTime("Cache copy (read)", copyStart);
     std::ostringstream cacheInfo;
     cacheInfo << "[SHYX VMTK Opening Centerlines] Reused Delaunay and Voronoi"
-              << "  internal_tetrahedra=" << delaunayWork->GetNumberOfCells()
-              << "  voronoi_points=" << voronoiWork->GetNumberOfPoints()
-              << "  voronoi_polys=" << voronoiWork->GetNumberOfPolys() << '\n';
-    vtkOutputWindowDisplayText(cacheInfo.str().c_str());
-    centerlines->SetDelaunayTessellation(delaunayWork);
-    centerlines->SetVoronoiDiagram(voronoiWork);
-    centerlines->SetPoleIds(poleWork);
+              << "  internal_tetrahedra=" << this->CachedVoronoiData->InternalTetrahedra
+              << "  voronoi_points=" << this->CachedVoronoiData->Points.size()
+              << "  voronoi_polys=" << this->CachedVoronoiData->Diagram->GetNumberOfPolys() << '\n';
+    timingLog->Write(cacheInfo.str());
   }
   else
   {
-    this->SetProgressText("VMTK Delaunay / Voronoi");
+    this->SetProgressText(this->DelaunayBackend == 1 ?
+      "CGAL parallel Delaunay / Voronoi" : "VMTK Delaunay / Voronoi");
     this->ClearVoronoiCache();
   }
 
   const auto updateStart = Clock::now();
   centerlines->Update();
   logTime("VMTK update total", updateStart);
+  if (!centerlines->GetVoronoiData())
+  {
+    return 0;
+  }
   if (!reuse)
   {
     const auto copyStart = Clock::now();
     this->StoreVoronoiCache(centerlines, surface);
-    if (this->CachedDelaunay)
+    if (this->CachedVoronoiData)
     {
       logTime("Cache copy (write)", copyStart);
     }
   }
   out->ShallowCopy(centerlines->GetOutput());
-  return 1;
+  return out->GetNumberOfCells() > 0;
 }
 
 vtkMTimeType vtkSHYXVmtkOpeningCenterlines::GetMTime()
@@ -763,6 +874,9 @@ void vtkSHYXVmtkOpeningCenterlines::PrintSelf(ostream& os, vtkIndent indent)
   os << indent << "CalculateCenterline: " << this->CalculateCenterline << "\n";
   os << indent << "CenterlineMethod: " << this->CenterlineMethod << "\n";
   os << indent << "FlipNormals: " << this->FlipNormals << "\n";
+  os << indent << "UseOctreeDelaunay: " << this->UseOctreeDelaunay << "\n";
+  os << indent << "DelaunayBackend: " << this->DelaunayBackend << "\n";
+  os << indent << "CGALParallelDelaunayAvailable: " << this->GetCGALParallelDelaunayAvailable() << "\n";
   os << indent << "StopFastMarchingOnReachingTarget: " << this->StopFastMarchingOnReachingTarget
      << "\n";
   os << indent << "AppendEndPointsToCenterlines: " << this->AppendEndPointsToCenterlines << "\n";
@@ -771,6 +885,8 @@ void vtkSHYXVmtkOpeningCenterlines::PrintSelf(ostream& os, vtkIndent indent)
   os << indent << "ExtractCenterlineBranches: " << this->ExtractCenterlineBranches << "\n";
   os << indent << "ComputeCenterlineGeometry: " << this->ComputeCenterlineGeometry << "\n";
   os << indent << "ExtraColumnCount: " << this->ExtraColumnCount << "\n";
+  os << indent << "AddExtraInnerSeedPoint: " << this->AddExtraInnerSeedPoint << "\n";
+  os << indent << "InnerSeedPaths: " << this->InnerSeedPaths.size() << "\n";
 }
 
 void vtkSHYXVmtkOpeningCenterlines::ApplyCenterlinePostProcess(vtkPolyData* centerlines)
@@ -877,6 +993,11 @@ int vtkSHYXVmtkOpeningCenterlines::RequestData(vtkInformation* vtkNotUsed(reques
   vtkPolyData* outCenterlines = vtkPolyData::GetData(outputVector, 0);
   vtkPolyData* outSeeds = vtkPolyData::GetData(outputVector, 1);
 
+  this->OpeningCameraFrames.clear();
+  this->InnerSeedPathResults.clear();
+  this->InnerSeedAnchorCenterlines = nullptr;
+  this->InnerSeedPreviewCenterlines = nullptr;
+
   if (!input || !outSeeds || !outCenterlines)
   {
     vtkErrorMacro("Missing input or output.");
@@ -960,16 +1081,18 @@ int vtkSHYXVmtkOpeningCenterlines::RequestData(vtkInformation* vtkNotUsed(reques
   struct OpeningInfo
   {
     vtkIdType sid = -1;
+    int region = -1;
     double scalar = 0.0;
     std::string name;
   };
   std::vector<OpeningInfo> openings;
   openings.reserve(static_cast<size_t>(nReg));
 
+  const auto regions = ComputeOpeningRegions(regionLabeled, rid, origPtOnLabeled,
+    origCellOnLabeled, thrArr, thrPointMode, nReg);
   for (int r = 0; r < nReg; ++r)
   {
-    const vtkIdType sid =
-      SeedVertexForOpeningRegion(regionLabeled, rid, origPtOnLabeled, r);
+    const vtkIdType sid = regions[r].Seed;
     if (sid < 0)
     {
       vtkErrorMacro(<< "Failed to compute seed point for opening region " << r << ".");
@@ -978,8 +1101,9 @@ int vtkSHYXVmtkOpeningCenterlines::RequestData(vtkInformation* vtkNotUsed(reques
 
     OpeningInfo info;
     info.sid = sid;
-    info.scalar = ComputeRegionRepresentativeScalar(regionLabeled, r, rid, thrArr, thrPointMode,
-      origPtOnLabeled, origCellOnLabeled);
+    info.region = r;
+    info.scalar = regions[r].ScalarCount > 0
+      ? regions[r].ScalarSum / static_cast<double>(regions[r].ScalarCount) : 0.0;
     openings.push_back(info);
   }
 
@@ -993,13 +1117,28 @@ int vtkSHYXVmtkOpeningCenterlines::RequestData(vtkInformation* vtkNotUsed(reques
   names.reserve(openings.size());
   surfacePidPerRegion.reserve(openings.size());
   openingScalars.reserve(openings.size());
+  std::ostringstream cameraFrames;
+  cameraFrames.imbue(std::locale::classic());
+  cameraFrames << std::setprecision(17);
   for (auto& info : openings)
   {
     info.name = MakeSeedPointLabel(info.sid, duplicateLabelCounter);
     names.push_back(info.name);
     surfacePidPerRegion.push_back(info.sid);
     openingScalars.push_back(info.scalar);
+    const auto& region = regions[info.region];
+    cameraFrames << info.name << '\t';
+    for (double value : region.Centroid)
+    {
+      cameraFrames << value << ' ';
+    }
+    for (double value : region.Normal)
+    {
+      cameraFrames << value << ' ';
+    }
+    cameraFrames << region.Radius << '\n';
   }
+  this->OpeningCameraFrames = cameraFrames.str();
 
   // Rebuild vtkDataArraySelection in SurfacePointId order; keep prior check state by name.
   // Do not Modified() the filter here: that retriggers RequestData and races pvsm restore.
@@ -1263,6 +1402,7 @@ int vtkSHYXVmtkOpeningCenterlines::RequestData(vtkInformation* vtkNotUsed(reques
     return 1;
   }
 
+  const auto timingLog = std::make_shared<SHYXVmtkTimingLog>();
   vtkNew<vtkPolyData> vmtkSurface;
   vmtkSurface->ShallowCopy(input);
   EnsurePointGlobalIds(vmtkSurface);
@@ -1272,24 +1412,51 @@ int vtkSHYXVmtkOpeningCenterlines::RequestData(vtkInformation* vtkNotUsed(reques
     this->ClearVoronoiCache();
   }
 
+  std::vector<vtkSmartPointer<vtkPolyData>> centerlineOutputs;
   if (haveTree)
   {
     vtkNew<vtkPolyData> treeOut;
-    if (!this->RunVoronoiCenterlines(vmtkSurface, sourceIds, targetIds, treeOut))
+    const bool reuseTree = this->TreeCacheMatches(sourceIds, targetIds);
+    timingLog->Write("[SHYX VMTK Opening Centerlines] main_tree_cache=" +
+      std::string(reuseTree ? "hit" : "miss") + "  geometry_cache=" +
+      (this->CachedVoronoiData ? "hit" : "miss") +
+      "  inlets=" + std::to_string(sourceIds->GetNumberOfIds()) +
+      "  outlets=" + std::to_string(targetIds->GetNumberOfIds()) + "\n");
+    if (reuseTree)
     {
-      vtkErrorMacro("Voronoi tree centerlines failed.");
-      this->Modified();
-      return 0;
+      const auto start = std::chrono::steady_clock::now();
+      treeOut->DeepCopy(this->CachedTreeOutput);
+      timingLog->Timing("Main tree cache (read)", std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - start).count());
     }
-    AppendCenterlines(outCenterlines, treeOut);
+    else
+    {
+      this->ClearTreeCache();
+      if (!this->RunVoronoiCenterlines(vmtkSurface, sourceIds, targetIds, treeOut, timingLog))
+      {
+        timingLog->Write("[SHYX VMTK Opening Centerlines] Voronoi tree centerlines failed.\n", false);
+        vtkErrorMacro("Voronoi tree centerlines failed.");
+        this->Modified();
+        return 0;
+      }
+      const auto start = std::chrono::steady_clock::now();
+      this->StoreTreeCache(treeOut, sourceIds, targetIds);
+      timingLog->Timing("Main tree cache (write)", std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - start).count());
+    }
+    centerlineOutputs.push_back(treeOut.GetPointer());
   }
 
-  size_t extraWork = 0;
-  size_t extraTotal = 0;
-  for (const ExtraGroup& g : extraGroups)
+  struct ExtraJob
   {
-    extraTotal += g.SourceNames.size();
-  }
+    vtkSmartPointer<vtkIdList> Sources;
+    vtkSmartPointer<vtkIdList> Targets;
+    vtkSmartPointer<vtkPolyData> Output;
+    std::string Log;
+    size_t Column = 0;
+    std::string SourceName;
+  };
+  std::vector<ExtraJob> extraJobs;
   for (size_t gi = 0; gi < extraGroups.size(); ++gi)
   {
     const ExtraGroup& g = extraGroups[gi];
@@ -1319,32 +1486,152 @@ int vtkSHYXVmtkOpeningCenterlines::RequestData(vtkInformation* vtkNotUsed(reques
       {
         vtkWarningMacro(<< "Extra_" << (gi + 1) << " in '" << g.SourceNames[si]
                         << "' has no out to connect to.");
-        ++extraWork;
         continue;
       }
-      if (extraTotal > 0)
-      {
-        this->UpdateProgress(
-          0.55 + 0.35 * static_cast<double>(extraWork) / static_cast<double>(extraTotal));
-      }
-      ++extraWork;
-      vtkNew<vtkPolyData> extraOut;
-      if (!this->RunVoronoiCenterlines(vmtkSurface, extraSources, extraTargets, extraOut))
-      {
-        vtkWarningMacro(<< "Extra_" << (gi + 1) << " traces from '" << g.SourceNames[si]
-                        << "' failed.");
-        continue;
-      }
-      if (extraOut->GetNumberOfCells() == 0)
-      {
-        vtkWarningMacro(<< "Extra_" << (gi + 1) << " traces from '" << g.SourceNames[si]
-                        << "' produced no paths.");
-        continue;
-      }
-      AppendCenterlines(outCenterlines, extraOut);
+      extraJobs.push_back({ extraSources.GetPointer(), extraTargets.GetPointer(),
+        vtkSmartPointer<vtkPolyData>::New(), {}, gi + 1, g.SourceNames[si] });
     }
   }
 
+  size_t firstParallelJob = 0;
+  if (!extraJobs.empty() && !this->CachedVoronoiData)
+  {
+    // Build the immutable geometry once before concurrent solves start.
+    auto& job = extraJobs.front();
+    this->RunVoronoiCenterlines(vmtkSurface, job.Sources, job.Targets, job.Output, timingLog);
+    firstParallelJob = 1;
+  }
+  if (this->CachedVoronoiData && firstParallelJob < extraJobs.size())
+  {
+    const auto data = this->CachedVoronoiData;
+    const vtkIdType remaining = static_cast<vtkIdType>(extraJobs.size() - firstParallelJob);
+    const auto available = AvailableMemoryBytes();
+    const auto schedule = shyx::ScheduleVmtkExtras(data->Points.size(), remaining,
+      std::max(1, vtkSMPTools::GetEstimatedNumberOfThreads()), available);
+    const auto workers = static_cast<vtkIdType>(schedule.Workers);
+    timingLog->Write("[SHYX VMTK Opening Centerlines] event=extra_batch_begin  jobs=" +
+      std::to_string(remaining) + "  workers=" + std::to_string(workers) +
+      "  available_memory_bytes=" + (available ? std::to_string(*available) : "unknown") +
+      "  memory_budget_bytes=" + std::to_string(schedule.BudgetBytes) +
+      "  estimated_bytes_per_solve=" + std::to_string(schedule.BytesPerSolve) + "\n");
+    const auto extraStart = std::chrono::steady_clock::now();
+    std::atomic<int> activeSolves{0}, peakSolves{0};
+    this->SetProgressText("VMTK Extra Fast Marching / backtracing");
+    vtkSMPTools::For(0, workers, 1, [&](vtkIdType begin, vtkIdType end) {
+      for (vtkIdType worker = begin; worker < end; ++worker)
+      {
+        for (size_t index = firstParallelJob + worker; index < extraJobs.size(); index += workers)
+        {
+          auto& job = extraJobs[index];
+          const int active = activeSolves.fetch_add(1) + 1;
+          int peak = peakSolves.load();
+          while (peak < active && !peakSolves.compare_exchange_weak(peak, active)) {}
+          struct ActiveSolveGuard
+          {
+            std::atomic<int>& Count;
+            ~ActiveSolveGuard() { --this->Count; }
+          } activeGuard{activeSolves};
+          vtkNew<vtkSHYXVmtkCenterlineAdapter> centerlines;
+          std::ostringstream context;
+          context << "Extra_" << job.Column << " inlet=" << job.SourceName;
+          const std::string jobHeader = "[SHYX VMTK Opening Centerlines] " +
+            context.str() + "  cache=hit  event=extra_job_begin  worker=" +
+            std::to_string(worker) + "  active_solves=" + std::to_string(active) +
+            "  outlets=" + std::to_string(job.Targets->GetNumberOfIds()) + "\n";
+          timingLog->Write(jobHeader, false, context.str());
+          centerlines->SetDiskLog(timingLog);
+          centerlines->SetLogContext(context.str());
+          centerlines->SetDeferredLogging(true);
+          centerlines->SetInputData(vmtkSurface);
+          centerlines->SetVoronoiData(data);
+          centerlines->SetSourceSeedIds(job.Sources);
+          centerlines->SetTargetSeedIds(job.Targets);
+          centerlines->SetRadiusArrayName(kRadiusArrayName);
+          centerlines->SetAppendEndPointsToCenterlines(this->AppendEndPointsToCenterlines);
+          centerlines->SetStopFastMarchingOnReachingTarget(
+            this->StopFastMarchingOnReachingTarget && job.Targets->GetNumberOfIds() == 1);
+          const auto start = std::chrono::steady_clock::now();
+          centerlines->Update();
+          job.Output->ShallowCopy(centerlines->GetOutput());
+          std::ostringstream message;
+          message << "[SHYX VMTK Opening Centerlines] " << context.str()
+                  << " VMTK update total = " << std::fixed
+                  << std::setprecision(3)
+                  << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count()
+                  << " ms\n";
+          timingLog->Timing("VMTK update total", std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - start).count(), {}, false, context.str());
+          job.Log = jobHeader + centerlines->GetTimingLog() + message.str();
+          timingLog->Write("[SHYX VMTK Opening Centerlines] event=extra_job_end\n", false, context.str());
+        }
+      }
+    });
+    timingLog->Timing("Extra batch", std::chrono::duration<double, std::milli>(
+      std::chrono::steady_clock::now() - extraStart).count());
+    timingLog->Write("[SHYX VMTK Opening Centerlines] event=extra_batch_end  workers=" +
+      std::to_string(workers) + "  peak_active_solves=" + std::to_string(peakSolves.load()) + "\n");
+  }
+  for (const auto& job : extraJobs)
+  {
+    vtkOutputWindowDisplayText(job.Log.c_str());
+    if (job.Output->GetNumberOfCells() > 0)
+    {
+      centerlineOutputs.push_back(job.Output);
+    }
+    else
+    {
+      timingLog->Write("[SHYX VMTK Opening Centerlines] Extra_" + std::to_string(job.Column) +
+        " traces from '" + job.SourceName + "' failed.\n", false);
+      vtkWarningMacro(<< "Extra_" << job.Column << " traces from '" << job.SourceName << "' failed.");
+    }
+  }
+  if (centerlineOutputs.size() == 1)
+  {
+    outCenterlines->ShallowCopy(centerlineOutputs.front());
+  }
+  else if (!centerlineOutputs.empty())
+  {
+    vtkNew<vtkAppendPolyData> append;
+    for (const auto& output : centerlineOutputs)
+    {
+      append->AddInputData(output);
+    }
+    append->Update();
+    outCenterlines->ShallowCopy(append->GetOutput());
+  }
+
+  this->InnerSeedAnchorCenterlines = vtkSmartPointer<vtkPolyData>::New();
+  this->InnerSeedAnchorCenterlines->ShallowCopy(outCenterlines);
+  if (this->AddExtraInnerSeedPoint && !this->InnerSeedPaths.empty() && this->CachedVoronoiData)
+  {
+    this->SetProgressText("VMTK extra inner seed paths");
+    const auto start = std::chrono::steady_clock::now();
+    vtkNew<vtkPolyData> withInnerPaths;
+    std::vector<SHYXVmtkInnerSeedResult> results;
+    SHYXAppendVmtkInnerSeedPaths(*this->CachedVoronoiData, this->InnerSeedAnchorCenterlines,
+      this->InnerSeedPaths, withInnerPaths, results);
+    outCenterlines->ShallowCopy(withInnerPaths);
+    std::ostringstream info;
+    info.imbue(std::locale::classic());
+    info << std::setprecision(17);
+    for (size_t i = 0; i < results.size(); ++i)
+    {
+      info << results[i].Status << ' ' << results[i].Pole;
+      for (double value : this->InnerSeedPaths[i]) info << ' ' << value;
+      for (double value : results[i].Resolved) info << ' ' << value;
+      info << '\n';
+      if (results[i].Status != "ok")
+      {
+        vtkWarningMacro(<< "Inner seed path " << (i + 1) << ": " << results[i].Status);
+      }
+    }
+    this->InnerSeedPathResults = info.str();
+    timingLog->Timing("Inner seed paths", std::chrono::duration<double, std::milli>(
+      std::chrono::steady_clock::now() - start).count(),
+      "  paths=" + std::to_string(this->InnerSeedPaths.size()));
+  }
+  this->InnerSeedPreviewCenterlines = vtkSmartPointer<vtkPolyData>::New();
+  this->InnerSeedPreviewCenterlines->ShallowCopy(outCenterlines);
   this->ApplyCenterlinePostProcess(outCenterlines);
 
   this->Modified();

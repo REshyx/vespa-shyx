@@ -4,6 +4,7 @@
 #include <vtkAppendPolyData.h>
 #include <vtkCellArray.h>
 #include <vtkCellType.h>
+#include <vtkCellTypes.h>
 #include <vtkCellData.h>
 #include <vtkCompositeDataSet.h>
 #include <vtkDataAssembly.h>
@@ -13,8 +14,9 @@
 #include <vtkDataSetSurfaceFilter.h>
 #include <vtkDoubleArray.h>
 #include <vtkExtractCells.h>
+#include <vtkFieldData.h>
+#include <vtkGenericCell.h>
 #include <vtkGeometryFilter.h>
-#include <vtkHexahedron.h>
 #include <vtkIdList.h>
 #include <vtkIdTypeArray.h>
 #include <vtkInformation.h>
@@ -33,9 +35,11 @@
 #include <vtkPolyDataNormals.h>
 #include <vtkPolygon.h>
 #include <vtkSmartPointer.h>
-#include <vtkTetra.h>
 #include <vtkThreshold.h>
 #include <vtkUnstructuredGrid.h>
+#include <vtk_ioss.h>
+#include VTK_IOSS(Ioss_ElementTopology.h)
+#include VTK_IOSS(Ioss_Initializer.h)
 
 #include <algorithm>
 #include <array>
@@ -57,7 +61,8 @@ namespace
 {
 /** vtkThreshold BETWEEN upper bound for merged non-positive patch (values <= this, inclusive). */
 constexpr double kPartitionLeZeroInclusive = 0.0;
-/** vtkThreshold BETWEEN lower bound for high-side patches split by connectivity (values >= this, inclusive). */
+/** vtkThreshold BETWEEN lower bound for high-side patches split by connectivity (values >= this,
+ * inclusive). */
 constexpr double kPartitionGeOneInclusive = 1.0;
 constexpr const char* kBoundaryRadialValueArrayName = "BoundaryRadialValue";
 constexpr const char* kBoundaryRadialNormalArrayName = "BoundaryRadialValueNormal";
@@ -112,7 +117,8 @@ void SetContiguousGlobalIds(vtkUnstructuredGrid* ug)
   ug->GetCellData()->SetGlobalIds(cg);
 }
 
-/** Side sets still need contiguous cell GlobalIds; point GlobalIds must stay volume-unique for IOSS. */
+/** Side sets still need contiguous cell GlobalIds; point GlobalIds must stay volume-unique for
+ * IOSS. */
 void SetContiguousCellGlobalIdsPolyData(vtkPolyData* pd)
 {
   if (!pd)
@@ -136,7 +142,8 @@ void RestoreSurfacePointGlobalIdsFromVolume(vtkPolyData* surf, vtkUnstructuredGr
   {
     return;
   }
-  auto* origPt = vtkIdTypeArray::SafeDownCast(surf->GetPointData()->GetArray("vtkOriginalPointIds"));
+  auto* origPt =
+    vtkIdTypeArray::SafeDownCast(surf->GetPointData()->GetArray("vtkOriginalPointIds"));
   auto* volPtG = vtkIdTypeArray::SafeDownCast(tetVol->GetPointData()->GetGlobalIds());
   if (!origPt || !volPtG)
   {
@@ -167,99 +174,113 @@ void AssignStandalonePatchPointGlobalIds(vtkPolyData* pd, vtkIdType& nextGid)
   pd->GetPointData()->SetGlobalIds(pg);
 }
 
-bool UnorderedTriMatch(vtkIdType a0, vtkIdType a1, vtkIdType a2, vtkIdType b0, vtkIdType b1, vtkIdType b2)
-{
-  std::array<vtkIdType, 3> A = { a0, a1, a2 };
-  std::array<vtkIdType, 3> B = { b0, b1, b2 };
-  std::sort(A.begin(), A.end());
-  std::sort(B.begin(), B.end());
-  return A[0] == B[0] && A[1] == B[1] && A[2] == B[2];
-}
-
-/** Which tet face (0..3) matches the surface triangle (volume point ids). */
-int FindTetFaceIndexForTriangle(vtkUnstructuredGrid* tet, vtkIdType tetCellId, vtkIdType t0, vtkIdType t1,
-  vtkIdType t2)
-{
-  if (tet->GetCellType(tetCellId) != VTK_TETRA)
-  {
-    return -1;
-  }
-  vtkNew<vtkIdList> cpts;
-  tet->GetCellPoints(tetCellId, cpts);
-  if (cpts->GetNumberOfIds() != 4)
-  {
-    return -1;
-  }
-  const vtkIdType* p = cpts->GetPointer(0);
-  for (int face = 0; face < 4; ++face)
-  {
-    const vtkIdType* fl = vtkTetra::GetFaceArray(face);
-    const vtkIdType f0 = p[fl[0]];
-    const vtkIdType f1 = p[fl[1]];
-    const vtkIdType f2 = p[fl[2]];
-    if (UnorderedTriMatch(t0, t1, t2, f0, f1, f2))
-    {
-      return face;
-    }
-  }
-  return -1;
-}
-
 bool IsVolumeCellType(int t)
 {
-  return t == VTK_TETRA || t == VTK_HEXAHEDRON || t == VTK_VOXEL || t == VTK_WEDGE ||
-    t == VTK_PYRAMID || t == VTK_POLYHEDRON || t == VTK_PENTAGONAL_PRISM ||
-    t == VTK_HEXAGONAL_PRISM;
+  // Do not silently discard an unlisted 3-D cell in a mixed grid: the explicit
+  // compatibility check below must either reject it or retain it for another exporter.
+  return vtkCellTypes::GetDimension(static_cast<unsigned char>(t)) == 3;
 }
 
-int FindHexFaceIndexForQuad(vtkUnstructuredGrid* vol, vtkIdType cellId, vtkIdType q0, vtkIdType q1,
-  vtkIdType q2, vtkIdType q3)
+const Ioss::ElementTopology* ExodusTopology(int cellType)
 {
-  if (vol->GetCellType(cellId) != VTK_HEXAHEDRON)
+  // Match vtkIOSSWriter's supported first-order element topologies. A voxel is
+  // normalized to a hexahedron before this function is used.
+  static const Ioss::Initializer initializeIoss;
+  const char*                    name = nullptr;
+  switch (cellType)
   {
-    return -1;
+    case VTK_TETRA:
+      name = "tet4";
+      break;
+    case VTK_HEXAHEDRON:
+      name = "hex8";
+      break;
+    case VTK_WEDGE:
+      name = "wedge6";
+      break;
+    case VTK_PYRAMID:
+      name = "pyramid5";
+      break;
+    default:
+      return nullptr;
   }
-  vtkNew<vtkIdList> cpts;
-  vol->GetCellPoints(cellId, cpts);
-  if (cpts->GetNumberOfIds() != 8)
+  return Ioss::ElementTopology::factory(name);
+}
+
+/** vtkIOSSWriter reorders linear wedge nodes to 3,4,5,0,1,2; other first-order cells are unchanged.
+ */
+int IossNodeToVtkNode(int cellType, int iossNode)
+{
+  return cellType == VTK_WEDGE ? (iossNode + 3) % 6 : iossNode;
+}
+
+/** Preserve cells/arrays while converting voxel connectivity to the writer's hex8 topology. */
+vtkSmartPointer<vtkUnstructuredGrid> NormalizeVoxels(vtkUnstructuredGrid* input)
+{
+  bool hasVoxels = false;
+  for (vtkIdType i = 0; i < input->GetNumberOfCells(); ++i)
   {
-    return -1;
+    hasVoxels |= input->GetCellType(i) == VTK_VOXEL;
   }
-  const vtkIdType* p = cpts->GetPointer(0);
-  auto quadMatch = [](vtkIdType a0, vtkIdType a1, vtkIdType a2, vtkIdType a3, vtkIdType b0,
-                     vtkIdType b1, vtkIdType b2, vtkIdType b3) {
-    std::array<vtkIdType, 4> A = { a0, a1, a2, a3 };
-    std::array<vtkIdType, 4> B = { b0, b1, b2, b3 };
-    std::sort(A.begin(), A.end());
-    std::sort(B.begin(), B.end());
-    return A == B;
-  };
-  for (int face = 0; face < 6; ++face)
+  vtkSmartPointer<vtkUnstructuredGrid> result = vtkSmartPointer<vtkUnstructuredGrid>::New();
+  if (!hasVoxels)
   {
-    const vtkIdType* fl = vtkHexahedron::GetFaceArray(face);
-    if (quadMatch(q0, q1, q2, q3, p[fl[0]], p[fl[1]], p[fl[2]], p[fl[3]]))
+    result->DeepCopy(input);
+    return result;
+  }
+  result->SetPoints(input->GetPoints());
+  result->Allocate(input->GetNumberOfCells());
+  vtkNew<vtkGenericCell> cell;
+  for (vtkIdType i = 0; i < input->GetNumberOfCells(); ++i)
+  {
+    input->GetCell(i, cell);
+    if (cell->GetCellType() == VTK_VOXEL)
     {
-      return face;
+      constexpr int order[8] = { 0, 1, 3, 2, 4, 5, 7, 6 };
+      vtkIdType     ids[8];
+      for (int j = 0; j < 8; ++j)
+      {
+        ids[j] = cell->GetPointId(order[j]);
+      }
+      result->InsertNextCell(VTK_HEXAHEDRON, 8, ids);
+    }
+    else if (cell->GetCellType() == VTK_POLYHEDRON)
+    {
+      // Keep the full face stream in the explicitly non-Exodus path.
+      vtkNew<vtkIdList> faces;
+      input->GetFaceStream(i, faces);
+      result->InsertNextCell(VTK_POLYHEDRON, faces);
+    }
+    else
+    {
+      result->InsertNextCell(cell->GetCellType(), cell->GetPointIds());
     }
   }
-  return -1;
+  result->GetPointData()->DeepCopy(input->GetPointData());
+  result->GetCellData()->DeepCopy(input->GetCellData());
+  result->GetFieldData()->DeepCopy(input->GetFieldData());
+  return result;
 }
 
 /** Side-set cell array element_side: (volume cell GlobalId, Exodus face 1..N). PassThrough ids. */
-void PrepareVolumeBoundarySurfaceForIoss(vtkUnstructuredGrid* vol, vtkPolyData* surf)
+bool PrepareVolumeBoundarySurfaceForIoss(
+  vtkUnstructuredGrid* vol, vtkPolyData* surf, std::string& error)
 {
   if (!vol || !surf || surf->GetNumberOfCells() == 0)
   {
-    return;
+    return true;
   }
 
-  auto* origCell = vtkIdTypeArray::SafeDownCast(surf->GetCellData()->GetArray("vtkOriginalCellIds"));
-  auto* origPt = vtkIdTypeArray::SafeDownCast(surf->GetPointData()->GetArray("vtkOriginalPointIds"));
+  auto* origCell =
+    vtkIdTypeArray::SafeDownCast(surf->GetCellData()->GetArray("vtkOriginalCellIds"));
+  auto* origPt =
+    vtkIdTypeArray::SafeDownCast(surf->GetPointData()->GetArray("vtkOriginalPointIds"));
   auto* volCellG = vtkIdTypeArray::SafeDownCast(vol->GetCellData()->GetGlobalIds());
   auto* volPtG = vtkIdTypeArray::SafeDownCast(vol->GetPointData()->GetGlobalIds());
   if (!origCell || !origPt || !volCellG || !volPtG)
   {
-    return;
+    error = "Surface extraction did not preserve the volume cell/point mappings or GlobalIds.";
+    return false;
   }
 
   const vtkIdType nf = surf->GetNumberOfCells();
@@ -269,38 +290,49 @@ void PrepareVolumeBoundarySurfaceForIoss(vtkUnstructuredGrid* vol, vtkPolyData* 
   es->SetNumberOfTuples(nf);
 
   vtkNew<vtkIdList> cpts;
+  vtkNew<vtkIdList> volumePoints;
   for (vtkIdType fi = 0; fi < nf; ++fi)
   {
     const vtkIdType ocid = origCell->GetValue(fi);
     const vtkIdType globalElem = volCellG->GetValue(ocid);
     surf->GetCellPoints(fi, cpts);
-    int exodusFace = 1;
-    if (cpts->GetNumberOfIds() == 3)
+    std::vector<vtkIdType> surfaceIds;
+    for (vtkIdType j = 0; j < cpts->GetNumberOfIds(); ++j)
     {
-      const vtkIdType s0 = origPt->GetValue(cpts->GetId(0));
-      const vtkIdType s1 = origPt->GetValue(cpts->GetId(1));
-      const vtkIdType s2 = origPt->GetValue(cpts->GetId(2));
-      const int found = FindTetFaceIndexForTriangle(vol, ocid, s0, s1, s2);
-      if (found >= 0)
+      surfaceIds.push_back(origPt->GetValue(cpts->GetId(j)));
+    }
+    std::sort(surfaceIds.begin(), surfaceIds.end());
+    const int   cellType = vol->GetCellType(ocid);
+    const auto* topology = ExodusTopology(cellType);
+    vol->GetCellPoints(ocid, volumePoints);
+    int exodusFace = 0;
+    if (topology && volumePoints->GetNumberOfIds() == topology->number_nodes())
+    {
+      for (int side = 1; side <= topology->number_faces(); ++side)
       {
-        exodusFace = found + 1;
+        std::vector<vtkIdType> faceIds;
+        for (int node : topology->face_connectivity(side))
+        {
+          faceIds.push_back(volumePoints->GetId(IossNodeToVtkNode(cellType, node)));
+        }
+        std::sort(faceIds.begin(), faceIds.end());
+        if (faceIds == surfaceIds)
+        {
+          exodusFace = side;
+          break;
+        }
       }
     }
-    else if (cpts->GetNumberOfIds() == 4)
+    if (exodusFace == 0 || globalElem > std::numeric_limits<int>::max())
     {
-      const vtkIdType s0 = origPt->GetValue(cpts->GetId(0));
-      const vtkIdType s1 = origPt->GetValue(cpts->GetId(1));
-      const vtkIdType s2 = origPt->GetValue(cpts->GetId(2));
-      const vtkIdType s3 = origPt->GetValue(cpts->GetId(3));
-      const int found = FindHexFaceIndexForQuad(vol, ocid, s0, s1, s2, s3);
-      if (found >= 0)
-      {
-        exodusFace = found + 1;
-      }
+      error = "Cannot map boundary face " + std::to_string(fi) + " of volume cell " +
+        std::to_string(ocid) + " to an Exodus side; no element_side array was generated.";
+      return false;
     }
     es->SetTuple2(fi, static_cast<int>(globalElem), exodusFace);
   }
   surf->GetCellData()->AddArray(es);
+  return true;
 }
 
 vtkSmartPointer<vtkPolyData> BuildNodeSetPolyData(vtkPolyData* sideSurface)
@@ -492,7 +524,8 @@ double TriangleArea(const double a[3], const double b[3], const double c[3])
   return 0.5 * vtkMath::Norm(cp);
 }
 
-/** Sum of per-cell areas (triangles via cross product; larger polygons via vtkPolygon::ComputeArea). */
+/** Sum of per-cell areas (triangles via cross product; larger polygons via
+ * vtkPolygon::ComputeArea). */
 double ComputePolyDataSurfaceArea(vtkPolyData* pd)
 {
   if (!pd || pd->GetNumberOfCells() == 0)
@@ -542,8 +575,8 @@ void SortSidePiecesByAreaDescending(std::vector<vtkSmartPointer<vtkPolyData>>* p
   }
   std::vector<size_t> order(n);
   std::iota(order.begin(), order.end(), size_t{ 0 });
-  std::stable_sort(order.begin(), order.end(),
-    [&areas](size_t a, size_t b) { return areas[a] > areas[b]; });
+  std::stable_sort(
+    order.begin(), order.end(), [&areas](size_t a, size_t b) { return areas[a] > areas[b]; });
   std::vector<vtkSmartPointer<vtkPolyData>> sorted;
   sorted.reserve(n);
   for (size_t idx : order)
@@ -558,7 +591,8 @@ double Cross2D(const double a[2], const double b[2])
   return a[0] * b[1] - a[1] * b[0];
 }
 
-void AddCountedEdge(std::map<std::pair<vtkIdType, vtkIdType>, int>& edgeCounts, vtkIdType a, vtkIdType b)
+void AddCountedEdge(
+  std::map<std::pair<vtkIdType, vtkIdType>, int>& edgeCounts, vtkIdType a, vtkIdType b)
 {
   if (a == b)
   {
@@ -614,8 +648,9 @@ bool ComputeAverageCellNormal(vtkPolyData* pd, double normal[3])
 }
 
 /**
- * For one side-set block, add point and cell scalars that are 1 on the topological boundary and
- * radially interpolated toward the boundary in that block's fitted local plane. Cell values are the
+ * For one side-set block, add point scalars 1 - x^exponent in the fitted local plane,
+ * where x is the normalized radial coordinate. Boundary points are explicitly 0; the center is 1.
+ * Cell values are the
  * average of their point values so vtkIOSSWriter can expose the array under Side Set Arrays. No
  * locator fallback is used: points whose ray does not intersect a boundary segment receive NaN.
  */
@@ -1055,8 +1090,8 @@ VolumeBoundaryDuplicateWrites AccumulateBoundaryRadialNormalToVolume(vtkPolyData
   return duplicates;
 }
 
-void AverageRepeatedBoundaryRadialNormalWrites(vtkUnstructuredGrid* volume, const char* vectorArrayName,
-  const std::vector<std::string>& variableArrayNames,
+void AverageRepeatedBoundaryRadialNormalWrites(vtkUnstructuredGrid* volume,
+  const char* vectorArrayName, const std::vector<std::string>& variableArrayNames,
   const std::vector<unsigned int>& normalWriteCounts,
   const std::vector<std::vector<unsigned int>>& variableWriteCounts)
 {
@@ -1078,7 +1113,8 @@ void AverageRepeatedBoundaryRadialNormalWrites(vtkUnstructuredGrid* volume, cons
   volumeVariables.reserve(variableArrayNames.size());
   for (const std::string& arrayName : variableArrayNames)
   {
-    vtkDoubleArray* arr = vtkDoubleArray::SafeDownCast(volume->GetPointData()->GetArray(arrayName.c_str()));
+    vtkDoubleArray* arr =
+      vtkDoubleArray::SafeDownCast(volume->GetPointData()->GetArray(arrayName.c_str()));
     if (arr && arr->GetNumberOfComponents() == 1 &&
       arr->GetNumberOfTuples() == volume->GetNumberOfPoints())
     {
@@ -1172,7 +1208,8 @@ void AddBoundaryVolumeFieldArraysToSide(vtkPolyData* side, const char* radialArr
 }
 
 /** Sub-mesh containing only the listed cell ids (e.g. one EndpointIndex bucket). */
-void BuildPolyDataWithCellIds(vtkPolyData* inMesh, const std::vector<vtkIdType>& keepCells, vtkPolyData* out)
+void BuildPolyDataWithCellIds(
+  vtkPolyData* inMesh, const std::vector<vtkIdType>& keepCells, vtkPolyData* out)
 {
   out->Initialize();
   if (!inMesh || keepCells.empty())
@@ -1332,8 +1369,10 @@ void CollectSurfacePiecesByThresholdRangeConnectivity(vtkPolyData* surface, cons
     return;
   }
 
-  vtkDataArray* arr = vtkDataArray::SafeDownCast(surface->GetPointData()->GetAbstractArray(arrayName));
-  if (!arr || arr->GetNumberOfTuples() != surface->GetNumberOfPoints() || arr->GetNumberOfComponents() < 1)
+  vtkDataArray* arr =
+    vtkDataArray::SafeDownCast(surface->GetPointData()->GetAbstractArray(arrayName));
+  if (!arr || arr->GetNumberOfTuples() != surface->GetNumberOfPoints() ||
+    arr->GetNumberOfComponents() < 1)
   {
     return;
   }
@@ -1433,8 +1472,8 @@ void CollectSurfacePiecesByThresholdRangeConnectivity(vtkPolyData* surface, cons
   }
 }
 
-/** Build side patches: one merged region for first component <= 0 (any corner; vtkThreshold BETWEEN),
- * then one patch per connected region where the first component >= 1 (any corner). */
+/** Build side patches: one merged region for first component <= 0 (any corner; vtkThreshold
+ * BETWEEN), then one patch per connected region where the first component >= 1 (any corner). */
 void BuildSidePiecesSignThreshold(vtkPolyData* surface, const char* arrayName,
   std::vector<vtkSmartPointer<vtkPolyData>>* sidePieces)
 {
@@ -1461,8 +1500,8 @@ void BuildSidePiecesSignThreshold(vtkPolyData* surface, const char* arrayName,
   }
 }
 
-void CollectCuspConnectedSurfacePieces(vtkPolyData* surface, double featureAngle,
-  std::vector<vtkSmartPointer<vtkPolyData>>* outPieces)
+void CollectCuspConnectedSurfacePieces(
+  vtkPolyData* surface, double featureAngle, std::vector<vtkSmartPointer<vtkPolyData>>* outPieces)
 {
   outPieces->clear();
   if (!surface || surface->GetNumberOfCells() == 0)
@@ -1710,7 +1749,7 @@ std::string ResolveNodeSetBlockName(const std::vector<std::string>& customNames,
   return ResolveBlockName(customNames, nodeNameIndex, fallback);
 }
 
-void BuildIossAssembly(vtkPartitionedDataSetCollection* coll, bool hasTet,
+void BuildIossAssembly(vtkPartitionedDataSetCollection* coll, bool hasVolume,
   unsigned int nSideNodePairs, const std::vector<std::string>& blockNames)
 {
   vtkNew<vtkDataAssembly> rootAsm;
@@ -1721,13 +1760,14 @@ void BuildIossAssembly(vtkPartitionedDataSetCollection* coll, bool hasTet,
   const int nodeSetsNode = rootAsm->AddNode("node_sets");
 
   unsigned int dsCursor = 0;
-  const unsigned int customSideOffset = hasTet ? 1u : 0u;
+  const unsigned int customSideOffset = hasVolume ? 1u : 0u;
 
-  if (hasTet)
+  if (hasVolume)
   {
-    const std::string elemName = ResolveBlockName(blockNames, dsCursor, "tetrahedra");
-    const int leaf =
-      rootAsm->AddNode(vtkDataAssembly::MakeValidNodeName(elemName.c_str()).c_str(), elemBlocksNode);
+    auto*             metadata = coll->GetMetaData(dsCursor);
+    const std::string elemName = metadata->Get(vtkCompositeDataSet::NAME());
+    const int         leaf     = rootAsm->AddNode(
+      vtkDataAssembly::MakeValidNodeName(elemName.c_str()).c_str(), elemBlocksNode);
     rootAsm->SetAttribute(leaf, "label", elemName.c_str());
     rootAsm->AddDataSetIndex(leaf, dsCursor++);
   }
@@ -1738,8 +1778,8 @@ void BuildIossAssembly(vtkPartitionedDataSetCollection* coll, bool hasTet,
       ResolveBlockName(blockNames, customSideOffset + i, "side" + std::to_string(i));
     const std::string nodeName =
       ResolveNodeSetBlockName(blockNames, customSideOffset, nSideNodePairs, i, sideName);
-    const int leafN = rootAsm->AddNode(
-      vtkDataAssembly::MakeValidNodeName(nodeName.c_str()).c_str(), nodeSetsNode);
+    const int leafN =
+      rootAsm->AddNode(vtkDataAssembly::MakeValidNodeName(nodeName.c_str()).c_str(), nodeSetsNode);
     rootAsm->SetAttribute(leafN, "label", nodeName.c_str());
     rootAsm->AddDataSetIndex(leafN, dsCursor++);
   }
@@ -1747,8 +1787,8 @@ void BuildIossAssembly(vtkPartitionedDataSetCollection* coll, bool hasTet,
   {
     const std::string sideName =
       ResolveBlockName(blockNames, customSideOffset + i, "side" + std::to_string(i));
-    const int leafS = rootAsm->AddNode(
-      vtkDataAssembly::MakeValidNodeName(sideName.c_str()).c_str(), sideSetsNode);
+    const int leafS =
+      rootAsm->AddNode(vtkDataAssembly::MakeValidNodeName(sideName.c_str()).c_str(), sideSetsNode);
     rootAsm->SetAttribute(leafS, "label", sideName.c_str());
     rootAsm->AddDataSetIndex(leafS, dsCursor++);
   }
@@ -1784,19 +1824,20 @@ void vtkSHYXDataSetToPartitionedCollection::PrintSelf(ostream& os, vtkIndent ind
   os << indent << "PartitionPointArrayName: "
      << (this->PartitionPointArrayName ? this->PartitionPointArrayName : "(null)") << "\n";
   os << indent << "SortByArea: " << this->SortByArea << "\n";
+  os << indent << "RequireExodusCompatibility: " << this->RequireExodusCompatibility << "\n";
   os << indent << "ComputeBoundaryRadialValue: " << this->ComputeBoundaryRadialValue << "\n";
-  os << indent << "BoundaryRadialNormalFalloffFactor: "
-     << this->BoundaryRadialNormalFalloffFactor << "\n";
-  os << indent << "BoundaryVariables: "
-     << (this->BoundaryVariables ? this->BoundaryVariables : "(null)") << "\n";
+  os << indent << "BoundaryRadialNormalFalloffFactor: " << this->BoundaryRadialNormalFalloffFactor
+     << "\n";
+  os << indent
+     << "BoundaryVariables: " << (this->BoundaryVariables ? this->BoundaryVariables : "(null)")
+     << "\n";
   os << indent << "BoundaryWriteNormals: "
      << (this->BoundaryWriteNormals ? this->BoundaryWriteNormals : "(null)") << "\n";
   os << indent << "BlockNames: " << (this->BlockNames ? this->BlockNames : "(null)") << "\n";
 }
 
 //------------------------------------------------------------------------------
-int vtkSHYXDataSetToPartitionedCollection::FillInputPortInformation(
-  int port, vtkInformation* info)
+int vtkSHYXDataSetToPartitionedCollection::FillInputPortInformation(int port, vtkInformation* info)
 {
   if (port == 0)
   {
@@ -1807,8 +1848,7 @@ int vtkSHYXDataSetToPartitionedCollection::FillInputPortInformation(
 }
 
 //------------------------------------------------------------------------------
-int vtkSHYXDataSetToPartitionedCollection::FillOutputPortInformation(
-  int port, vtkInformation* info)
+int vtkSHYXDataSetToPartitionedCollection::FillOutputPortInformation(int port, vtkInformation* info)
 {
   if (port == 0)
   {
@@ -1841,6 +1881,7 @@ int vtkSHYXDataSetToPartitionedCollection::RequestData(vtkInformation* vtkNotUse
   unsigned int blockIndex = 0;
   int nextEntityId = 1;
   vtkSmartPointer<vtkUnstructuredGrid> volumeGridForIoss;
+  bool                                    exodusCompatible = true;
   const std::vector<std::string> customBlockNames = ParseBlockNames(this->BlockNames);
   const std::vector<std::vector<double>> boundaryVariables =
     ParseLineDoubleMatrix(this->BoundaryVariables);
@@ -1888,8 +1929,42 @@ int vtkSHYXDataSetToPartitionedCollection::RequestData(vtkInformation* vtkNotUse
       vtkUnstructuredGrid* volOut = exVol->GetOutput();
       if (volOut && volOut->GetNumberOfCells() > 0)
       {
-        volumeGridForIoss = vtkSmartPointer<vtkUnstructuredGrid>::New();
-        volumeGridForIoss->DeepCopy(volOut);
+        volumeGridForIoss = NormalizeVoxels(volOut);
+        volumeGridForIoss->GetCellData()->RemoveArray("element_side");
+        std::set<int> unsupportedTypes;
+        for (vtkIdType i = 0; i < volumeGridForIoss->GetNumberOfCells(); ++i)
+        {
+          const int cellType = volumeGridForIoss->GetCellType(i);
+          if (!ExodusTopology(cellType))
+          {
+            unsupportedTypes.insert(cellType);
+          }
+        }
+        exodusCompatible = unsupportedTypes.empty();
+        if (!exodusCompatible)
+        {
+          std::ostringstream types;
+          for (int cellType : unsupportedTypes)
+          {
+            types << " " << vtkCellTypes::GetClassNameFromTypeId(cellType) << " (" << cellType
+                  << ")";
+          }
+          const std::string message = "Volume cell types" + types.str() +
+            " have no supported vtkIOSSWriter Exodus topology. Convert them to "
+            "tet/hex/wedge/pyramid, "
+            "or turn Require Exodus Compatibility off only for a downstream tool supporting these "
+            "cells (such as the OpenFOAM exporter).";
+          if (this->RequireExodusCompatibility)
+          {
+            output->Initialize();
+            vtkErrorMacro(<< message);
+            return 0;
+          }
+          vtkWarningMacro(
+            << message
+            << " Cells are retained, but element_side is omitted and "
+               "SHYXExodusCompatible is 0; this collection must not be exported to Exodus.");
+        }
         SetContiguousGlobalIds(volumeGridForIoss);
 
         vtkNew<vtkDataSetSurfaceFilter> surf;
@@ -1898,7 +1973,19 @@ int vtkSHYXDataSetToPartitionedCollection::RequestData(vtkInformation* vtkNotUse
         surf->PassThroughPointIdsOn();
         surf->Update();
         surfaceWork->DeepCopy(surf->GetOutput());
-        PrepareVolumeBoundarySurfaceForIoss(volumeGridForIoss, surfaceWork.GetPointer());
+        // Never propagate a stale side array from the volume or fabricate a fallback side 1.
+        surfaceWork->GetCellData()->RemoveArray("element_side");
+        if (exodusCompatible)
+        {
+          std::string error;
+          if (!PrepareVolumeBoundarySurfaceForIoss(
+                volumeGridForIoss, surfaceWork.GetPointer(), error))
+          {
+            output->Initialize();
+            vtkErrorMacro(<< error);
+            return 0;
+          }
+        }
 
         const char* defaultVolName = "volume";
         if (anyTet && !anyHex && !anyOtherVol)
@@ -1909,7 +1996,8 @@ int vtkSHYXDataSetToPartitionedCollection::RequestData(vtkInformation* vtkNotUse
         {
           defaultVolName = "hexahedra";
         }
-        const std::string volumeName = ResolveBlockName(customBlockNames, blockIndex, defaultVolName);
+        const std::string volumeName =
+          ResolveBlockName(customBlockNames, blockIndex, defaultVolName);
         AppendPdcBlock(result, blockIndex, volumeGridForIoss, volumeName.c_str(), nextEntityId++);
       }
     }
@@ -1935,7 +2023,8 @@ int vtkSHYXDataSetToPartitionedCollection::RequestData(vtkInformation* vtkNotUse
     if (!partArr || partArr->GetNumberOfTuples() != surfaceWork->GetNumberOfPoints() ||
       partArr->GetNumberOfComponents() < 1)
     {
-      vtkWarningMacro(<< "Point data array \"" << partName << "\" is missing, not numeric, or has length "
+      vtkWarningMacro(<< "Point data array \"" << partName
+                      << "\" is missing, not numeric, or has length "
                       << (partArr ? partArr->GetNumberOfTuples() : static_cast<vtkIdType>(-1))
                       << " != number of points " << surfaceWork->GetNumberOfPoints()
                       << ". Using feature-angle / connectivity split instead.");
@@ -1947,8 +2036,8 @@ int vtkSHYXDataSetToPartitionedCollection::RequestData(vtkInformation* vtkNotUse
     BuildSidePiecesSignThreshold(surfaceWork.GetPointer(), partName, &sidePieces);
     if (sidePieces.empty())
     {
-      vtkWarningMacro(<< "Split threshold (<=" << kPartitionLeZeroInclusive << " merged, >="
-                      << kPartitionGeOneInclusive
+      vtkWarningMacro(<< "Split threshold (<=" << kPartitionLeZeroInclusive
+                      << " merged, >=" << kPartitionGeOneInclusive
                       << " connectivity) produced no patches; using "
                          "feature-angle / connectivity split instead.");
       CollectCuspConnectedSurfacePieces(surfaceWork.GetPointer(), this->FeatureAngle, &sidePieces);
@@ -2072,12 +2161,17 @@ int vtkSHYXDataSetToPartitionedCollection::RequestData(vtkInformation* vtkNotUse
   }
   for (unsigned int i = 0; i < nPairs; ++i)
   {
-    const std::string sideName = ResolveBlockName(
-      customBlockNames, customSideOffset + i, "side" + std::to_string(i));
+    const std::string sideName =
+      ResolveBlockName(customBlockNames, customSideOffset + i, "side" + std::to_string(i));
     AppendPdcBlock(result, blockIndex, preparedSides[i], sideName.c_str(), nextEntityId++);
   }
 
   BuildIossAssembly(result, volumeGridForIoss != nullptr, nPairs, customBlockNames);
+
+  vtkNew<vtkIntArray> compatible;
+  compatible->SetName("SHYXExodusCompatible");
+  compatible->InsertNextValue(exodusCompatible ? 1 : 0);
+  result->GetFieldData()->AddArray(compatible);
 
   output->ShallowCopy(result);
 

@@ -11,6 +11,7 @@
  *
  * Output is a closed triangle mesh. Field arrays document the fitted result: OBB.Center,
  * OBB.HalfLengths, OBB.Axis0..2, OBB.Volume, and OBB.IsAxisAlignedFallback (1 for AABB / fallback).
+ * These arrays describe the raw fit and are not updated after the interactive mesh transform.
  *
  * Position / Rotation / Scale match ParaView Interactive Box (vtkPVTransform). When OBB field
  * data is present, the mesh transform is M(current)*M(baseline)^{-1} so the 3D box widget can

@@ -105,9 +105,10 @@
                             default_values="1.5">
         <DoubleRangeDomain name="range" min="0"/>
         <Documentation>
-          Invalidation radius is scale * distanceToBoundary + const, in the same
-          physical units as the image spacing. Larger scale keeps the backbone and
-          drops short branches. 1.5 keeps side branches; 4 to 10 keeps mostly the trunk.
+          Invalidation radius is scale * distanceToBoundary + const. Scale is dimensionless;
+          distanceToBoundary, const and the resulting radius use image physical units.
+          Larger scale invalidates a wider neighborhood and can suppress short branches;
+          the result depends on the geometry.
         </Documentation>
       </DoubleVectorProperty>
 

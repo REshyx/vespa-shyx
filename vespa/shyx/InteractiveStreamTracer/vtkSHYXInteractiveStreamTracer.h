@@ -6,8 +6,8 @@
  * is built from properties instead of a second pipeline input, so a 3D widget can drive it
  * directly:
  *
- *  - SeedShape 0 Line:     LinePoint1 / LinePoint2, LineResolution samples.
- *  - SeedShape 1 Sphere:   SphereCenter / SphereRadius surface samples.
+ *  - SeedShape 0 Line:     LinePoint1 / LinePoint2, LineResolution + 1 samples.
+ *  - SeedShape 1 Sphere:   SphereCenter / SphereRadius, surface or interior samples (interior by default).
  *  - SeedShape 2 Rectangle: RectangleCenter / RectangleNormal / RectangleWidth / RectangleHeight.
  *
  * Snap flags (LineSnapPoint1, LineSnapPoint2, SphereSnapCenter, RectangleSnapCenter) move the
@@ -96,7 +96,7 @@ public:
   /**
    * Sphere seed. For SphereSurface the tessellation is
    * ThetaResolution (longitude / around the axis) x PhiResolution (latitude pole to pole);
-   * VTK produces (ThetaResolution) * (PhiResolution - 2) + 2 vertices, so 32 x 24 is 722 points.
+   * VTK produces (ThetaResolution) * (PhiResolution - 2) + 2 vertices, so 32 x 24 is 706 points.
    * For SphereInterior only the center and radius matter; the count comes from
    * SphereInteriorPointCount.
    */

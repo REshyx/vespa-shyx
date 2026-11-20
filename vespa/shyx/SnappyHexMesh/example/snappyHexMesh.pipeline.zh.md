@@ -40,7 +40,7 @@ snappy **可以**吃两端开口的管壁：体积不是 STL 自己围出来的�
 
 `refinementRegions` 的 `mode inside` / `outside` 需要能判内外的 **封闭** searchable 表面。开口 STL 做不了可靠的体内/体外加密。官方 `leakLevel` / `blockLevel` 是漏检和堵窄缝，默认常关。
 
-本滤镜头文件写 “closed surface” 是血管 lumens 的推荐用法，不是 OpenFOAM 的硬限制。
+血管管腔通常使用封闭表面；这是该工作流的推荐输入条件，OpenFOAM 的表面 patch 也可使用开口面。
 
 ---
 

@@ -1,5 +1,7 @@
 # AutoStreamline
 
+参数名按 C++ / Server Manager（SM）键列出。Python 点属性名由 XML label 生成，可能与这些键不同；按键访问可用 `proxy.SetPropertyWithName("SM键", value)` 和 `proxy.GetPropertyValue("SM键")`。
+
 ## 目的
 
 单端口体数据自动生成流线：抽表面 → 涡核 → 近壁距离剔除 → MaskPoints 降采样 → StreamTracer。
@@ -23,6 +25,8 @@
 | 3 | Uniform Spatial (Bounds) | AABB 内随机打点再找近邻（默认；空盒多时点数偏少） |
 | 4 | Uniform Spatial (Surface) | 按表面积采样（需面单元；涡核点云通常不适用） |
 | 5 | Uniform Spatial (Volume) | 按体积采样（需体单元；涡核点云通常不适用） |
+
+`RandomSeed` 直接转发给 `vtkMaskPoints`。本机配套 VTK 的模式 3–5 使用它初始化随机数生成器；模式 0–2 仍使用其它随机状态，不能仅靠固定该属性保证重复 Apply 得到同一子集。
 
 ## 端口
 

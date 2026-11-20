@@ -1,6 +1,6 @@
 # PulseGlyphRepresentation — Pulse Glyphs
 
-Display 下拉 **`Pulse Glyphs`**。不要 `PulseGlyphRepresentation()`。Python：`GetDisplayProperties().Representation = 'Pulse Glyphs'`，属性用 **`PG_*`**（如 `disp.PG_Animate`、`PG_OverallScale`）以及继承的 `PulseGlyph_GlyphType` / LOD。
+Display 下拉 **`Pulse Glyphs`**。不要 `PulseGlyphRepresentation()`。Python：`GetDisplayProperties().Representation = 'Pulse Glyphs'`，参数表使用 Display 的 **SM exposed 键** `PG_*`（以及继承的 `PulseGlyph_GlyphType` / LOD）。Python 按 SM 键写入，例如 `disp.SetPropertyWithName('PG_Animate', 1)`；读取用 `disp.GetPropertyValue('PG_Animate')`。这些 exposed 键也可直接写成 Python 点属性，例如 `disp.PG_Animate = 1`。
 
 ## 示意图
 
@@ -14,7 +14,7 @@ Display 下拉 **`Pulse Glyphs`**。不要 `PulseGlyphRepresentation()`。Python
 ### 工作原理与算法
 动态表现的底层逻辑基于一套相位包络 (Phase Envelope) 算法：
 1. **动画驱动器**: 借助 `ParaViewPlugin/Representations/pqPulseGlyphAnimationManager` 统筹管理，当视图中包含开启了 `PG_Animate` 的脉冲图元时，管理器将连续触发视图重绘 (`view->render()`)，以生成连续的动画帧。
-2. **混合相位计算 (Mix Value)**: 读取 `PG_AnimationCoordinateArray`（找不到则用到原点的点半径）× `PG_IntegrationScale`，再加 **renderFrame × PG_TimeScale**（不是墙钟时间）。
+2. **混合相位计算 (Mix Value)**: 读取 `PG_AnimationCoordinateArray`（找不到则用到原点的点半径）× `PG_IntegrationScale`。默认 `PG_Shuffle=0` 时再加自表示创建以来的**墙钟秒数 × PG_TimeScale**；仅 `PG_Shuffle=1` 且启用动画时改用 **renderFrame × PG_TimeScale**。
 3. **包络函数 (Envelope)**: 相位小数部分经 `PG_Trunc` 钳制到 `[0, 1]`，再 `1.0 - pow(clamped, PG_Pow)`。
 4. **变换映射**:
    - **缩放**: 受 `PG_PulseAffectsScale` 门控；可叠加 `PG_ExtraScaleArray`。
@@ -24,7 +24,7 @@ Display 下拉 **`Pulse Glyphs`**。不要 `PulseGlyphRepresentation()`。Python
 
 ## 2. 参数列表及其效果和含义 🎛️
 
-Python 用 Display 上的 **exposed 名**（`disp.PG_*`）。XML 内部属性名不同（如 `PulseOverallScale` → `PG_OverallScale`）。默认值与同目录 `PulseGlyphRepresentation.xml` 一致：
+下表列 Display 的 **SM exposed 键**（用 `disp.SetPropertyWithName` / `GetPropertyValue` 访问）。XML 内部属性名不同（如 `PulseOverallScale` → `PG_OverallScale`）。默认值与同目录 `PulseGlyphRepresentation.xml` 一致：
 
 | 参数名称 | 类型 | 默认 | 含义与效果 |
 | :--- | :---: | :---: | :--- |
@@ -37,7 +37,7 @@ Python 用 Display 上的 **exposed 名**（`disp.PG_*`）。XML 内部属性名
 | **PG_AnimationCoordinateArray** | `string` | `IntegrationTime` | **相位源数组**。找不到则用到原点的点半径。 |
 | **PG_ExtraScaleArray** | `string` | `None` | **附加缩放数组**。其幅值可叠加到包络项。 |
 | **PG_ArrayAffectScale** | `bool` | 1 | **附加缩放使能**。是否让 `PG_ExtraScaleArray` 参与缩放。 |
-| **PG_ArrayAffectScaleRatio** | `double` | 1 | **附加缩放比率**。数组幅值乘到包络项之前的权重。 |
+| **PG_ArrayAffectScaleRatio** | `double` | 1 | **附加缩放比率**。数组幅值乘以该权重后加到包络项上，最终为 `OverallScale × (包络 + 数组幅值 × ratio)`。 |
 | **PG_PulseAffectsScale** | `bool` | 1 | **缩放脉动使能**。时间脉冲包络是否作用于尺寸。 |
 | **PG_PulseAffectsRotation** | `bool` | 0 | **旋转脉动使能**。时间脉冲包络是否作用于姿态。 |
 | **PG_Shuffle** | `bool` | 0 | **随机离散模式**。用 `std::minstd_rand`（种子来自 mixValue）打破同步脉动。 |

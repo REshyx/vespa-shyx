@@ -27,8 +27,8 @@ class vtkStaticCellLocator;
 
 /**
  * Per-view interactive sphere used to select cells whose vertices fall inside the ball.
- * Toggle via title-bar action: snap to nearest vertex at view center, radius ~30% of viewport
- * short edge (as diameter). Left-drag moves the center; wheel while hovering scales radius.
+ * Toggle via title-bar action: snap to nearest vertex at view center, radius ~15% of viewport
+ * short edge (diameter ~30%). Left-drag moves the center; wheel while hovering scales radius.
  *
  * Applies to every visible pipeline representation in the view (not only the active node).
  * Composite parents (multiblock / PDC) select every intersecting leaf.

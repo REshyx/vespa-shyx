@@ -84,8 +84,9 @@
                             panel_visibility="advanced">
         <DoubleRangeDomain name="range" min="1e-8" max="1"/>
         <Documentation>
-          Area variation factor controlling convergence precision.
-          Smaller values produce finer skeletons but take longer.
+          Stop when the absolute surface-area change in one contraction iteration,
+          divided by the original input area, is below this value (or Max Iterations
+          is reached). Smaller values require a smaller area change before stopping.
         </Documentation>
       </DoubleVectorProperty>
 
@@ -110,8 +111,8 @@
                          panel_visibility="advanced">
         <BooleanDomain name="bool"/>
         <Documentation>
-          If ON, a medial centering step is applied to improve skeleton quality.
-          This produces better results but takes more time.
+          If ON, contraction includes attraction toward an approximation of the input
+          mesh medial axis. This adds computation and does not guarantee an exact medial axis.
         </Documentation>
       </IntVectorProperty>
 

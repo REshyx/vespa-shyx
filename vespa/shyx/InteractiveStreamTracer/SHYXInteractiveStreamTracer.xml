@@ -7,14 +7,15 @@
         short_help="Interactive StreamTracer with line / sphere / rectangle seed shapes and surface-vertex snapping onto the Input or a picked node."
         long_help="One flow-field input plus an optional snap-target input. SeedShape selects the seed
         geometry built inside the filter:
-        Line (two endpoints, N samples, each endpoint can snap to the nearest snap-surface vertex),
-        Sphere (center + radius, center can snap), or Rectangle (plane; center / normal / size,
-        center can snap and the two edge points translate with it). Snapping targets every vertex of
+        Line (two endpoints, LineResolution + 1 samples, each endpoint can snap to the nearest snap-surface vertex),
+        Sphere (center + radius, surface or interior samples, center can snap), or Rectangle (plane;
+        center / normal / width / height, only the center snaps). Snapping targets every vertex of
         the snap surface: the node picked in Snap target when one is connected, otherwise the Input
         surface. A volume dataset is converted with vtkDataSetSurfaceFilter, so vessel wall and stent
         surface vertices are both candidates when they live in the picked dataset. The interactive
-        3D widget writes these properties: line endpoints, sphere center/radius (middle-button drag
-        scales the radius), and rectangle origin/edges. Output port 0 is streamlines; port 1 is the
+        3D widget writes these properties: line endpoints, sphere center/radius (left-drag moves the
+        ball; the panel or right-drag changes radius), and rectangle center/normal/width/height.
+        Output port 0 is streamlines; port 1 is the
         seed geometry. Rectangle port 1 can be added to SHYX Selection Append Patches (Add from
         pipeline) as a patch geometry, or fed to the PDC / OpenFOAM patch path."/>
 

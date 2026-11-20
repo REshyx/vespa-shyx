@@ -36,7 +36,7 @@ public:
   //@{
   /**
    * Get / Set the Alpha property,
-   * controlling the maximum circumcenter of the faces in the resulting mesh.
+   * controlling the detail scale passed to CGAL alpha_wrap_3.
    * A smaller Alpha means a better penetration into concave parts of the mesh.
    **/
   vtkGetMacro(Alpha, double);

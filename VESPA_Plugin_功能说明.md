@@ -6,6 +6,8 @@
 
 ---
 
+Python 调用需区分 **XML/Server Manager 标识**与 Python 名称：构造器和点属性通常按 `label` 清洗生成，不能直接假定等于 XML `name`。对已取得的 proxy，可用 `SetPropertyWithName('SM键', value)` / `GetPropertyValue('SM键')`；Display 的 exposed 属性是例外：`disp.PG_Animate`、`disp.AS_TimeScale` 等暴露名本身可作为 Python 点属性。
+
 ## 构建与可选组件
 
 | CMake 选项 | 作用 |
@@ -30,6 +32,7 @@
 | 名称（界面标签） | 说明 |
 |------------------|------|
 | **CGAL Point Cloud Reader** | 读取 `.las`、`.off`、`.ply`、`.xyz` 点云。 |
+| **SHYX OpenFOAM eMesh Reader** | 读取 ASCII `.eMesh` / `.extendedFeatureEdgeMesh`；File → Open 或 Sources → SHYX。 |
 | **SHYX Camera Adjust** | 相机预设表（`vtkSHYXCameraAdjust`，`SHYXCameraAdjust.xml`）。预设保存在节点自己的属性里，不占用全局视图相机；见下文「SHYX Camera Adjust」。 |
 
 ### 滤镜（`filters`，按菜单分类）
@@ -75,16 +78,17 @@
 | SHYX Selection Append Patches | 选区 / 管线 / box·sphere 抽出为 PDC patch |
 | SHYX Delete Selected Cells / Extract Selection / Flip Selected Cells Winding | Extract 按选区输出 PolyData 或 UnstructuredGrid，不强制 UG；Delete/Extract 均可 Invert Selection。三维视图里按 **Delete** 键会新建 Delete 并 Apply |
 | SHYX Selection: Fill, Alpha Wrap, Union | CGAL ≥ 5.5；Alpha/Offset 默认 0 = 选区 AABB 最长边 10% |
+| SHYX Mesh Simplification | CGAL 表面简化 |
 | SHYX Minimum OBB | |
 | SHYX Enhanced Ruler | |
 | SHYX Skeleton Extraction | **Vascular** |
 | SHYX Vessel End Clipper | **Vascular** |
+| SHYX Vessel Smoothing | **Vascular** |
 | SHYX Selection Plane Clipper | **Vascular** |
 | SHYX Surface to Volume Mesh | CGAL Mesh_3 |
 | SHYX TetGen / TetGen Mesh Optimize | **TetGen** 在 Vascular |
 | SHYX SnappyHexMesh | 需 `VESPA_USE_SNAPPYHEXMESH`；**Filters → SHYX**；PDC 分块当 STL；网格后可按块写 `0/shyx_BoundaryVariableN` |
 | SHYX Extended Feature Edge Mesh | 需 `VESPA_USE_SNAPPYHEXMESH`；OpenFOAM `extendedFeatureEdgeMesh` 分类特征边/点；接到 SnappyHexMesh Feature edges |
-| SHYX OpenFOAM eMesh Reader | **File → Open** / Sources；读 `.eMesh` 与 `extendedFeatureEdgeMesh` ASCII（不支持 gzip）；不依赖 OpenFOAM |
 | SHYX Tet Mesh Region Partition | |
 | SHYX DataSet To Partitioned Collection | **Vascular** |
 | SHYX Partitioned Collection Boundary Assignment | **Vascular** |
@@ -103,12 +107,12 @@
 | SHYX Vortex Criteria / FTLE / Clebsch Map | Clebsch 可选 MKL |
 | SHYX Vector Field Topology | 包装上游 VTK |
 | SHYX Auto Streamline / Bidirectional Streamline Merge | |
-| SHYX Interactive Stream Tracer | Line / Sphere / Rectangle（平面）可交互种子；释放时吸附表面顶点（Snap target 下拉可选其它节点的表面，默认父节点）；球中键调半径 |
+| SHYX Interactive Stream Tracer | Line / Sphere / Rectangle（平面）可交互种子；释放时吸附表面顶点（Snap target 下拉可选其它节点的表面，默认父节点）；球在面板或右键拖动调半径 |
 | SHYX Image Morphology | 纯 VTK；`vtkImageData` 形态学（胀/蚀/开闭/形态学梯度/顶帽/击中）；勿与 Gradient Magnitude、Median 混淆 |
 | SHYX Image AntiAlias | 需 `VESPA_USE_VMTK`；用 VMTK 自带 ITK 的 Whitaker 抗锯齿消体素台阶；输出 float level set，Contour 0 |
 | SHYX Image TEASAR Centerlines | 纯 VTK；从 `vtkImageData` 提中心线折线（TEASAR），不是 VMTK 表面中心线 |
 
-**Filters → Vascular**（工具条顺序）：Skeleton Extraction → Vessel End Clipper → Selection Plane Clipper → Remesh With Endpoint → TetGen → DataSet To Partitioned Collection → Boundary Assignment。
+**Filters → Vascular**（工具条顺序）：Skeleton Extraction → Vessel End Clipper → Vessel Smoothing → Selection Plane Clipper → Remesh With Endpoint → TetGen → DataSet To Partitioned Collection → Boundary Assignment。
 
 上游 VESPA 只作保留、SHYX 一般为升级版，见 [`vespa/INVENTORY.md`](vespa/INVENTORY.md) 末节。
 
@@ -122,6 +126,7 @@
 | **Animated Streamline**（`AnimatedStreamlineRepresentation`） | 基于 `SurfaceRepresentation` 的流线类网格 GPU 动画表示。 |
 | **Point Label**（`PointLabelRepresentation`） | 表面表示上叠加点数据文本标签。 |
 | **Hologram**（`HologramRepresentation`） | 三角线框 + 菲涅尔鬼面 + 模型坐标流动（跟着物体变换）。体网格拆成全部面（含内部）。 |
+| **Graph**（`SHYXGraphRepresentation`） | 顶点圆盘、线、面、体及其标签；Display 与助手参数/当前值查询均已接入。 |
 
 视图工具：球选（Sphere Selection）、多边形选区（Polygon Selection：左键加点、右键撤销上一点、双击闭合；在标题栏按钮上右键可勾选 Select through，默认只选可见表面 cell，勾选后沿视线把挡住的 cell 也选上）、按属性扩张选区（Grow Selection With Similar）、近距断口选区（Proximity Gap Selection，按 ε 选不连通但邻近的接触带）为客户端 Qt，无独立 VTK 模块。复合数据（如 PDC 的 `Part_1`）在 3D 视图右键菜单中有 **Select Block**，会先清除当前选择再选中该 block 的全部 cell。有点或 cell 选择时右键还有 **Select Connected**（选中当前连通的点/线/面/体）、**Delete Selected Cells**（与快捷键 **Delete** 相同：新建 SHYX Delete Selected Cells 并 Apply）、有 cell 选择时还有 **Invert Selection**（反选）、**Select Similar → By Normal**（按法向一次 Grow 完，与标题栏 Grow 共用二面角阈值）和 **Fill Interior**（把被当前选区完全围住的未选面补进选择）。在 3D 视图里**按住 ` 键（中文布局的 · 键）**约 200 ms 就会在光标处弹出**快捷滤镜轮盘**，不需要移动鼠标即可出现：**鼠标移到某个扇区上松开 ` 键就直接执行**（不必再左键点击；左键点击同样可用），在中心孔或环外松开则取消；第一格起始边固定在 9 点钟、之后顺时针排列。这一格是 **Last recent**（琥珀色，滤镜名下标 `(last recent)`），显示上次新建的、带 `Input` 的滤镜（从菜单、轮盘或其它地方新建都会更新；若该滤镜也在勾选里则不重复出现）。其余扇区来自勾选列表（默认不勾选；还没有用过滤镜时轮盘只有 **+**）。最后有一个 **+** 扇区，点开后是带搜索框的勾选列表，分 **SHYX** 与 **ParaView / VESPA built-in** 两节，列出当前构建里所有带 `Input` 的滤镜（SHYX 滤镜、ParaView 自带滤镜如 Contour / Clip / Threshold / Extract Surface，以及上游 VESPA）；需要「Delete 选区」就勾 **SHYX Delete Selected Cells**（会用当前选区，等同 Delete 键），需要抽表面就勾 **Extract Surface**（`DataSetSurfaceFilter`）。勾选结果存在 `QSettings`（组 `SHYX/QuickFilterWheel`，键 `items`），下次启动仍在；轮盘的 **+** 扇区始终保留。松开该键、Esc、点中心孔或轮盘外部即取消，不可用的项灰显。不占用 Ctrl，Ctrl+点击 / Ctrl+拖拽、Ctrl+快捷键都照常。**SHYX AI Assistant** 在 **View** 菜单中作为可勾选停靠窗口（OpenAI 兼容；**Run script** 执行代码框）。
 
@@ -164,22 +169,22 @@ Python：`c = SHYXCameraAdjust(CameraNames='Front\nSide')` 后写 `CameraPositio
 
 ### 1. VESPA Advancing Front Surface Reconstruction
 
-**功能**：从无组织点云进行表面重建的贪心算法。基于 CGAL 的 Advancing Front 方法，按“前沿”逐步选择三角形，生成**可定向的流形三角网格**。适用于散乱点云生成封闭曲面。
+**功能**：基于 CGAL Advancing Front 方法从无组织点云选择三角形的重建滤镜。算法不保证生成封闭曲面；封装只装配新重建的 facets，不把输入已有面混入输出；point/field 属性可复制，旧 cell 属性不直接附到新面。
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | **Perimeter** | double | 0.0 | 周长界（Perimeter bound），用于控制边界边长。 |
-| **Radius Ratio Bound** | double | 5.0 | 半径比界。限制新生成三角形的外接圆半径与最短边之比，越大允许越“扁”的三角形。 |
+| **Radius Ratio Bound** | double | 5.0 | 候选三角形与已接表面三角形半径比的筛选阈值（CGAL beta-wedge 外判定），不是四面体的外接球半径/最短边比。 |
 
 ---
 
-### 2. VESPA Alpha Wrapping（可选，CMake 启用 `VESPA_ALPHA_WRAPPING`）
+### 2. VESPA Alpha Wrapping（可选，CGAL ≥ 5.5 时内部 `VESPA_ALPHA_WRAPPING` 打开）
 
 **功能**：从点云或三角面片汤（triangle soup）生成**严格包住输入的 2-流形网格**。输出保证水密、可定向。输入支持点和三角形；不要求输入已是流形。日常管线请用 **SHYX Alpha Wrapping**（Alpha/Offset 为绝对长度，默认按包围盒最长边刷新）。
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| **Use Absolute Thresholds** | bool | false | 为 false 时，Alpha 和 Offset 为包围盒对角线长度的比例；为 true 时为绝对数值。 |
+| **Use Absolute Thresholds** | bool | false | 为 false 时，Alpha 和 Offset 为包围盒对角线长度的百分数（乘值/100）；为 true 时为绝对长度。 |
 | **Alpha** | double | 5.0 | 控制结果网格中面的最大外接圆半径。越小越能进入凹陷区域，细节越多。 |
 | **Offset** | double | 3 | 控制结果相对输入的“膨胀”量。须为正，以保证 2-流形输出。 |
 | **Interpolate attributes**（高级） | bool | true | 是否将点属性插值到结果网格。 |
@@ -260,7 +265,7 @@ Python：`c = SHYXCameraAdjust(CameraNames='Front\nSide')` 后写 `CameraPositio
 
 ---
 
-### 9. VESPA Mesh Smoothing（可选，CMake 启用 `VESPA_MESH_SMOOTHING`）
+### 9. VESPA Mesh Smoothing（可选，需找到 Ceres 且 `USE_CERES=ON`）
 
 **功能**：对三角网格做**几何平滑**。支持两种模式：**Tangential relaxation**（在顶点局部切平面内做面积拉普拉斯平滑）和 **Angle and area smoothing**（均衡相邻边夹角与三角形面积）。边界顶点被约束不移动。
 
@@ -287,11 +292,11 @@ Python：`c = SHYXCameraAdjust(CameraNames='Front\nSide')` 后写 `CameraPositio
 
 ### 11. VESPA PCA Estimate Normals
 
-**功能**：对**无组织点云**用 PCA 估计法向（固定邻域点数或固定半径邻域），并可进行法向定向与删除无法定向的点。
+**功能**：对**无组织点云**按固定邻居数做 PCA 法向估计，并可进行法向定向与删除无法定向的点；当前封装未提供半径邻域模式。
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| **Number of Neighbors** | int | 18 | 计算法向时的邻域点数；在“固定半径”模式下也用于估计平均间距。 |
+| **Number of Neighbors** | int | 18 | PCA 估计法向时使用的邻域点数。 |
 | **Orient Normals** | bool | true | 是否对法向进行定向（如最小生成树定向）。 |
 | **Delete unoriented normals** | bool | true | 是否删除无法定向的法向（及对应点）。 |
 
@@ -374,13 +379,13 @@ Python：`c = SHYXCameraAdjust(CameraNames='Front\nSide')` 后写 `CameraPositio
 
 ### 17. SHYX Density-Based Volume Sampler
 
-**功能**：在**封闭 mesh 围成的体积内**按密度场生成随机采样点。支持体积网格（vtkUnstructuredGrid）或封闭表面网格（vtkPolyData）。采样密度由用户指定的点数据标量数组控制，该数组的值会线性映射到 0–100% 密度。
+**功能**：在输入 AABB 上生成规则笛卡尔候选晶格，保留封闭 mesh 内部点，再按密度概率筛选。支持体网格或封闭表面；随机性控制保留而非移动候选点。标量按全场范围映射到 0–100%；常数数组使用 50%。
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | **Density Array** | string | (Uniform) | 控制采样密度的标量数组；留空则均匀采样。 |
-| **Pre-Sample Count** | int | 100000 | 预采样网格点数，输出为经密度筛选后的内部点。 |
-| **Random Seed** | int | 0 | 随机种子，用于可重复结果。 |
+| **Pre-Sample Count** | int | 100000 | 候选晶格数量目标；三轴取整后实际为 nx×ny×nz，输出再经内部判定与密度筛选。 |
+| **Random Seed** | int | 0 | 控制随机保留；恢复固定晶格顺序并使用线程独立插值，串行/SMP与不同线程数的有序点集一致。 |
 
 ---
 
@@ -429,7 +434,7 @@ Python：`c = SHYXCameraAdjust(CameraNames='Front\nSide')` 后写 `CameraPositio
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| **Facet Angle** | double | 25 | 表面 facet 角度下界（度），越小表面近似越精细。 |
+| **Facet Angle** | double | 25 | 表面 facet 的最小角下限（度）；增大使角度质量要求更严格，不直接代表目标尺寸。 |
 | **Facet Size** | double | 0.15 | 表面 Delaunay 球半径上界。 |
 | **Facet Distance** | double | 0.008 | 表面 circumcenter 与 Delaunay 球心距离上界。 |
 | **Cell Radius-Edge Ratio** | double | 3 | 四面体外接球半径与最短边之比上界，须 > 2。 |
@@ -447,12 +452,12 @@ Python：`c = SHYXCameraAdjust(CameraNames='Front\nSide')` 后写 `CameraPositio
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | **Interior vertices** | enum | Quality (Steiner) | 内部顶点：质量 Steiner（默认）；指定管线节点上的点（表面 + Interior points 下拉，空则仅表面）。后一档强制保表面且不插 Steiner 点。本滤镜不提取骨架。 |
-| **Max Volume** | double | 0 | 四面体体积上界，TetGen 会细化超出的单元。0 表示不限制。仅质量模式。 |
-| **Max Radius-Edge Ratio** | double | 1.8 | 质量网格时的半径-边比上界（TetGen -q）。>0 时须 ≥ 1.2；0 表示不限。仅质量模式。 |
+| **Use max volume / Max Volume** | bool / double | false / 0 | 仅质量模式；只有 `LimitMaxVolume=ON` 且 Max Volume>0 才传 TetGen `-a`。 |
+| **Max Radius-Edge Ratio** | double | 1.8 | 质量网格时的半径-边比上界（TetGen -q）。正值小于 1.2 时回退为 1.8；两项质量限制均为 0 但表面 sizing 开时也用 1.8。仅质量模式。 |
 | **Min Dihedral Angle** | double | 0 | 质量网格时的最小二面角（度）。>0 启用质量网格；0 表示不限。仅质量模式。 |
-| **Preserve Surface** | bool | true | 开启时 TetGen 不在边界上插入 Steiner 点（-Y），保持输入表面不变。与 Use CDT 不兼容。仅质量模式可关；骨架/仅表面模式强制开启。 |
+| **Preserve Surface** | bool | true | 开启时 TetGen 不在边界上插入 Steiner 点（-Y），保持输入表面不变。与 Use CDT 不兼容。仅质量模式可关；指定管线点模式（可不选节点而仅用表面顶点）强制开启。 |
 | **Use CDT** | bool | false | 使用约束 Delaunay 细化（-D）。与 Preserve Surface 不兼容。仅质量模式。 |
-| **CDT Refine Level** | int | 7 | CDT 细化等级 1–7（-D#），仅在 Use CDT 开启时有效。 |
+| **CDT Refine Level** | int | 7 | TetGen `-D#` 方案位掩码（1 段、2 面、4 体内；7 全开），不是单调细化等级；质量模式下 Use CDT 开且 Preserve Surface 关才生效。 |
 | **Check Mesh** | bool | false | 是否检查最终网格一致性（-C）。 |
 | **Epsilon** | double | 1e-8 | 共面检测容差（-T）。 |
 
@@ -460,7 +465,7 @@ Python：`c = SHYXCameraAdjust(CameraNames='Front\nSide')` 后写 `CameraPositio
 
 ### 21. SHYX Surface Tip Extractor
 
-**功能**：识别多边形表面上的**尖端/尖锐点**。对每个顶点，计算其与搜索半径内测地连通邻域质心之间的距离，结果存入点数据数组 **TipScore**。
+**功能**：识别多边形表面上的**尖端/尖锐点**。对每个顶点，计算其与欧氏半径候选中、通过共享单元 BFS 可达邻域的等权点重心之间的距离，结果存入点数据数组 **TipScore**。
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
@@ -494,7 +499,7 @@ Python：`c = SHYXCameraAdjust(CameraNames='Front\nSide')` 后写 `CameraPositio
 
 ### 22b. SHYX Point Cloud Surface SDF
 
-**功能**：对**第一个输入**中的每个点，计算其到**第二个输入**参考曲面的**有符号距离**，写入点数据数组 **SDF**（`float`）。实现为 VTK **`vtkImplicitPolyDataDistance`**（内部对曲面做清理与三角化，使用 **`vtkCellLocator`** 与角加权伪法向定号），**不要求曲面封闭**。与 CGAL 模块中针对**封闭网格**在规则体素上输出 **`vtkImageData`** 的 **`vtkCGALSignedDistanceFunction`** 用途不同。
+**功能**：对**第一个输入**中的每个点，计算其到**第二个输入**参考曲面的距离，写入点数据数组 **SDF**（`float`）。默认 `TakeAbsoluteValue=ON` 输出绝对距离；关闭后由曲面伪法向定号。实现为 VTK **`vtkImplicitPolyDataDistance`**（内部对曲面做清理与三角化，使用 **`vtkCellLocator`** 与角加权伪法向定号），**不要求曲面封闭**。与 CGAL 模块中针对**封闭网格**在规则体素上输出 **`vtkImageData`** 的 **`vtkCGALSignedDistanceFunction`** 用途不同。
 
 **输入**（属性面板标签 / 内部属性名）：
 
@@ -503,7 +508,7 @@ Python：`c = SHYXCameraAdjust(CameraNames='Front\nSide')` 后写 `CameraPositio
 | **Point Cloud** | PointCloud | 点云 `vtkDataSet`（PolyData 或其他；采样全部点）。 |
 | **Reference Surface** | ReferenceSurface | 参考曲面 `vtkDataSet`；非 PolyData 会先抽表面。面片会被三角化。 |
 
-**输出**：与点云同拓扑的 `vtkPolyData`，在点数据上增加（或覆盖）**SDF**。
+**输出**：`vtkPolyData`；PolyData 输入保留其结构，其他数据集只复制全部点与点数组并生成 vertex，不保留原单元拓扑。点数据增加（或覆盖）**SDF**。
 
 **并行**：点循环使用 **`vtkSMPTools::For`**；`vtkImplicitPolyDataDistance` 内部使用线程局部对象，多线程调用 `EvaluateFunction` 安全。
 
@@ -542,7 +547,9 @@ Python：`c = SHYXCameraAdjust(CameraNames='Front\nSide')` 后写 `CameraPositio
 | **Start Time** | double | 0.0 | 积分起始时间。 |
 | **Velocity Array** | string | — | 速度矢量数组名。 |
 | **Integrator Type** | enum | Runge-Kutta 4 | **Runge-Kutta 2** 或 **Runge-Kutta 4**。 |
-| **Advection Mode** | enum | Streamline | **Streamline** 或 **Pathline**。 |
+| **Advection Mode** | enum | Streamline | Streamline 冻结当前帧；Pathline 请求覆盖积分区间的离散时间片，在每个 RK 子步骤做时间插值。限固定几何/拓扑，出界或无效结果为 NaN、FTLEValid=0。 |
+
+**输出**：保留输入 point/cell/field 数组并添加点数组 `FTLE`、`FTLEValid`。Pathline 起点位于两帧之间时，浮点 point/cell 属性插值到 StartTime；标识符、字符串和 field data 保留起点前一帧的值。
 
 ---
 
@@ -604,8 +611,8 @@ Python：`c = SHYXCameraAdjust(CameraNames='Front\nSide')` 后写 `CameraPositio
 | **Delta T** | double | 1.0 | 隐式梯度下降步长。 |
 | **Max Iterations** | int | 20 | 单次外层循环内最大迭代次数（1–500）。 |
 | **Outer Loops** | int | 5 | 外层循环次数（1–10）。 |
-| **Random Seed** | int | 42 | S³ 初值随机种子，利于时间连贯性。 |
-| **Use MKL** | bool | false | 使用 Intel MKL Pardiso 直接法（需 `VESPA_USE_MKL=ON`）；关则用迭代 CG。 |
+| **Random Seed** | int | 42 | S³ 初值由种子与点索引决定，矩阵按固定顺序装配，不依赖 SMP 分块/调度；不同求解器或数学库仍可能有舍入差异。 |
+| **Use MKL** | bool | false | 使用 Intel MKL 直接求解路径（需构建含 MKL）；直接法失败或残差不合格仍回退 CG，关闭时用 CG。 |
 
 ---
 
@@ -626,7 +633,7 @@ Python：`c = SHYXCameraAdjust(CameraNames='Front\nSide')` 后写 `CameraPositio
 
 ### 29. SHYX Disconnected Region Fuse
 
-**功能**：把不连通的片在**最近处**按阈值接上。**Fuse Method**：Average（合点中点）、Snap small to large（小域贴大域）、Construct primitives（不删点；线加一段，面用两侧邻边拆成两个三角形）。勾选 **Fuse Within Input**（默认开）时，一路里的断片按连通域分域。
+**功能**：在阈值范围内连接不连通片；默认按最近距离，Compliance Weight>0 时按距离与顺应性的组合代价选点。**Fuse Method**：Average（合点中点）、Snap small to large（小域贴大域）、Construct primitives（不删点；线加一段，面用两侧邻边拆成两个三角形）。勾选 **Fuse Within Input**（默认开）时，一路里的断片按连通域分域。
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
@@ -662,22 +669,22 @@ Python：`c = SHYXCameraAdjust(CameraNames='Front\nSide')` 后写 `CameraPositio
 
 ### 30. SHYX DataSet To Partitioned Collection（`vtkSHYXDataSetToPartitionedCollection`）
 
-**功能**：将 **`vtkDataSet`** 转为 **`vtkPartitionedDataSetCollection`**，便于配合 **vtkIOSSWriter** 等写出带 **IOSS 装配（assembly）** 的 Exodus/IOSS 结构：四面体体网格块、按**表面点标量符号分区**（或回退：特征角 + 连通域）得到的 **side / node** 集合元数据。
+**功能**：将 **`vtkDataSet`** 转为 **`vtkPartitionedDataSetCollection`**，便于配合 **vtkIOSSWriter** 等写出带 **IOSS 装配（assembly）** 的 Exodus/IOSS 结构：体网格块、按**表面点标量阈值分区**（或回退：特征角 + 连通域）得到的 **side / node** 集合元数据。
 
 **管线概要**：
 
-1. 若输入为 **`vtkUnstructuredGrid` 且含 `VTK_TETRA`**：抽出全部四面体为**单一**体分区，并为其点、单元写入**连续**的 **GlobalIds**（1…N），便于 IOSS 的 `element_blocks` / `tetrahedra`（`object_id = 1` 等约定以插件实现为准）。
-2. 仅对该四面体子网格做 **`vtkDataSetSurfaceFilter`**（而非对整个混合网格），得到边界表面；可传递单元/点 ID，并在边界单元数据上写入 **`element_side`**（体网格全局单元 ID + Exodus 四面体面序号 1…4），供 **side sets** 使用。
-3. 在边界 **`vtkPolyData`** 的 **`vtkPointData`** 上（**Partition Point Array Name**，默认 `EndpointIndex`）：**`vtkThreshold`**（**`THRESHOLD_BETWEEN`**，端点**包含**；**`SetAllScalars(0)`**，即**任意角点**满足区间即可）取首分量 **(-∞, 0]**，**`vtkGeometryFilter` + 连通域 + `vtkAppendPolyData`** 合并为 **1 片**（若有单元）；再 **`vtkThreshold`** 取首分量 **[1, +∞)**（同样任意角点），在该子网格上 **`vtkPolyDataConnectivityFilter`** 拆成 **n 片**；若单元**各角点**均严格在 **(0, 1)** 内则可能**两侧都不进**。输出顺序：**≤0 的合并片**（若有）在前，其后为 **n 个 ≥1 的连通片**，共 **至多 n+1 对** **`node{i}` / `side{i}`**；再经 **Sort By Area**（若开启）作用于**整张列表**。若点数组无效或两步阈后皆空，则回退为整张表面 **`vtkPolyDataNormals`（Feature angle）+ `vtkPolyDataConnectivityFilter`**。表面点 **GlobalIds** 与体网格节点 ID 对齐（有体四面体块时）。
+1. 输入为 `vtkUnstructuredGrid` 时，将三维单元收集为一个体块，再按兼容要求核验拓扑，避免静默丢弃不支持的体单元。点/单元 `GlobalIds` 重编为 1…N。纯四面体元数据名 `tetrahedra`，纯六面体/voxel 为 `hexahedra`，其它为 `volume`，Assembly 使用同一名称。
+2. 对提取的体块做 `vtkDataSetSurfaceFilter`，保留体点/单元 ID 并生成 `element_side`。按 IOSS 拓扑面连接匹配真实 Exodus 面号，支持 tet/hex/wedge/pyramid，voxel 先转 hex。`RequireExodusCompatibility` 默认开：其它体类型明确失败；关闭后保留供其它导出器使用，并省略不可靠的 element_side、写 SHYXExodusCompatible=0。
+3. 在边界 **`vtkPolyData`** 的 **`vtkPointData`** 上（**Partition Point Array Name**，默认 `EndpointIndex`）：**`vtkThreshold`**（**`THRESHOLD_BETWEEN`**，端点**包含**；**`SetAllScalars(0)`**，即**任意角点**满足区间即可）取首分量 **(-∞, 0]**，**`vtkGeometryFilter` + 连通域 + `vtkAppendPolyData`** 合并为 **1 片**（若有单元）；再 **`vtkThreshold`** 取首分量 **[1, +∞)**（同样任意角点），在该子网格上 **`vtkPolyDataConnectivityFilter`** 拆成 **n 片**；若单元**各角点**均严格在 **(0, 1)** 内则可能**两侧都不进**。输出顺序：**≤0 的合并片**（若有）在前，其后为 **n 个 ≥1 的连通片**，共 **至多 n+1 对** **`node_side{i}` / `side{i}`**；再经 **Sort By Area**（若开启）作用于**整张列表**。若点数组无效或两步阈后皆空，则回退为整张表面 **`vtkPolyDataNormals`（Feature angle）+ `vtkPolyDataConnectivityFilter`**。表面点 **GlobalIds** 与体网格节点 ID 对齐（有体块时）。
 
-**非体网格或非四面体输入**：若为 **`vtkPolyData`** 则原样放入集合；否则对整体数据集取表面后再参与上述流程（与 XML 长说明一致）。
+**无体块路径**：`vtkPolyData` 作为表面继续参与阈值/连通分片，并非原样放成一个块；其它非 UG 数据集先取表面。UG 没有受支持体单元时，当前实现不会自动抽取它的二维单元作为回退表面。
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | **Partition Point Array Name** | string | EndpointIndex | 点标量名：驱动「首分量 ≤0 合并 + ≥1 连通拆分」；清空则始终走特征角路径。 |
 | **Feature angle (deg)** | double | 70.0 | 回退路径：`vtkPolyDataNormals` 二面角阈值。**较大**时更多光滑邻域被合并；**较小**时在尖棱/折边处切分更细。 |
 
-**输出**：端口 0 为 **`vtkPartitionedDataSetCollection`**；端口 1 为分 patch 前的整块边界 **`vtkPolyData`**。块元数据会设置 **NAME** 及与 **vtkIOSSReader** 的 **ENTITY_ID** 等兼容字段（以当前实现为准）。**Partitioned block names** 表每行前方的眼睛控制该 block 在当前视图中的显示（与右键 Hide Block 共用表示层 BlockSelectors）；Side / Node 成对联动。
+**输出**：只有端口 0，类型为 **`vtkPartitionedDataSetCollection`**。块顺序为体块（若有）、全部 node sets、全部 side sets；面板顺序为体块、side sets、node sets。默认命名 `side{i}` 与 `node_side{i}`。块元数据会设置 **NAME** 及与 **vtkIOSSReader** 的 **ENTITY_ID** 等兼容字段（以当前实现为准）。**Partitioned block names** 表每行前方的眼睛控制该 block 在当前视图中的显示（与右键 Hide Block 共用表示层 BlockSelectors）；Side / Node 成对联动。
 
 ---
 
@@ -691,8 +698,8 @@ Python：`c = SHYXCameraAdjust(CameraNames='Front\nSide')` 后写 `CameraPositio
 
 | 参数（界面标签） | XML `name` | 类型 | 默认值 | 说明 |
 |------------------|------------|------|--------|------|
-| **Min edge length** | `MinEdgeLength` | double | 0 | XML 默认未设。`RequestData` 要求 **0 < Min < Max**。ParaView BoundsDomain 建议约 AABB 最长边的 **0.1%**；点 Scale/Reset 才写入。非 ParaView 调用必须显式设正值。 |
-| **Max edge length** | `MaxEdgeLength` | double | 0 | 同上；Domain 建议约最长边的 **10%**（`scale_factor=0.1`）。 |
+| **Min edge length** | `MinEdgeLength` | double | 静态 0；ParaView 按 Domain 初始化 | `RequestData` 要求 **0 < Min < Max**。正常新建 ParaView 代理时，对未显式设置的属性采用 BoundsDomain 默认值，Min 约 AABB 最长边的 **0.1%**；之后可 Scale/Reset。直接构造 VTK 算子需显式设值。 |
+| **Max edge length** | `MaxEdgeLength` | double | 静态 0；ParaView 按 Domain 初始化 | 同上；Domain 默认约最长边的 **10%**（`scale_factor=0.1`）。 |
 | **Adaptive tolerance** | `AdaptiveTolerance` | double | **0.01** | Vespa ICC sizing 容差；更小往往更细。 |
 | **ICC neighborhood** | `IccNeighborhoodMode` | int | **0** | `0` Mesh rings；`1` Euclidean ball。二者互斥。 |
 | **Mesh rings** | `IccNeighborhoodRings` | int | **1** | 网格 hop 层数（仅 Mesh rings）。`1` = 一环邻面。 |
@@ -725,7 +732,7 @@ Python：`c = SHYXCameraAdjust(CameraNames='Front\nSide')` 后写 `CameraPositio
 | **SHYX Shape Smoothing** | MCF / Angle&Area / Fair 三算法 |
 | **SHYX Edge Collapse** | CGAL 边塌缩（存活点会移动） |
 | **SHYX Subset Coarsen** | 子集粗化：折叠到原端点，不加新点、存活点坐标不变；Cost Strategy：QEM / 最小角 |
-| **SHYX Remesh With Endpoint** | Vascular 第 4 步；CGAL ≥ 6；与 Adaptive Remesher 同模块。**Anchor boundary size** 且 Protect 关时按 cell **EndpointIndex** 列出每个开口和各自的 Scale（第一列是开口编号），不再共用一个 Boundary size scale |
+| **SHYX Remesh With Endpoint** | Vascular 第 5 步；CGAL ≥ 6；与 Adaptive Remesher 同模块。**Anchor boundary size** 且 Protect 关时按 cell **EndpointIndex** 列出每个开口和各自的 Scale（第一列是开口编号），不再共用一个 Boundary size scale |
 | **SHYX Convex Hull** | 纯 VTK 凸包 |
 | **SHYX Resample Lines** | LineMerge / Fuse / Sample 三步独立开关（默认都开）；LineMerge 二叉树两两合并，把落在已有线上（容差 1e-4×包围盒最长边）的点并上去；Fuse 容差 1e-6×最长边；Sample Distance 默认 0.01×最长边；度≠2 为特征点；短于间距的分支只留两端；结束后写点数组 Degree |
 | **SHYX Extrude** | Point / Poly；Front/Side/Back；Average Normals（原 Selection Extrude 的整片平均法线）；Use Selection 默认关；与 Threshold 独立（同时开则交集） |
@@ -734,18 +741,18 @@ Python：`c = SHYXCameraAdjust(CameraNames='Front\nSide')` 后写 `CameraPositio
 | **SHYX Selection: Fill, Alpha Wrap, Union** | CGAL ≥ 5.5；Alpha/Offset 默认 0 = 选区 AABB 最长边的 10%；Reset 按选区（`SHYXSelectionBoundsDomain`） |
 | **SHYX Minimum OBB** | 最小体积 OBB / PCA / AABB；交互 box |
 | **SHYX Enhanced Ruler** | 交互测距 |
-| **SHYX Selection Plane Clipper** | Vascular 第 3 步 |
+| **SHYX Selection Plane Clipper** | Vascular 第 4 步 |
 | **SHYX TetGen Mesh Optimize** | 与 TetGen 同模块 |
-| **SHYX SnappyHexMesh** | 需 `VESPA_USE_SNAPPYHEXMESH`；PDC 分块当 STL patch；网格后可按块写 `0/shyx_BoundaryVariableN`
+| **SHYX SnappyHexMesh** | 需 `VESPA_USE_SNAPPYHEXMESH`；PDC 分块当 STL patch；网格后可按块写 `0/shyx_BoundaryVariableN` |
 | **SHYX Extended Feature Edge Mesh** | 需 `VESPA_USE_SNAPPYHEXMESH`；`extendedFeatureEdgeMesh` 分类边/点；接到 SnappyHexMesh Feature edges |
 | **SHYX OpenFOAM eMesh Reader** | File → Open；读 `.eMesh` / `extendedFeatureEdgeMesh` ASCII；可接到 SnappyHexMesh Feature edges |
 | **SHYX Tet Mesh Region Partition** | 体网格分区 |
 | **SHYX Boundary Assignment / Fields / WSL Simulation** | PDC 管线 |
 | **SHYX Partitioned Collection To OpenFOAM** | 体网格 PDC → OpenFOAM `polyMesh` |
-| **SHYX VMTK Centerlines / Opening Centerlines / Centerline Merge** | 需 `VESPA_USE_VMTK`。Opening Centerlines 端口 0 数组含义见 [`vespa/shyx/VmtkOpeningCenterlines/README.md`](vespa/shyx/VmtkOpeningCenterlines/README.md)。Centerline Merge：单端口；Merge 与 Reconstruct 可单独勾选；Append 多组中心线时默认按共用端点分组再各自 Extract/Merge（[`vespa/shyx/VmtkCenterlineMerge/README.md`](vespa/shyx/VmtkCenterlineMerge/README.md)） |
+| **SHYX VMTK Centerlines / Opening Centerlines / Centerline Merge** | 需 `VESPA_USE_VMTK`。Opening Centerlines 端口 0 数组含义见 [`vespa/shyx/VmtkOpeningCenterlines/README.md`](vespa/shyx/VmtkOpeningCenterlines/README.md)。Centerline Merge：单端口；Merge 依赖 Extract，Reconstruct 可独立；Append 多组中心线时默认按共用端点分组再各自 Extract/Merge（[`vespa/shyx/VmtkCenterlineMerge/README.md`](vespa/shyx/VmtkCenterlineMerge/README.md)） |
 | **SHYX Vascular / Endpoint Stent Placement** | 交互圆柱/端点支架 |
 | **SHYX Auto Streamline** | 自动布种流线 |
-| **SHYX Interactive Stream Tracer** | 交互 Line / Sphere / Rectangle 种子，释放吸附表面顶点（Snap target 下拉可选其它节点，默认父节点 Input）；球中键调半径；端口 1 输出种子几何 |
+| **SHYX Interactive Stream Tracer** | 交互 Line / Sphere / Rectangle 种子，释放吸附表面顶点（Snap target 下拉可选其它节点，默认父节点 Input）；球在面板或右键拖动调半径；端口 1 输出种子几何 |
 | **SHYX Image Morphology** | `vtkImageData` 点标量形态学。Binary Match 默认 **Threshold**（`>= 0.5` 为前景，结果 1/0），也可两值严格相等。结构元 Box/Cross/Ellipsoid，`KernelSize` 默认 3 3 3 |
 | **SHYX Image AntiAlias** | 需 `VESPA_USE_VMTK`。可选 **Resample Factor**（&gt;1 加密 / &lt;1 减粗 / 1 原网格）再跑 ITK `AntiAliasBinaryImageFilter`。输出 float level set（内正外负），抽表面 Contour 0 |
 | **SHYX Image TEASAR Centerlines** | 从 `vtkImageData` 提中心线折线（TEASAR）。点数组 `MaximumInscribedSphereRadius`。不是 VMTK 表面中心线 |
@@ -760,7 +767,7 @@ Python：`c = SHYXCameraAdjust(CameraNames='Front\nSide')` 后写 `CameraPositio
 
 ### Pulse Glyphs（`PulseGlyphRepresentation`）
 
-**功能**：在 **Glyph 3D** 表示基础上，为缩放与（可选）旋转提供与时间相关的**脉冲包络**（trunc / pow 等），支持用点数据数组调制缩放。开启 **Shuffle** 时，动画相位使用渲染帧与 **TimeScale** 组合，而非墙钟时间。继承 Glyph 的 glyph 类型、朝向等常规设置。
+**功能**：在 **Glyph 3D** 表示基础上，为缩放与（可选）旋转提供与时间相关的**脉冲包络**（trunc / pow 等），支持用点数据数组调制缩放。默认动画随墙钟时间推进；开启 **Shuffle** 时使用帧号派生的伪随机时间与 **TimeScale**。继承 Glyph 的 glyph 类型、朝向等常规设置。
 
 **常用参数（节选）**：**Animate**、**Integration Scale**、**Time Scale**、**Trunc**、**Pow**、**Overall scale**、**Animation coordinate**（默认常用 `IntegrationTime`）、**Array affects scale** / **Extra scale by array**、**Pulse affects scale** / **Pulse affects rotation**、**Shuffle**、**Rotation sweep XYZ**。
 
@@ -783,20 +790,20 @@ Python：`c = SHYXCameraAdjust(CameraNames='Front\nSide')` 后写 `CameraPositio
 - 多数网格滤镜要求输入为**三角化**的 `vtkPolyData`，建议先 **Tetrahedralize** + **Extract Surface**，必要时再用 **SHYX Alpha Wrapping** 得到水密 2-流形。
 - 布尔运算、重网格、细分等要求输入为**封闭、流形**网格时效果更稳定；可先用 **VESPA Mesh Checker** 检查或修复。
 - **SHYX Skeleton Extraction**、**SHYX Surface to Volume Mesh**、**SHYX TetGen** 的输入必须是**水密闭合**网格；若模型有洞，建议先用 **SHYX Hole Fill** 或 **SHYX Alpha Wrapping** 处理。
-- 血管建模流程示例（与 **Filters → Vascular** 工具条一致）：封闭表面 → **SHYX Skeleton Extraction** → **SHYX Vessel End Clipper** → **SHYX Selection Plane Clipper** → **SHYX Remesh With Endpoint** → **SHYX TetGen**（或 Surface to Volume Mesh；hex 用 **Filters → SHYX SnappyHexMesh**）→ **SHYX DataSet To Partitioned Collection** → **SHYX Partitioned Collection Boundary Assignment**。
+- 血管建模流程示例（与 **Filters → Vascular** 工具条一致）：封闭表面 → **SHYX Skeleton Extraction** → **SHYX Vessel End Clipper** → **SHYX Vessel Smoothing** → **SHYX Selection Plane Clipper** → **SHYX Remesh With Endpoint** → **SHYX TetGen**（或 Surface to Volume Mesh；hex 用 **Filters → SHYX SnappyHexMesh**）→ **SHYX DataSet To Partitioned Collection** → **SHYX Partitioned Collection Boundary Assignment**。
 - 从点云重建时，一般顺序：点云 → **VESPA PCA Estimate Normals** → **VESPA Poisson** 或 **Advancing Front**；若点云较乱可考虑先 **SHYX Alpha Wrapping** 再后续处理。
 - **SHYX TetGen** 与 **SHYX Surface to Volume Mesh** 均可从表面生成体积网格：TetGen 基于 TetGen 库，参数更直观；后者基于 CGAL Mesh_3，可精细控制表面与体积质量。
 - **SHYX Bidirectional Streamline Merge** 适用于 **Stream Tracer** 等产生的双向折线，需正确设置 **SeedIds** 数组（单元或点数据）。
 - **SHYX Resample Lines** 用于骨架/中心线等多分支折线：**LineMerge**、**Fuse** 与 **Sample** 是三步独立开关（默认都开）。LineMerge 按二叉树两两合并（先并成对，再并结果），重叠主干尽早收掉；点落在已有折线上或距离小于 **Line Merge Tolerance**（默认 1e-4×包围盒最长边）则并到前面的线上（重叠内点丢掉，分叉处可在前线上插点）；只开 Fuse 则近点合并后输出（容差 1e-6×包围盒最长边）；只开 Sample 则不合并、按 **Sample Distance** 在各分支上等距重采样；三步都关则原样输出。分叉与端点（线度数 ≠ 2）保留；短于间距的分支只留两端，不会被删。处理结束后写点数组 **Degree**（最终无向线度数）。
 - **SHYX Vector Field Topology**、**SHYX Vortex Criteria**、**SHYX FTLE**、**SHYX Clebsch Map** 等流场工具对数据类型与数组名要求不同，请以各节说明与 ParaView 属性面板为准。
-- **SHYX Disconnected Region Fuse** 在不连通域的最近处连接。**Fuse Method** 可选合点中点、小域贴大域、或不删点而加线/两个桥接三角形。默认 **Fuse Within Input** 开。
+- **SHYX Disconnected Region Fuse** 默认按最近距离连接不连通域，Compliance Weight>0 时按组合代价选择连接点。**Fuse Method** 可选合点中点、小域贴大域、或不删点而加线/两个桥接三角形。默认 **Fuse Within Input** 开。
 - **SHYX Image Morphology** 作用于 **`vtkImageData` 点标量**（体素），不是网格面环 DilateLayers，也不是 **Gradient Magnitude**（有限差分）或 **Median**。形态学梯度 = 膨胀 − 侵蚀；核大小是 **Kernel Size**（默认 3 3 3，椭圆核）。Binary 下 **Binary Match** 默认 **Threshold**（`>= 0.5` 为前景，输出 1/0），也可两值严格相等。
 - **SHYX Image AntiAlias** 用于二值体**消台阶**（Whitaker 占用约束曲率流）。ITK 与 VMTK 中心线共用 `VMTK_DIR`，不是独立 ITK。输出是 float level set，抽表面用 **Contour 0**。**Resample Factor** &gt;1 先加密再抗锯齿（半个体素锁在更细网格上，世界空间里更圆）；&lt;1 减粗。多标签请先 Threshold；开/闭请用 Image Morphology。
-- **SHYX Image TEASAR Centerlines** 从体素掩膜或整数标签直接出中心线折线，不经过 Marching Cubes / VMTK。`Scale` 1.5 留分支，调大则只留主干；`Const` 与 spacing 同一物理单位，默认 0。点半径数组名与 VMTK 相同：`MaximumInscribedSphereRadius`。环会被拆成树。空洞先用 Image Morphology Close。
+- **SHYX Image TEASAR Centerlines** 从体素掩膜或整数标签直接出中心线折线，不经过 Marching Cubes / VMTK。`Scale` 为无量纲半径倍数，增大通常剪去更多分支，但不保证只留主干；`Const` 与 spacing 同一物理单位，默认 0。点半径数组名与 VMTK 相同：`MaximumInscribedSphereRadius`。环会被拆成树。空洞先用 Image Morphology Close。
 - **SHYX Point Cloud Surface SDF** 在**点云**上写 **SDF**；若要在**规则体素网格**上对**封闭**三角网格求有符号距离场（`vtkImageData`），应使用 CGAL 管线中的 **`vtkCGALSignedDistanceFunction`**（见 CGAL / PMP 模块文档或源码），二者勿混淆。
 - **SHYX Radius Neighbor Count** 用于点云或网格顶点上的**局部密度/邻域规模**分析；半径需与点间距尺度匹配。并行行为由 VTK SMP 后端决定（如与 ParaView 一同构建的 TBB 等）。
 - **SHYX Surface Thickness** 在表面顶点上写壁厚。交叉/kissing 用默认 **Self-proximity**，不要用射线法；找扁掉的小血管看 **ThicknessOverEdgeLength**，不要看绝对 Thickness。
-- **SHYX DataSet To Partitioned Collection** 面向 **IOSS/Exodus** 写出：从含四面体的体网格提取体块与边界表面分区，并维护 **GlobalIds** / **element_side** 等；若仅需可视化拆分表面，也可在普通网格上试用，但设计目标是 Writer 侧装配与集合语义。OpenFOAM 体网格出口用 **SHYX Partitioned Collection To OpenFOAM**（必须有体块；side → patch；node 忽略；Selection Append Patches 不能写 polyMesh）。
+- **SHYX DataSet To Partitioned Collection** 面向 **IOSS/Exodus** 写出：从体网格提取体块与边界表面分区，按 IOSS 面连接维护 **GlobalIds** / **element_side**（支持的拓扑与兼容开关见第30节）；若仅需可视化拆分表面，也可在普通网格上试用，但设计目标是 Writer 侧装配与集合语义。OpenFOAM 体网格出口用 **SHYX Partitioned Collection To OpenFOAM**（必须有体块；side → patch；node 忽略；Selection Append Patches 不能写 polyMesh）。
 - **SHYX Adaptive Isotropic Remesher**（CGAL ≥ 6.0）适合需要在**曲率大处加密**、同时用 Min/Max 控制尺度的情况；均匀尺度需求可继续用 **VESPA Isotropic Remesher**。网格诊断优先 **SHYX Mesh Checker**；开放网格布尔用 **SHYX Boolean (relaxed)**。完整对照见 [`vespa/INVENTORY.md`](vespa/INVENTORY.md)。
 
 以上参数与行为基于当前源码与各模块 `vespa/shyx/<Feature>/SHYX*.xml`（上游 VESPA 见 `ParaViewPlugin/smxml/` 与 `vespa/vespa/`）整理，界面标签以 XML `label` 为准；更底层算法说明见 [CGAL 文档](https://doc.cgal.org/) 与对应 VTK 类文档。

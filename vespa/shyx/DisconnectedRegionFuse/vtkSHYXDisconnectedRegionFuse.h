@@ -6,9 +6,10 @@
  * (repeatable). When FuseWithinInput is on (default), connected components (from
  * verts, lines, polys, and strips) are fuse regions. When it is off, each input
  * connection is one region and disconnected pieces inside that connection are not
- * merged. Each pair of regions is joined only at its closest vertices, and only
- * if that gap is <= FuseThreshold. FusePositionMode is Average (midpoint of the
- * welded vertices), Snap small to large (keep the larger region's vertex;
+ * merged. Each point keeps its lowest-cost foreign candidate within FuseThreshold;
+ * the lowest-cost candidate per region pair then enters a Kruskal forest, so already
+ * connected regions are not joined again. FusePositionMode is Average (centroid of all
+ * original points in a welded equivalence class), Snap small to large (keep the larger region's vertex;
  * region size is its point count), or Construct primitives (keep all points and
  * add a line or two triangles at the closest gap). ComplianceWeight blends Euclidean
  * distance with a geometric prior: lines prefer tip-to-tip along the outward
@@ -17,7 +18,8 @@
  * FuseVerts / FuseLines / FusePolys choose which cell arrays are remapped onto
  * the fused points and written to the output. Degenerate cells after fusion are
  * dropped (verts with no points, lines with fewer than 2 points, polys with
- * fewer than 3). Triangle strips are used only for connectivity, not output.
+ * fewer than 3). Rebuilt output omits triangle strips; the single-input/single-region
+ * passthrough with all three type switches ON preserves them.
  * Cell array SHYXFuseMark: 0 unchanged, 1 original cell incident to a fused
  * vertex, 2 newly constructed primitive.
  *

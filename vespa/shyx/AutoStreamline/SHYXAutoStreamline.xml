@@ -112,8 +112,8 @@
                          panel_visibility="advanced">
         <IntRangeDomain name="range"/>
         <Documentation>
-          Seed for the RNG used by MaskPoints. Same seed → same subset of seed points
-          (reproducible); change it to get a different subsample.
+          Forwarded to vtkMaskPoints. In the bundled VTK implementation it seeds modes
+          3–5; modes 0–2 use other RNG state and are not made reproducible by this property alone.
         </Documentation>
       </IntVectorProperty>
 

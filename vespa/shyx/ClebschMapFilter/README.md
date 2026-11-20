@@ -1,5 +1,7 @@
 # vtkSHYXClebschMapFilter
 
+参数名按 C++ / Server Manager（SM）键列出。Python 点属性名由 XML label 生成，可能与这些键不同；按键访问可用 `proxy.SetPropertyWithName("SM键", value)` 和 `proxy.GetPropertyValue("SM键")`。
+
 ## 示意图
 
 ![ClebschMapFilter](../../../illustrate/ClebschMapFilter.png)
@@ -31,6 +33,14 @@
 | **DeltaT** ($\Delta t$) | `double` | 1.0 | 迭代优化时所采用的时间步长。影响非线性优化方程的收敛速率与计算稳定性。 |
 | **MaxIterations** | `int` | 20 | 内部循环的最大迭代阈值（线性系统的最大求解次数）。数值越大，单次外循环内的逼近效果越好，但相应的计算耗时将显著增加。 |
 | **OuterLoops** | `int` | 5 | 外部松弛循环次数。内部 `epsilon` 随此循环衰减。 |
-| **RandomSeed** | `int` | 42 | 初始化波函数时的随机数种子。 |
+| **RandomSeed** | `int` | 42 | 初始化波函数时的随机数种子。按 Seed 与顶点索引生成独立随机流，并以固定顺序装配矩阵；初始化与装配不依赖 SMP 分块或调度。不同求解器/数学库仍可能有浮点舍入差异。 |
 | **VelocityArrayName** | `string` | 空（回退 `"Velocity"`） | SM 默认空；未设时代码使用 `"Velocity"`。 |
-| **UseMKL** | `bool` | false | 求解器优化开关。设定为 `true` 且环境已链接 Intel MKL 库时，将启用 Pardiso 稀疏矩阵直接求解器，大幅提升计算效率。 |
+| **UseMKL** | `bool` | false | 求解器开关。构建启用 MKL 时依次尝试 Pardiso LLT / LDLT / LU，求解失败或残差不被接受则回退 CG；未编入 MKL 时始终使用 CG。 |
+
+## 诊断日志
+
+使用 [Core 共用日志接口](../../Core/README.md)，默认开启，无需设置环境变量；`VESPA_LOG_ENABLED=0` 可关闭。
+矩阵规模、外/内循环、求解器迭代和残差写入会话目录的 `clebsch.log`，逐条刷新。
+Windows 默认根目录为 `%LOCALAPPDATA%/VESPA/logs`，可用 `VESPA_LOG_DIR` 覆盖；
+三个诊断模块共享 `<UTC时间>_<PID>` 会话子目录。每次计算有独立 `run` 编号，
+总耗时统一为 `duration_ms`。多次计算追加，不再清空同名文件，也不再写 `%TEMP%/clebsch_matrix_log.txt`。

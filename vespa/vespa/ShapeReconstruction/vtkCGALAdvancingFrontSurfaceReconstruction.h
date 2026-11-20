@@ -2,12 +2,12 @@
  * @class   vtkCGALAdvancingFrontSurfaceReconstruction
  * @brief   Greedy algorithm for surface reconstruction from an unorganized point set
  *
- * vtkCGALAdvancingFrontSurfaceReconstruction implements a surface-based Delaunay surface
- reconstruction algorithm that sequentially selects the triangles, that is it uses previously
- selected triangles to select a new triangle for advancing the front. At each advancing step the
- most plausible triangle is selected, and such that the triangles selected generates an orientable
-        manifold triangulated surface.
-        Adapted from
+ * Reconstructs a surface from input point positions by sequentially selecting Delaunay
+ * triangles to advance an orientable manifold front.
+ * Input connectivity is ignored: output contains only the reconstructed triangles.
+ * With UpdateAttributes ON, original point and field arrays are retained; input cell arrays
+ * are not copied because input cells do not correspond to reconstructed facets.
+ * Adapted from
         https://doc.cgal.org/latest/Advancing_front_surface_reconstruction/index.html#AFSR_Example_function
  */
 

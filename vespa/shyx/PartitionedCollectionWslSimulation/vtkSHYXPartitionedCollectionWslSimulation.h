@@ -6,6 +6,8 @@
  * as an Exodus file under WorkDirectory (default WSL UNC path), optionally executes a WSL
  * shell script (default /home/shyx/Test/run.sh), then loads ResultExoFileName from the same
  * work directory into the output vtkPartitionedDataSetCollection.
+ * Supported volume topologies, GlobalIds and side references are validated before
+ * creating directories or launching processes. Non-Exodus collections are rejected.
  */
 
 #ifndef vtkSHYXPartitionedCollectionWslSimulation_h
@@ -24,7 +26,7 @@ public:
   vtkTypeMacro(vtkSHYXPartitionedCollectionWslSimulation, vtkDataObjectAlgorithm);
   void PrintSelf(ostream& os, vtkIndent indent) override;
 
-  /** Windows UNC work directory, e.g. \\\\wsl.localhost\\Ubuntu-24.04\\home\\shyx\\Test */
+  /** Windows UNC work directory: two leading backslashes and single path separators. */
   vtkSetStringMacro(WorkDirectory);
   vtkGetStringMacro(WorkDirectory);
 

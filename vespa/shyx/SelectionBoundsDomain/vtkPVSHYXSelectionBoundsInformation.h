@@ -5,7 +5,7 @@
 #include "vtkSMSHYXSelectionBoundsDomainModule.h"
 
 /**
- * Server-side bounds of selected cells on a vtkAlgorithm (port 0 datasets, optional
+ * Server-side bounds of selection extraction on a vtkAlgorithm (port 0 datasets, optional
  * port 1 vtkSelection, optional cell-array mask name). Used by
  * vtkSMSHYXSelectionBoundsDomain so Scale/Reset can follow the selection AABB.
  */

@@ -53,7 +53,9 @@
                          number_of_elements="1"
                          default_values="0">
         <Documentation>
-          Seed for vtkMinimalStandardRandomSequence (reproducible subsampling).
+          Reproducible subsampling seed. SMP builds use SplitMix64 keyed by this seed and
+          the input point index; non-SMP builds use vtkMinimalStandardRandomSequence.
+          The selected subset can differ between these build modes.
         </Documentation>
       </IntVectorProperty>
 

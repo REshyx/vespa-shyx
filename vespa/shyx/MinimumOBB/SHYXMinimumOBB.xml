@@ -5,7 +5,7 @@
                  label="SHYX Minimum OBB">
       <Documentation
           short_help="SHYX Minimum OBB: Min-volume OBB, PCA OBB, or AABB of a vtkDataSet as a closed vtkPolyData box."
-          long_help="Collects all points of the input vtkDataSet and builds either a CGAL approximate minimum-volume oriented bounding box (default), a PCA-style OBB (vtkOBBTree::ComputeOBB), or a world-axis AABB. Output is a closed triangle mesh. Field data includes OBB.Center, OBB.HalfLengths, OBB.Axis0..2, OBB.Volume, and OBB.IsAxisAlignedFallback. An Interactive Box (Position / Rotation / Scale) initializes to the fitted box so you can expand, move, or rotate it; switching Box Type re-fits and re-places the widget. Copy Input Points: when on (default), points are copied to a contiguous buffer (safe for all dataset types); when off, vtkPointSet inputs use their internal vtkPoints without copying."/>
+          long_help="Collects all points of the input vtkDataSet and builds either a CGAL approximate minimum-volume oriented bounding box (default), a PCA-style OBB (vtkOBBTree::ComputeOBB), or a world-axis AABB. Output is a closed triangle mesh. Field data includes OBB.Center, OBB.HalfLengths, OBB.Axis0..2, OBB.Volume, and OBB.IsAxisAlignedFallback. These arrays describe the raw fit and are not updated by the interactive mesh transform. An Interactive Box (Position / Rotation / Scale) initializes to the fitted box so you can expand, move, or rotate it; switching Box Type re-fits and re-places the widget. Copy Input Points: when on (default), points are copied to a contiguous buffer (safe for all dataset types); when off, vtkPointSet inputs use their internal vtkPoints without copying."/>
 
       <InputProperty name="Input" command="SetInputConnection">
         <ProxyGroupDomain name="groups">
@@ -44,16 +44,18 @@
       <DoubleVectorProperty name="Position" label="Translate"
           command="SetPosition" number_of_elements="3" default_values="0 0 0" animateable="1">
         <Documentation>
-          World translation applied after RotateZ, RotateX, RotateY and Scale about the OBB
-          center from field data (same convention as ParaView Interactive Box).
+          World position of the Interactive Box reference corner, not an offset from the
+          fitted OBB center. The widget initializes it from the fitted box. The mesh uses
+          the current Interactive Box transform relative to that fitted baseline.
         </Documentation>
       </DoubleVectorProperty>
 
       <DoubleVectorProperty name="Rotation" label="Rotate (Degrees)"
           command="SetRotation" number_of_elements="3" default_values="0 0 0" animateable="1">
         <Documentation>
-          Degrees about the OBB center: RotateZ (Z), then RotateX (X), then RotateY (Y), matching
-          ParaView Interactive Box (pqBoxPropertyWidget).
+          Absolute Interactive Box orientation in degrees, matching ParaView's
+          Translate / RotateZ / RotateX / RotateY / Scale matrix convention. These are not
+          incremental rotations about OBB.Center; the fitted orientation is the baseline.
         </Documentation>
       </DoubleVectorProperty>
 

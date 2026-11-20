@@ -39,28 +39,38 @@ Module ↔ class ↔ XML ↔ menu ↔ icon: [`vespa/INVENTORY.md`](./vespa/INVEN
 `ParaViewPlugin/` is a thin aggregator (`VESPAPlugin`) of whichever modules were built.
 Third-party sources that are not VTK modules (e.g. TetGen) stay at the repository root.
 
-License: BSD-3 for this tree; binaries that link CGAL retain GPLv3.
+The VESPA project license is [BSD-3-Clause](./License.txt). Bundled and linked
+dependencies retain their own licenses: see the [TetGen dual-license terms](./TetGen-1.6.0/LICENSE)
+and the [OpenFOAM adapter license](./shyx-snappyhex/COPYING).
 
 # How to install
 
 The VESPA project requires the following software:
 
-* the [CMake](https://cmake.org/) build system,
+* the [CMake](https://cmake.org/) build system >= 3.20, also satisfying the selected ParaView/VTK requirements,
 * the [VTK library](https://vtk.org/) for the module or [ParaView software](https://www.paraview.org/) for the plugin,
 * the [CGAL library](https://www.cgal.org/) for original VESPA filters and SHYX filters that `DEPENDS` CGAL.
 
-Optional backends (see CMake options): TetGen (vendored), VMTK, Intel MKL.
+Optional backends (see CMake options): CGAL, VMTK, Intel MKL, and OpenFOAM.
+The current build always adds the vendored TetGen library. Eigen3 is required;
+the Tet Mesh Region Partition module also requires GKlib and METIS through its
+module CMake file. Those two dependencies currently use development-machine
+install paths rather than a top-level enable/disable option.
 
 ### VTK
 
-VESPA needs VTK >= 9.0. It can be installed:
+The upstream VESPA baseline is VTK >= 9.0. The added SHYX modules use newer
+VTK APIs; this tree does not validate every module against that baseline.
+Use a VTK build matching the enabled modules. VTK can be installed:
 * using the package manager of your system (including brew on OSX, or vcpkg on Windows),
 * manually using [CMake instructions](https://vtk.org/Wiki/VTK/Configure_and_Build).
 
 ### ParaView
 
-VESPA needs ParaView >= 5.10.0. In order to build plugins, ParaView needs to
-be compiled from sources manually using these
+The upstream VESPA baseline is ParaView >= 5.10.0. This tree contains Qt6 and
+ParaView 6 client integrations and does not establish compatibility of all SHYX
+features with older releases. Build the plugin against the exact ParaView/VTK
+and Qt installation that will load it. A source build can be prepared using these
 [CMake instructions](https://gitlab.kitware.com/paraview/paraview/-/blob/master/Documentation/dev/build.md).
 
 ### CGAL
@@ -73,6 +83,12 @@ If you want to get the [Alpha Wrapping](https://doc.cgal.org/latest/Alpha_wrap_3
 module, CGAL >= 5.5 is required.
 
 ### VESPA
+
+The root `CMakeLists.txt` currently sets local dependency paths for ParaView,
+Qt6, CGAL, Boost, TBB, MKL, and Eigen3. Update those normal `set(...)` values
+for another machine; a same-named `-D...` cache entry does not override a normal
+variable set in that file. Check the METIS/GKlib paths in
+`vespa/shyx/TetMeshRegionPartition/CMakeLists.txt` as well.
 
 VESPA can be installed using the standard CMake procedure:
 
@@ -119,6 +135,11 @@ and a [Python example](./vespa/vespa/PolygonMeshProcessing/Testing/execute_Isotr
 
 Set the CMake variable `BUILD_TESTING` to `ON`, and pull the data files using `git lfs`.
 
+Standalone regression projects for FTLE, Exodus side numbering, geometry, and
+client/random reproducibility fixes can also be configured without rebuilding
+the full plugin. See the [validation report](docs/implementation_fixes_validation_2026-11-19.md)
+for their entry points, commands, and tested limits.
+
 ### ParaView plugin
 
 On ParaView, you may apply a `Tetrahedralize` and a `Extract Surface` filters
@@ -129,8 +150,9 @@ to ensure watertight, 2-manifold mesh then.
 
 Add a new first-level folder under `vespa/<your-id>/` with a standard VTK
 `vtk.module` (see [`vespa/README.md`](./vespa/README.md)). Do not drop unrelated
-filters into `vespa/shyx/` or `vespa/vespa/`. Register ParaView proxies in
-`ParaViewPlugin/`.
+filters into `vespa/shyx/` or `vespa/vespa/`. Keep each new module's ParaView
+XML beside its source and register it with `vespa_plugin_xml(...)` in that
+module's `CMakeLists.txt`; `ParaViewPlugin/` aggregates the registered XML.
 
 Upstream Kitware VESPA changes can still go to the
 [gitlab instance](https://gitlab.kitware.com/vtk-cgal/vespa).

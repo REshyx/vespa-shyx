@@ -161,6 +161,8 @@ list(APPEND vespa_plugin_qt_auto_interfaces ${checkpoint_autostart_interfaces})
 list(APPEND vespa_plugin_qt_auto_sources
   ${checkpoint_autostart_sources}
   Recovery/pqSHYXCheckpointAutoStart.cxx
+  Recovery/pqSHYXAtomicFile.h
+  Recovery/pqSHYXCheckpointStore.h
   Recovery/pqSHYXCheckpointAutoStart.h)
 
 paraview_plugin_add_auto_start(
@@ -231,6 +233,7 @@ list(APPEND shyx_ai_assistant_sources
   AIAssistant/pqSHYXAIImageAnnotator.cxx
   AIAssistant/pqSHYXAIImageAnnotator.h
   AIAssistant/pqSHYXAIAgentTools.cxx
+  AIAssistant/pqSHYXProxyNames.h
   AIAssistant/pqSHYXAIAgentTools.h
   AIAssistant/pqSHYXAIMemory.cxx
   AIAssistant/pqSHYXAIMemory.h

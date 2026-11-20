@@ -6,7 +6,10 @@
 #include "vtkCGALHelper.h"
 
 // VTK related includes
+#include <vtkCellArray.h>
+#include <vtkFieldData.h>
 #include <vtkInformation.h>
+#include <vtkPointData.h>
 #include <vtkInformationVector.h>
 #include <vtkObjectFactory.h>
 
@@ -88,14 +91,15 @@ int vtkCGALAdvancingFrontSurfaceReconstruction::RequestData(
   if (!input || !output)
   {
     vtkErrorMacro("Missing input or output.");
+    return 0;
   }
 
-  // Create the surface mesh for CGAL
-  // ----------------------------------
-
-  std::unique_ptr<vtkCGALHelper::Vespa_surface> cgalMesh =
-    std::make_unique<vtkCGALHelper::Vespa_surface>();
-  vtkCGALHelper::toCGAL(input, cgalMesh.get());
+  if (input->GetNumberOfPoints() < 3)
+  {
+    output->Initialize();
+    vtkWarningMacro("Surface reconstruction requires at least three points.");
+    return 1;
+  }
 
   // CGAL Processing
   // ---------------
@@ -125,18 +129,24 @@ int vtkCGALAdvancingFrontSurfaceReconstruction::RequestData(
   // VTK Output
   // ----------
 
-  vtkCGALHelper::toVTK(cgalMesh.get(), output);
-  this->copyAttributes(input, output);
-
-  for (auto facet : facets)
+  // Reconstruct from point positions, independent of any topology already on the input.
+  // Facet indices address the original point order returned by the CGAL output iterator.
+  vtkNew<vtkCellArray> triangles;
+  triangles->AllocateEstimate(static_cast<vtkIdType>(facets.size()), 3);
+  for (const auto& facet : facets)
   {
-    vtkNew<vtkIdList> tri;
-    tri->InsertNextId(facet[0]);
-    tri->InsertNextId(facet[1]);
-    tri->InsertNextId(facet[2]);
-
-    output->InsertNextCell(VTK_TRIANGLE, tri);
+    const vtkIdType ids[3] = { static_cast<vtkIdType>(facet[0]),
+      static_cast<vtkIdType>(facet[1]), static_cast<vtkIdType>(facet[2]) };
+    triangles->InsertNextCell(3, ids);
   }
-
+  output->Initialize();
+  output->SetPoints(input->GetPoints());
+  output->SetPolys(triangles);
+  if (this->UpdateAttributes)
+  {
+    output->GetPointData()->ShallowCopy(input->GetPointData());
+    output->GetFieldData()->PassData(input->GetFieldData());
+    // Input cells do not correspond to the newly reconstructed facets.
+  }
   return 1;
 }

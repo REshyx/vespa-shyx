@@ -13,7 +13,7 @@ class vtkSMProxy;
  * In Render frames mode the shader time term is FrameCount / FrameRate, so one pulse cycle
  * (fract() wrapping once) takes
  *
- *     frames per cycle = FrameRate / TimeScale        (uniform animCoordy = 1)
+ *     frames per cycle = FrameRate / abs(TimeScale)   (uniform animCoordy = 1)
  *
  * i.e. TimeScale / (FrameRate * animCoordy) of phase per rendered frame. The number is pure
  * arithmetic on two client-side SM properties, so it is recomputed whenever Frame rate, Time

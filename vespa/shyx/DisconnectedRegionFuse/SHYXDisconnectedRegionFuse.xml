@@ -26,10 +26,11 @@
       <DoubleVectorProperty name="FuseThreshold" label="Fuse Threshold" command="SetFuseThreshold"
           number_of_elements="1" default_values="0.01" animateable="0">
         <Documentation>
-          Distance threshold: each pair of disconnected regions is joined only at their
-          closest vertices, and only if that gap is at most this value. Raising the
-          threshold does not move welds that already passed; it only allows farther
-          region pairs to join. Lowering it below a gap breaks that join.
+          Maximum candidate distance. Each point keeps its lowest-cost foreign candidate;
+          candidates are reduced per region pair, then Kruskal skips joins between
+          already-connected regions. With Compliance Weight above zero, the chosen pair
+          need not be the Euclidean closest. Changing this threshold can change both
+          candidate costs and the accepted joins.
         </Documentation>
       </DoubleVectorProperty>
 
@@ -63,10 +64,11 @@
           <Entry text="Construct primitives" value="2"/>
         </EnumerationDomain>
         <Documentation>
-          How regions are joined at the closest gap. Average: merge the two vertices at their
-          midpoint. Snap small to large: merge onto the larger region's vertex (size is point
-          count). Construct primitives: do not merge or delete points; add a line between line
-          endpoints, or two triangles that zip the nearest incident edges of two surfaces
+          How accepted region joins are built. Average: merge each point equivalence class
+          at the centroid of all its original points (the midpoint for a two-point class).
+          Snap small to large: merge onto the larger region's vertex (size is point
+          count). Construct primitives: do not merge or delete points; add a line between accepted
+          candidate vertices (compliance can prefer endpoints but does not require them), or two triangles that zip the nearest incident edges of two surfaces
           (quad split on the shorter diagonal). If a face bridge cannot be built, a line is
           added instead. Output cell array SHYXFuseMark is 0 unchanged, 1 original cell
           incident to a fused vertex, 2 newly constructed primitive.
@@ -97,8 +99,9 @@
         <BooleanDomain name="bool"/>
         <Documentation>
           Remap polygon cells onto fused points and keep them in the output. Off drops polygons.
-          Degenerate faces with fewer than 3 points are discarded. Triangle strips are used
-          only to define connected components; they are not written to the output.
+          Degenerate faces with fewer than 3 points are discarded. Rebuilt output omits
+          triangle strips; the single-input/single-region passthrough with all type
+          switches ON preserves input strips.
         </Documentation>
       </IntVectorProperty>
 

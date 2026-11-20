@@ -1,5 +1,7 @@
 # BidirectionalStreamlineMerge (双向流线合并)
 
+参数名按 C++ / Server Manager（SM）键列出。Python 点属性名由 XML label 生成，可能与这些键不同；按键访问可用 `proxy.SetPropertyWithName("SM键", value)` 和 `proxy.GetPropertyValue("SM键")`。
+
 ## 示意图
 
 ![BidirectionalStreamlineMerge](../../../illustrate/BidirectionalStreamlineMerge.png)
@@ -11,7 +13,7 @@
 
 **功能与核心算法**：
 1. **种子匹配 (Match-making)**：滤镜根据指定的 `SeedIds` 数组，对所有的线段单元 (`LINE` 或 `POLY_LINE`) 进行分组匹配，将属于同一初始种子的流线归为一类。
-2. **反向拼接 (Reverse & Stitch)**：针对包含两条分支的种子组，算法默认输入顺序中的第二条为后向分支。将其顶点顺序进行反转后，与前向分支进行首尾相接的无缝拼合。
+2. **反向拼接 (Reverse & Stitch)**：针对至少包含两条分支的种子组，算法将输入顺序中的第二条视为后向分支，反转后接在第一条前面。同一 SeedId 超过两条时会警告，并且只保留前两条的合并结果，其余分支不输出。
 3. **节点去重 (Junction Clean-up)**：由于两条分支源于同一出发点，合并处会产生重复顶点。算法通过判断顶点 ID 或空间坐标是否严格相等，剔除冗余的连接点。对于仅包含单向线段的种子点，则直接原样保留。
 4. **数据计算 (Integration & Differentiation)**：合并流线之余，本模块支持沿顶点顺序计算累积梯形积分（基于顶点索引累加，而非实际几何长度）以及一阶后向差分。
 

@@ -5,9 +5,11 @@ DESCRIPTION
 GROUPS
   Vascular
 DEPENDS
+  vtkVESPACore
   VTK::FiltersCore
   VTK::FiltersGeneral
   VTK::CommonDataModel
 PRIVATE_DEPENDS
+  VTK::vtksys
   VTK::CommonCore
   VTK::CommonExecutionModel

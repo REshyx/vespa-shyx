@@ -1,18 +1,21 @@
 /**
  * @class   vtkSHYXRemeshWithEndpoint
- * @brief   Optionally threshold EndpointIndex &lt; 0, then isotropic remesh that wall patch (Vespa ICC),
+ * @brief   Optionally threshold negative EndpointIndex markers, then remesh that wall patch (Vespa ICC),
  *          and optionally hole-fill + remesh caps.
  *
  * Intended for surfaces tagged by vtkCGALVesselEndClipper (cell \c EndpointIndex: cap triangles
  * &gt; 0, bulk typically -1). When **EnableEndpointCull** is ON and an endpoint array is set,
- * **vtkThreshold** + **vtkGeometryFilter** yield a standalone surface of the negative side only;
- * optionally only the **largest** triangle-connected patch is kept. When EnableEndpointCull is
+ * **vtkThreshold** + **vtkGeometryFilter** extract markers in [-1e200, -1e-9] (inclusive);
+ * an empty extraction falls back to the full input. Optionally only the **largest**
+ * point-connected surface patch is kept. When EnableEndpointCull is
  * OFF, or the named array is missing, no cull is applied — the entire input surface is treated as
  * wall. CGAL remeshes that surface in full (no patch-on-full-mesh bookkeeping), unless wall remesh
- * is disabled to export the ICC sizing field on vertices only. With wall remesh ON, open boundary
- * loops can still be filled and the filled patches remeshed (EnableCapRemesh).
- * Filled cap triangles are written back to cell-data \c EndpointIndex (or the cull array
- * name): wall stays negative / -1, each disconnected fill patch gets a 1-based id ordered
+ * is disabled. Independently, open boundary loops can be filled and the filled patches remeshed
+ * (EnableCapRemesh). With wall remesh OFF, cap work fixes seam vertices and edges to preserve the
+ * extracted wall. With both switches OFF, only the ICC sizing field and diagnostics are exported.
+ * Filled cap triangles are written back to the fixed cell-data array \c EndpointIndex:
+ * wall values are retained/interpolated when present, otherwise initialized to -1.
+ * Each disconnected fill patch gets a 1-based id ordered
  * by area (largest → 1). Interior cap vertices get the same id on point data; seam vertices
  * keep the wall value so shared-loop wall triangles are not pulled into cap partitions.
  * Output port 0 is the remeshed wall (+ optional caps), not a rejoin of a separate vessel+caps
@@ -42,8 +45,12 @@
 #include "vtkSHYXAdaptiveIsotropicRemesherModule.h"
 
 #include <vector>
+#include <memory>
+#include <vtkSmartPointer.h>
 
 class vtkInformation;
+class vtkDoubleArray;
+class vtkSHYXRemeshSizingCache;
 
 class VTKSHYXADAPTIVEISOTROPICREMESHER_EXPORT vtkSHYXRemeshWithEndpoint : public vtkCGALPolyDataAlgorithm
 {
@@ -54,10 +61,11 @@ public:
 
     //@{
     /**
-     * When ON (default), extract wall cells via EndpointIndexArrayName (first component &lt; 0)
-     * before remesh. If the named array is missing on the input, falls back to treating the whole
-     * surface as wall (no warning). When OFF, skip cull entirely. Output always carries cell-data
-     * \c EndpointIndex regardless of this flag (wall -1, filled caps 1..n when cap remesh runs).
+     * When ON (default), extract wall cells via EndpointIndexArrayName (first component in
+     * [-1e200, -1e-9], inclusive) before remesh. A missing array or an extraction with no cells
+     * falls back to treating the whole surface as wall (no warning). When OFF, skip cull entirely. Output always carries cell-data
+     * \c EndpointIndex regardless of this flag (missing wall values initialize to -1;
+     * existing/interpolated values are kept, and filled caps get 1..n when cap remesh runs).
      */
     vtkGetMacro(EnableEndpointCull, bool);
     vtkSetMacro(EnableEndpointCull, bool);
@@ -73,8 +81,8 @@ public:
 
     //@{
     /**
-     * When the chosen array is point-centered: if true, every corner must have first component &lt; 0;
-     * if false, one corner &lt; 0 suffices. Ignored for cell-centered arrays.
+     * When the chosen array is point-centered: if true, every corner must have first component
+     * in [-1e200, -1e-9]; if false, one corner in that interval suffices. Ignored for cell data.
      */
     vtkGetMacro(EndpointIndexAllScalars, bool);
     vtkSetMacro(EndpointIndexAllScalars, bool);
@@ -83,7 +91,7 @@ public:
 
     //@{
     /**
-     * When ON, after threshold + geometry + triangulation, keep only the largest surface-connected
+     * When ON, after threshold + geometry + triangulation, keep only the largest point-connected
      * component (vtkPolyDataConnectivityFilter, largest region). Default ON.
      */
     vtkGetMacro(LargestConnectedRegionOnly, bool);
@@ -197,8 +205,9 @@ public:
     //@{
     /**
      * When ON (default), run CGAL isotropic remesh on the extracted wall patch; optional cap remesh
-     * follows when EnableCapRemesh is ON. When OFF, skip wall remesh and all cap/hole-fill stages;
-     * the ICC sizing field is still computed and written with length-mismatch diagnostics
+     * follows independently when EnableCapRemesh is ON. When OFF, skip wall remesh and preserve
+     * the extracted wall, including seam positions and connectivity during cap work. The ICC
+     * sizing field is still computed and written with length-mismatch diagnostics
      * (**VespaSizeGlobal**, **VespaEdgeLengthDelta**, …) on the output point data.
      */
     vtkGetMacro(EnableWallRemesh, bool);
@@ -236,10 +245,11 @@ public:
 
     //@{
     /**
-     * When ON (default), after wall remesh the open boundary loops are filled with
+     * When ON (default), independently of EnableWallRemesh, all open boundary loops are filled with
      * triangulate_refine_and_fair_hole (FairingContinuity = 0, C0), then the filled
      * cap patch is isotropic-remeshed. New cap cells receive EndpointIndex 1..n
-     * (largest connected fill patch is 1); wall cells remain negative / -1.
+     * (largest connected fill patch is 1); wall values are retained/interpolated when present
+     * and otherwise initialize to -1.
      */
     vtkGetMacro(EnableCapRemesh, bool);
     vtkSetMacro(EnableCapRemesh, bool);
@@ -262,7 +272,7 @@ public:
     vtkGetMacro(CapNumberOfRelaxationSteps, int);
     vtkSetMacro(CapNumberOfRelaxationSteps, int);
 
-    /** Default ON: CGAL protect_constraints for the cap remesh (seam edges are never split/collapsed). */
+    /** Default ON: protect cap seams. Always enforced, with pinned vertices, when wall remesh is OFF. */
     vtkGetMacro(CapRemeshProtectConstraints, bool);
     vtkSetMacro(CapRemeshProtectConstraints, bool);
     vtkBooleanMacro(CapRemeshProtectConstraints, bool);
@@ -292,6 +302,10 @@ public:
     double* GetUncappedSizeHistCounts();
     double* GetUncappedSizeHistRange();
     int GetUncappedSizeHistSampleCount();
+    // Internal preview API. Skip all surface export, attribute and cap work.
+    vtkSetMacro(HistogramOnly, bool);
+    vtkDoubleArray* GetHistogramSizes();
+    unsigned long GetSizingCurvatureBuildCount() const;
     //@}
 
 protected:
@@ -306,6 +320,9 @@ protected:
 
     char* EndpointIndexArrayName = nullptr;
     bool EnableEndpointCull = true;
+    bool HistogramOnly = false;
+    vtkSmartPointer<vtkDoubleArray> HistogramSizes;
+    std::unique_ptr<vtkSHYXRemeshSizingCache> SizingCache;
     bool EndpointIndexAllScalars = false;
     bool LargestConnectedRegionOnly = true;
 
