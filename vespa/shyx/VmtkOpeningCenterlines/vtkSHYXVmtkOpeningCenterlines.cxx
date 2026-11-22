@@ -11,6 +11,7 @@
 #include "vtkvmtkPolyDataNetworkExtraction.h"
 
 #include <vtkAppendPolyData.h>
+#include <vtkCell.h>
 #include <vtkCellData.h>
 #include <vtkCleanPolyData.h>
 #include <vtkDataArray.h>
@@ -30,6 +31,7 @@
 #include <vtkPolyData.h>
 #include <vtkPolyDataConnectivityFilter.h>
 #include <vtkSMPTools.h>
+#include <vtkTriangle.h>
 #include <vtkIdList.h>
 #include <vtksys/SystemInformation.hxx>
 #include <algorithm>
@@ -337,6 +339,7 @@ struct OpeningRegion
   std::array<double, 3> Centroid = { 0.0, 0.0, 0.0 };
   std::array<double, 3> Normal = { 0.0, 0.0, 0.0 };
   double Radius = 0.0;
+  double Area = 0.0;
   double ScalarSum = 0.0;
   double BestDistance = std::numeric_limits<double>::infinity();
 };
@@ -423,6 +426,8 @@ std::vector<OpeningRegion> ComputeOpeningRegions(vtkPolyData* labeled, vtkDataAr
     }
   }
   // Sum oriented polygon area vectors. Subtract the centroid for numerical stability.
+  vtkNew<vtkIdList> triangleIds;
+  vtkNew<vtkPoints> trianglePoints;
   for (vtkIdType cell = 0; cell < labeled->GetNumberOfCells(); ++cell)
   {
     vtkIdType count;
@@ -433,6 +438,25 @@ std::vector<OpeningRegion> ComputeOpeningRegions(vtkPolyData* labeled, vtkDataAr
       continue;
     }
     auto& region = regions[regionOf(points[0])];
+    if (count == 3)
+    {
+      double a[3], b[3], c[3];
+      labeled->GetPoint(points[0], a);
+      labeled->GetPoint(points[1], b);
+      labeled->GetPoint(points[2], c);
+      region.Area += vtkTriangle::TriangleArea(a, b, c);
+    }
+    else if (labeled->GetCell(cell)->Triangulate(0, triangleIds, trianglePoints))
+    {
+      for (vtkIdType i = 0; i + 2 < trianglePoints->GetNumberOfPoints(); i += 3)
+      {
+        double a[3], b[3], c[3];
+        trianglePoints->GetPoint(i, a);
+        trianglePoints->GetPoint(i + 1, b);
+        trianglePoints->GetPoint(i + 2, c);
+        region.Area += vtkTriangle::TriangleArea(a, b, c);
+      }
+    }
     for (vtkIdType i = 0; i < count; ++i)
     {
       double a[3], b[3], cross[3];
@@ -680,6 +704,7 @@ vtkPolyData* vtkSHYXVmtkOpeningCenterlines::GetInnerSeedPreviewCenterlines()
 
 void vtkSHYXVmtkOpeningCenterlines::ClearTreeCache()
 {
+  this->InnerSeedCache.reset();
   this->CachedTreeOutput = nullptr;
   this->CachedTreeSources.clear();
   this->CachedTreeTargets.clear();
@@ -994,6 +1019,7 @@ int vtkSHYXVmtkOpeningCenterlines::RequestData(vtkInformation* vtkNotUsed(reques
   vtkPolyData* outSeeds = vtkPolyData::GetData(outputVector, 1);
 
   this->OpeningCameraFrames.clear();
+  this->OpeningAreas.clear();
   this->InnerSeedPathResults.clear();
   this->InnerSeedAnchorCenterlines = nullptr;
   this->InnerSeedPreviewCenterlines = nullptr;
@@ -1120,6 +1146,9 @@ int vtkSHYXVmtkOpeningCenterlines::RequestData(vtkInformation* vtkNotUsed(reques
   std::ostringstream cameraFrames;
   cameraFrames.imbue(std::locale::classic());
   cameraFrames << std::setprecision(17);
+  std::ostringstream areas;
+  areas.imbue(std::locale::classic());
+  areas << std::setprecision(17);
   for (auto& info : openings)
   {
     info.name = MakeSeedPointLabel(info.sid, duplicateLabelCounter);
@@ -1127,6 +1156,7 @@ int vtkSHYXVmtkOpeningCenterlines::RequestData(vtkInformation* vtkNotUsed(reques
     surfacePidPerRegion.push_back(info.sid);
     openingScalars.push_back(info.scalar);
     const auto& region = regions[info.region];
+    areas << info.name << '\t' << region.Area << '\n';
     cameraFrames << info.name << '\t';
     for (double value : region.Centroid)
     {
@@ -1139,6 +1169,7 @@ int vtkSHYXVmtkOpeningCenterlines::RequestData(vtkInformation* vtkNotUsed(reques
     cameraFrames << region.Radius << '\n';
   }
   this->OpeningCameraFrames = cameraFrames.str();
+  this->OpeningAreas = areas.str();
 
   // Rebuild vtkDataArraySelection in SurfacePointId order; keep prior check state by name.
   // Do not Modified() the filter here: that retriggers RequestData and races pvsm restore.
@@ -1602,14 +1633,26 @@ int vtkSHYXVmtkOpeningCenterlines::RequestData(vtkInformation* vtkNotUsed(reques
 
   this->InnerSeedAnchorCenterlines = vtkSmartPointer<vtkPolyData>::New();
   this->InnerSeedAnchorCenterlines->ShallowCopy(outCenterlines);
-  if (this->AddExtraInnerSeedPoint && !this->InnerSeedPaths.empty() && this->CachedVoronoiData)
+  if (this->AddExtraInnerSeedPoint && this->CachedVoronoiData)
   {
     this->SetProgressText("VMTK extra inner seed paths");
     const auto start = std::chrono::steady_clock::now();
     vtkNew<vtkPolyData> withInnerPaths;
     std::vector<SHYXVmtkInnerSeedResult> results;
+    if (!this->InnerSeedCache) this->InnerSeedCache = std::make_unique<SHYXVmtkInnerSeedCache>();
+    SHYXVmtkInnerSeedStats metrics;
     SHYXAppendVmtkInnerSeedPaths(*this->CachedVoronoiData, this->InnerSeedAnchorCenterlines,
-      this->InnerSeedPaths, withInnerPaths, results);
+      this->InnerSeedPaths, withInnerPaths, results, this->InnerSeedCache.get(), &metrics);
+    timingLog->Write("[SHYX VMTK Opening Centerlines] inner_prefix_cache=" +
+      std::string(metrics.Recomputed == 0 ? "hit" : (metrics.Reused > 0 ? "partial" : "miss")) +
+      "  requested=" + std::to_string(this->InnerSeedPaths.size()) +
+      "  reused=" + std::to_string(metrics.Reused) +
+      "  recomputed=" + std::to_string(metrics.Recomputed) +
+      "  fast_marching_solves=" + std::to_string(metrics.FastMarchingSolves) + "\n");
+    timingLog->Timing("Inner seed preparation", metrics.PreparationMs);
+    timingLog->Timing("Inner seed Fast Marching", metrics.FastMarchingMs);
+    timingLog->Timing("Inner seed backtracing", metrics.BacktracingMs);
+    timingLog->Timing("Inner seed merge", metrics.MergeMs);
     outCenterlines->ShallowCopy(withInnerPaths);
     std::ostringstream info;
     info.imbue(std::locale::classic());

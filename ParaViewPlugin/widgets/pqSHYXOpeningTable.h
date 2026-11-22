@@ -15,9 +15,9 @@ class QTreeView;
 class vtkSMPropertyGroup;
 
 /**
- * 单一表格（Inlet / Remove / Seed point / Extra_n）合并 vtkSHYXVmtkOpeningCenterlines 的
+ * 单一表格（Inlet / Remove / Seed point / Area / Extra_n）合并 vtkSHYXVmtkOpeningCenterlines 的
  * vtkDataArraySelection（InletStatus / ExcludedStatus）以及 ExtraColumnCount / ExtraRoles。
- * 行按 SeedPoint 的 SurfacePointId 升序排列。
+ * 默认按 SurfacePointId 升序，点击 Seed point / Area 表头切换数值排序。
  *
  * Inlet / Remove 列表头带三态勾选。Add Extra 追加 Extra_1…Extra_n 列（下拉 —— / in / out），
  * 每列是一组独立的 Extra 多对多 Voronoi 连接。Remove Extra 删掉最后一列 Extra_n。
@@ -65,7 +65,8 @@ private:
     void writeBackProperty(const QString& dynPropName);
     void applyExtraColumnLayout();
     void updateRowAppearance(int row);
-    void sortRowsBySeedPointId();
+    void updateAreas();
+    void sortRows();
     void placeZoomButtons();
     void alignCameraToOpening(const QString& name);
     Qt::CheckState columnCheckState(int col) const;
@@ -90,10 +91,13 @@ private:
     QString ExcludedPropName;
 
     int ExtraColumns = 0;
+    int SortColumn = 2;
+    Qt::SortOrder SortOrder = Qt::AscendingOrder;
     QStringList PendingExtraRoles;
     bool HavePendingExtraRoles = false;
 
     QString PreviewCameraFrames;
+    QString PreviewOpeningAreas;
     QString PreviewThreshold;
     bool HavePreview = false;
     bool UpdatingFromDynamicProperty = false;

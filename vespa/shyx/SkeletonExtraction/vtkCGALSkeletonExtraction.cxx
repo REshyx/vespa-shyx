@@ -22,7 +22,7 @@
 #include <vtkTriangle.h>
 
 // CGAL related includes
-#include <CGAL/Mean_curvature_flow_skeletonization.h>
+#include "vtkSHYXMeanCurvatureFlowSkeletonization.h"
 
 #include <CGAL/number_utils.h>
 
@@ -36,7 +36,11 @@
 
 vtkStandardNewMacro(vtkCGALSkeletonExtraction);
 
+#ifdef VESPA_SKELETON_BASELINE // Unmodified CGAL, only for the comparison executable.
 using Skeletonization = CGAL::Mean_curvature_flow_skeletonization<CGAL_Surface>;
+#else
+using Skeletonization = CGAL::SHYXMeanCurvatureFlowSkeletonization<CGAL_Surface>;
+#endif
 using Skeleton        = Skeletonization::Skeleton;
 using Skeleton_vertex = Skeleton::vertex_descriptor;
 using Skeleton_edge   = Skeleton::edge_descriptor;

@@ -24,7 +24,7 @@ class vtkObject;
 class vtkPointHandleRepresentation3D;
 class vtkPolyData;
 class vtkRenderer;
-class vtkSMPropertyGroup;
+class vtkSMProperty;
 
 /** List of fixed A/P/B guide paths. Only the selected item owns three handles.
  * A/B snap on release; P remains free until server-side Voronoi solving on Apply.
@@ -36,7 +36,7 @@ class pqSHYXInnerSeedPathsWidget : public pqPropertyWidget
   typedef pqPropertyWidget Superclass;
 
 public:
-  pqSHYXInnerSeedPathsWidget(vtkSMProxy*, vtkSMPropertyGroup*, QWidget* parent = nullptr);
+  pqSHYXInnerSeedPathsWidget(vtkSMProxy*, vtkSMProperty*, QWidget* parent = nullptr);
   ~pqSHYXInnerSeedPathsWidget() override;
   QVariantList paths() const { return this->Packed; }
   void setPaths(const QVariantList& values);
@@ -72,6 +72,7 @@ private:
     Path Resolved{};
   };
   Path pathAt(int index) const;
+  Path displayPath(int index) const;
   void replacePath(int index, const Path&, bool finished);
   const Result* resultAt(int index) const;
   void rebuildList();
@@ -79,8 +80,8 @@ private:
   void syncScene();
   void updatePreviews();
   void clearScene();
-  void refreshAnchors();
-  bool snapEndpoint(double xyz[3]) const;
+  void refreshAnchors(bool addingPath = false);
+  bool snapEndpoint(double xyz[3], const int* displayPosition = nullptr) const;
   vtkPolyData* centerlineOutput() const;
   static void handleEvent(vtkObject*, unsigned long, void*, void*);
   void moveHandle(vtkObject*, unsigned long);

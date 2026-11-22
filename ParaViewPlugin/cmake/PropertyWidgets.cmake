@@ -181,7 +181,7 @@ vespa_plugin_group_widget(
     widgets/pqSHYXRemeshOpeningScaleTable.h)
 
 if (VESPA_USE_VMTK)
-  vespa_plugin_group_widget(
+  vespa_plugin_property_widget(
     TYPE "shyx_inner_seed_paths"
     CLASS_NAME pqSHYXInnerSeedPathsWidget
     FILES

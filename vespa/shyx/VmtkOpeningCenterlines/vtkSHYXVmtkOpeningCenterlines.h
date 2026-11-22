@@ -57,6 +57,7 @@ class vtkDataArraySelection;
 class vtkSHYXVmtkCenterlineAdapter;
 class SHYXVmtkTimingLog;
 struct SHYXVmtkVoronoiData;
+struct SHYXVmtkInnerSeedCache;
 
 VTK_ABI_NAMESPACE_BEGIN
 
@@ -146,6 +147,9 @@ public:
   /** Read-only camera frames for all openings, including excluded ones (last execution). */
   const char* GetOpeningCameraFrames() { return this->OpeningCameraFrames.c_str(); }
 
+  /** Read-only patch areas keyed by opening name, including excluded openings. */
+  const char* GetOpeningAreas() { return this->OpeningAreas.c_str(); }
+
   vtkMTimeType GetMTime() override;
 
 protected:
@@ -204,6 +208,7 @@ private:
   std::string InnerSeedPathResults;
   vtkSmartPointer<vtkPolyData> InnerSeedAnchorCenterlines;
   vtkSmartPointer<vtkPolyData> InnerSeedPreviewCenterlines;
+  std::unique_ptr<SHYXVmtkInnerSeedCache> InnerSeedCache;
 
   std::shared_ptr<const SHYXVmtkVoronoiData> CachedVoronoiData;
   vtkIdType CachedSurfaceNPoints = -1;
@@ -227,6 +232,7 @@ private:
 
   int OpeningListRevision = 0;
   std::string OpeningCameraFrames;
+  std::string OpeningAreas;
 };
 
 VTK_ABI_NAMESPACE_END

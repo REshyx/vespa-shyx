@@ -174,6 +174,86 @@ int main()
     require(graphEdges.size() == vertices.size(), "Output is not a single connected cycle");
     require(output->GetCellData()->GetArray("InnerSeedPathId")->GetTuple1(1) == 0,
       "Missing path identity for highlighting");
+    auto chained = request;
+    std::copy(results[0].Resolved.begin() + 3, results[0].Resolved.begin() + 6, chained.begin());
+    chained[3] = 2.2; chained[4] = 2.2; chained[5] = 0.1;
+    SHYXAppendVmtkInnerSeedPaths(data, anchors, {request, chained}, output, results);
+    require(results[1].Status == "ok" && std::equal(chained.begin(), chained.begin() + 3,
+      results[1].Resolved.begin()), "Later path did not retain its anchor on an earlier inner path");
+    require(output->GetNumberOfLines() == 3, "Chained path was not added");
+    output->GetCellPoints(1, first); output->GetCellPoints(2, second);
+    require(first->IsId(second->GetId(0)) >= 0, "Chained endpoint is not shared with the earlier path");
+    // Cache the compact raw per-item paths, not propagation arrays or a full
+    // growing graph snapshot for every prefix.
+    SHYXVmtkInnerSeedCache cache;
+    SHYXVmtkInnerSeedStats stats;
+    const auto cached = [&](const std::vector<SHYXVmtkInnerSeedPath>& paths)
+    {
+      SHYXAppendVmtkInnerSeedPaths(data, anchors, paths, output, results, &cache, &stats);
+    };
+    cached({request});
+    require(stats.Reused == 0 && stats.FastMarchingSolves == 1, "Initial cache miss did not solve once");
+    auto* firstPath = cache.Entries[0].Path.GetPointer();
+    cached({request, chained});
+    require(stats.Reused == 1 && stats.Recomputed == 1 && stats.FastMarchingSolves == 1 &&
+      cache.Entries[0].Path == firstPath, "Appending a path recomputed the unchanged prefix");
+    vtkNew<vtkPolyData> expected;
+    expected->DeepCopy(output);
+    cached({request, chained});
+    require(stats.Reused == 2 && stats.FastMarchingSolves == 0 && stats.BacktracingMs == 0,
+      "Unchanged Apply still ran propagation or backtracing");
+    require(output->GetNumberOfPoints() == expected->GetNumberOfPoints() &&
+      output->GetNumberOfLines() == expected->GetNumberOfLines(), "Cache changed output size");
+    for (vtkIdType id = 0; id < output->GetNumberOfPoints(); ++id)
+    {
+      double a[3], b[3]; output->GetPoint(id, a); expected->GetPoint(id, b);
+      require(std::equal(a, a + 3, b), "Cached geometry differs from uncached geometry");
+    }
+    output->GetPoints()->SetPoint(0, 99, 99, 99);
+    cached({request, chained});
+    double a[3], b[3]; output->GetPoint(0, a); expected->GetPoint(0, b);
+    require(std::equal(a, a + 3, b), "Output edits corrupted cached paths");
+    auto editedLast = chained; editedLast[5] += 0.01;
+    cached({request, editedLast});
+    require(stats.Reused == 1 && stats.FastMarchingSolves == 1, "Editing the last path recomputed its prefix");
+    auto editedFirst = request; editedFirst[5] += 0.01;
+    cached({editedFirst, editedLast});
+    require(stats.Reused == 0 && stats.FastMarchingSolves == 2, "Editing the first path retained a dependent suffix");
+    cached({request, chained, request});
+    cached({request, request});
+    require(stats.Reused == 1 && stats.FastMarchingSolves == 1 && cache.Entries.size() == 2,
+      "Deleting a middle item did not invalidate and reindex its suffix");
+    cached({request});
+    require(stats.Reused == 1 && stats.FastMarchingSolves == 0 && output->GetNumberOfLines() == 2,
+      "Truncating the list recomputed the surviving prefix or retained a deleted line");
+    data.Diagram->Modified();
+    cached({request});
+    require(stats.Reused == 0 && stats.FastMarchingSolves == 1, "Changed Voronoi reused stale paths");
+    anchors->GetPointData()->GetArray("MaximumInscribedSphereRadius")->SetTuple1(0, 0.9);
+    cached({request});
+    require(stats.Reused == 0 && stats.FastMarchingSolves == 1, "Changed base radii reused stale paths");
+    anchors->GetPointData()->GetArray("MaximumInscribedSphereRadius")->SetTuple1(0, 1);
+    cached({request});
+    vtkNew<vtkPolyData> identicalBase;
+    identicalBase->DeepCopy(anchors);
+    SHYXAppendVmtkInnerSeedPaths(data, identicalBase, {request}, output, results, &cache, &stats);
+    require(stats.Reused == 1 && stats.FastMarchingSolves == 0, "An identical deep-copied base invalidated the cache");
+    double originalPoint[3]; anchors->GetPoint(0, originalPoint);
+    anchors->GetPoints()->SetPoint(0, originalPoint[0] + 0.001, originalPoint[1], originalPoint[2]);
+    cached({request});
+    require(stats.Reused == 0 && stats.FastMarchingSolves == 1, "Changed base coordinates reused stale paths");
+    anchors->GetPoints()->SetPoint(0, originalPoint);
+    cached({request});
+    vtkSmartPointer<vtkCellArray> originalLines = anchors->GetLines();
+    vtkNew<vtkCellArray> reversed;
+    const vtkIdType reverseIds[] = {4, 3, 2, 1, 0};
+    reversed->InsertNextCell(5, reverseIds); anchors->SetLines(reversed);
+    cached({request});
+    require(stats.Reused == 0 && stats.FastMarchingSolves == 1, "Changed base topology reused stale paths");
+    anchors->SetLines(originalLines);
+    cached({});
+    require(cache.Entries.empty() && output->GetNumberOfLines() == 1 && stats.FastMarchingSolves == 0,
+      "Clearing paths retained stale cache entries");
     auto disconnected = request;
     disconnected[3] = 100.1; disconnected[4] = 0.1; disconnected[5] = 0;
     auto invalid = request; invalid[3] = std::numeric_limits<double>::quiet_NaN();
@@ -183,6 +263,11 @@ int main()
     require(output->GetNumberOfLines() == 2 &&
       output->GetCellData()->GetArray("InnerSeedPathId")->GetTuple1(1) == 1,
       "Failed items broke stable list indices");
+    cached({disconnected, request});
+    cached({disconnected, request});
+    require(stats.Reused == 2 && stats.FastMarchingSolves == 0 &&
+      results[0].Status == "unreachable_or_stalled" && output->GetNumberOfLines() == 2,
+      "An unchanged failed item prevented prefix reuse");
     SHYXAppendVmtkInnerSeedPaths(data, anchors, {}, output, results);
     require(output->GetNumberOfLines() == 1 && results.empty(), "Deleting all items did not restore the base");
     std::cout << "INNER_SEED_PATHS_PASS: nearest valid P, exact edge anchors, shared endpoints, "

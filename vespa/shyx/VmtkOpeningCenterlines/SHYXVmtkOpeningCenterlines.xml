@@ -9,7 +9,7 @@
         (fixed threshold rule; only the array may be chosen). Each connected component defines one opening.
         The representative point is the mesh vertex closest to that patch centroid (for disk-like inlets/outlets).
 
-        The **Inlets (openings)** list is populated automatically when the properties panel is created, without Apply, sorted by **SurfacePointId**. Each row is keyed as **SeedPoint: &lt;SurfacePointId&gt;**
+        The **Inlets (openings)** list is populated automatically when the properties panel is created, without Apply, initially sorted by **SurfacePointId**. Click the **Seed point** or **Area** header to sort numerically; click again to reverse the order. Area is the sum of the opening patch's triangle areas, in squared input coordinate units. Each row is keyed as **SeedPoint: &lt;SurfacePointId&gt;**
         (representative surface vertex id); identical ids get **#2**, **#3** suffixes. Check entries that are **inlets** (VMTK source seeds); unchecked openings are
         **outlets** (targets). Turn **Calculate centerline** on only after marking inlets so
         centerlines are not computed during exploration.
@@ -103,6 +103,18 @@
           Last-execution camera frames for all openings, including removed ones.
           Each line is an exact opening name, a tab, then centroid xyz, oriented unit normal xyz,
           and bounding radius. Used by the table's Zoom to Data buttons without rerunning centerlines.
+        </Documentation>
+      </StringVectorProperty>
+
+      <StringVectorProperty name="OpeningAreas"
+                            command="GetOpeningAreas"
+                            information_only="1"
+                            number_of_elements="1"
+                            panel_visibility="never">
+        <Documentation>
+          Opening patch surface areas, including removed openings. Each line contains the exact
+          opening name, a tab, and the area in squared input coordinate units. Used for table display
+          and numeric sorting without computing centerlines.
         </Documentation>
       </StringVectorProperty>
 
@@ -251,6 +263,7 @@
       </IntVectorProperty>
 
       <IntVectorProperty name="AddExtraInnerSeedPoint"
+                         panel_widget="shyx_inner_seed_paths"
                          label="Add extra inner seed point"
                          command="SetAddExtraInnerSeedPoint"
                          number_of_elements="1"
@@ -259,11 +272,22 @@
         <BooleanDomain name="bool"/>
         <Documentation>
           Enable an editable list of extra inner-seed paths. Each item has exactly three
-          handles A, P, B. A and B snap to existing centerline samples on release; P moves
+          handles A, P, B. On release A and B snap to the nearest centerline sample in screen
+          space (frontmost sample breaks projection ties); world-coordinate edits use 3D distance. P moves
           freely and is mapped to the nearest valid Voronoi node only on Apply. Each path
           traces A to P to B using the cached geometry and joins its endpoints exactly.
+          The unchanged leading items reuse cached raw paths and statuses. Appending solves only
+          new items; an edit or deletion recomputes from the first changed item onward. Changes to
+          Voronoi or the base centerline invalidate the prefix. Logs report reused/recomputed items
+          and the actual Fast Marching solve count.
           Disabling keeps the saved list and omits these paths from the next calculation.
         </Documentation>
+        <Hints>
+          <PropertyWidgetDecorator type="GenericDecorator" mode="visibility"
+                                   property="CenterlineMethod" value="0"/>
+          <PropertyWidgetDecorator type="GenericDecorator" mode="enabled_state"
+                                   property="CalculateCenterline" value="1"/>
+        </Hints>
       </IntVectorProperty>
 
       <DoubleVectorProperty name="InnerSeedPaths"
@@ -293,16 +317,10 @@
         </Documentation>
       </StringVectorProperty>
 
-      <PropertyGroup label="Extra inner seed paths" panel_widget="shyx_inner_seed_paths">
+      <PropertyGroup label="Extra inner seed paths">
         <Property name="AddExtraInnerSeedPoint"/>
         <Property name="InnerSeedPaths"/>
         <Property name="InnerSeedPathResults"/>
-        <Hints>
-          <PropertyWidgetDecorator type="GenericDecorator" mode="visibility"
-                                   property="CenterlineMethod" value="0"/>
-          <PropertyWidgetDecorator type="GenericDecorator" mode="enabled_state"
-                                   property="CalculateCenterline" value="1"/>
-        </Hints>
       </PropertyGroup>
 
       <IntVectorProperty name="AppendEndPointsToCenterlines"

@@ -4,6 +4,8 @@
 #include "pqActiveObjects.h"
 #include "pqApplicationCore.h"
 #include "pqRenderView.h"
+#include "pqPipelineSource.h"
+#include "pqServerManagerModel.h"
 
 #include "vtkSMArraySelectionDomain.h"
 #include "vtkSMDomain.h"
@@ -73,11 +75,13 @@ namespace
 constexpr int kColInlet = 0;
 constexpr int kColRemove = 1;
 constexpr int kColName = 2;
-constexpr int kColFirstExtra = 3;
+constexpr int kColArea = 3;
+constexpr int kColFirstExtra = 4;
 constexpr int kMaxExtraCols = 16;
 
 constexpr int kRoleOpeningName = Qt::UserRole + 1;
 constexpr int kRoleExtraMode = Qt::UserRole + 2;
+constexpr int kRoleArea = Qt::UserRole + 3;
 
 constexpr int kExtraRemove = 0;
 constexpr int kExtraInlet = 1;
@@ -292,7 +296,7 @@ public:
         : QHeaderView(Qt::Horizontal, parentObject)
     {
         this->setHighlightSections(false);
-        this->setSectionsClickable(false);
+        this->setSectionsClickable(true);
     }
 
 protected:
@@ -436,13 +440,14 @@ pqSHYXOpeningTable::pqSHYXOpeningTable(
            "Remove = excluded from seeds. Add Extra appends Extra_1, Extra_2, … columns "
            "(—— / in / out); each Extra_n is an independent many-to-many extra Voronoi group. "
            "Remove Extra drops the last Extra_n. Header checkboxes select a whole column. "
+           "Click Seed point or Area to sort; click again to reverse the order. "
            "Use each row's Zoom to Data button to face and locate its opening."),
         this);
     tip->setWordWrap(true);
     tip->setStyleSheet(QStringLiteral("color: gray; font-size: 11px;"));
     vbox->addWidget(tip);
 
-    this->Model = new QStandardItemModel(0, 4, this);
+    this->Model = new QStandardItemModel(0, kColFirstExtra + 1, this);
 
     this->View = new QTreeView(this);
     this->View->setObjectName("SHYXOpeningTable");
@@ -460,6 +465,23 @@ pqSHYXOpeningTable::pqSHYXOpeningTable(
     header->GetState = [this](int col) { return this->columnCheckState(col); };
     header->ToggleColumn = [this](int col) { this->toggleColumnChecks(col); };
     this->View->setHeader(header);
+    // QTreeView::setHeader resets this when built-in sorting is disabled.
+    header->setSectionsClickable(true);
+    header->setSortIndicator(this->SortColumn, this->SortOrder);
+    header->setSortIndicatorShown(true);
+    QObject::connect(header, &QHeaderView::sectionClicked, this, [this, header](int column) {
+        if (column != kColName && column != kColArea)
+        {
+            header->setSortIndicator(this->SortColumn, this->SortOrder);
+            return;
+        }
+        this->SortOrder = column == this->SortColumn && this->SortOrder == Qt::AscendingOrder
+            ? Qt::DescendingOrder : Qt::AscendingOrder;
+        this->SortColumn = column;
+        header->setSortIndicator(this->SortColumn, this->SortOrder);
+        this->sortRows();
+        this->placeZoomButtons();
+    });
     header->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     header->setStretchLastSection(true);
 
@@ -536,6 +558,16 @@ pqSHYXOpeningTable::pqSHYXOpeningTable(
     }
 
     this->setChangeAvailableAsChangeFinished(true);
+    if (auto* source = pqApplicationCore::instance()->getServerManagerModel()
+        ->findItem<pqPipelineSource*>(smproxy))
+    {
+        QObject::connect(source, QOverload<pqPipelineSource*>::of(&pqPipelineSource::dataUpdated), this, [this]() {
+            this->HavePreview = false;
+            this->updateAreas();
+            this->sortRows();
+            this->placeZoomButtons();
+        });
+    }
     QTimer::singleShot(0, this, &pqSHYXOpeningTable::initializeOpenings);
 }
 
@@ -598,6 +630,9 @@ void pqSHYXOpeningTable::refreshOpenings()
     auto* frames = vtkSMStringVectorProperty::SafeDownCast(probe->GetProperty("OpeningCameraFrames"));
     this->PreviewCameraFrames = frames->GetNumberOfElements() && frames->GetElement(0)
         ? QString::fromUtf8(frames->GetElement(0)) : QString();
+    auto* areas = vtkSMStringVectorProperty::SafeDownCast(probe->GetProperty("OpeningAreas"));
+    this->PreviewOpeningAreas = areas->GetNumberOfElements() && areas->GetElement(0)
+        ? QString::fromUtf8(areas->GetElement(0)) : QString();
     this->PreviewThreshold = threshold;
     this->HavePreview = true;
     auto* info = vtkSMStringVectorProperty::SafeDownCast(probe->GetProperty("InletInfo"));
@@ -750,6 +785,11 @@ QList<QStandardItem*> pqSHYXOpeningTable::makeRowItems(const QString& name) cons
     nameItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemNeverHasChildren);
     items << nameItem;
 
+    auto* areaItem = new QStandardItem(QStringLiteral("—"));
+    areaItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemNeverHasChildren);
+    areaItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    items << areaItem;
+
     for (int e = 0; e < this->ExtraColumns; ++e)
     {
         items << makeExtraItem();
@@ -809,9 +849,13 @@ void pqSHYXOpeningTable::applyExtraColumnLayout()
     removeHeader->setToolTip(tr(
         "Check openings to exclude from output seeds and centerline sources. Click the header checkbox to select all, or to clear all when every opening is already removed. A mixed column shows a partial check."));
     auto* nameHeader = new QStandardItem(tr("Seed point"));
+    nameHeader->setToolTip(tr("Click to sort by numeric SurfacePointId; click again to reverse."));
+    auto* areaHeader = new QStandardItem(tr("Area"));
+    areaHeader->setToolTip(tr("Opening patch surface area in squared input coordinate units. Click to sort numerically; click again to reverse."));
     this->Model->setHorizontalHeaderItem(kColInlet, inletHeader);
     this->Model->setHorizontalHeaderItem(kColRemove, removeHeader);
     this->Model->setHorizontalHeaderItem(kColName, nameHeader);
+    this->Model->setHorizontalHeaderItem(kColArea, areaHeader);
     auto* zoomHeader = new QStandardItem();
     zoomHeader->setToolTip(tr("Zoom to this opening"));
     this->Model->setHorizontalHeaderItem(zoomColumn, zoomHeader);
@@ -857,6 +901,7 @@ void pqSHYXOpeningTable::applyExtraColumnLayout()
             header->setSectionResizeMode(kColInlet, QHeaderView::ResizeToContents);
             header->setSectionResizeMode(kColRemove, QHeaderView::ResizeToContents);
             header->setSectionResizeMode(kColName, QHeaderView::Stretch);
+            header->setSectionResizeMode(kColArea, QHeaderView::ResizeToContents);
             for (int e = 0; e < this->ExtraColumns; ++e)
             {
                 header->setSectionResizeMode(kColFirstExtra + e, QHeaderView::ResizeToContents);
@@ -872,6 +917,8 @@ void pqSHYXOpeningTable::applyExtraColumnLayout()
         this->updateRowAppearance(r);
     }
     this->updateExtraButtons();
+    this->updateAreas();
+    this->sortRows();
     this->placeZoomButtons();
     this->refreshHeader();
 }
@@ -1114,7 +1161,8 @@ void pqSHYXOpeningTable::rebuildFromDynamicProperty(const QString& dynPropName)
         this->updateRowAppearance(r);
     }
 
-    this->sortRowsBySeedPointId();
+    this->updateAreas();
+    this->sortRows();
     this->placeZoomButtons();
     this->refreshHeader();
     if (this->HavePendingExtraRoles)
@@ -1276,7 +1324,42 @@ void pqSHYXOpeningTable::updateRowAppearance(int row)
 }
 
 // ---------------------------------------------------------------------------
-void pqSHYXOpeningTable::sortRowsBySeedPointId()
+void pqSHYXOpeningTable::updateAreas()
+{
+    QString data = this->PreviewOpeningAreas;
+    if (!this->HavePreview)
+    {
+        auto* areas = vtkSMStringVectorProperty::SafeDownCast(this->proxy()->GetProperty("OpeningAreas"));
+        if (!areas) { return; }
+        this->proxy()->UpdatePropertyInformation(areas);
+        data = areas->GetNumberOfElements() && areas->GetElement(0)
+            ? QString::fromUtf8(areas->GetElement(0)) : QString();
+    }
+    QHash<QString, double> values;
+    for (const QString& line : data.split(QLatin1Char('\n')))
+    {
+        const int tab = line.indexOf(QLatin1Char('\t'));
+        if (tab < 0) { continue; }
+        bool ok = false;
+        const double area = line.mid(tab + 1).toDouble(&ok);
+        if (ok && std::isfinite(area) && area >= 0.0)
+        {
+            values.insert(line.left(tab), area);
+        }
+    }
+    QSignalBlocker blocker(this->Model);
+    for (int row = 0; row < this->Model->rowCount(); ++row)
+    {
+        auto* item = this->Model->item(row, kColArea);
+        const auto value = values.constFind(openingNameOfRow(this->Model, row));
+        const bool found = value != values.cend();
+        item->setData(found ? QVariant(*value) : QVariant(), kRoleArea);
+        item->setText(found ? QString::number(*value, 'g', 10) : QStringLiteral("—"));
+        item->setToolTip(found ? QString::number(*value, 'g', 17) : QString());
+    }
+}
+
+void pqSHYXOpeningTable::sortRows()
 {
     if (!this->Model)
     {
@@ -1293,10 +1376,14 @@ void pqSHYXOpeningTable::sortRowsBySeedPointId()
     {
         qint64 sid = 0;
         int suffix = 1;
+        double area = 0.0;
+        bool hasArea = false;
         QList<QStandardItem*> items;
     };
 
     std::vector<Row> rows(static_cast<size_t>(n));
+    const QString currentName = this->View->currentIndex().siblingAtColumn(kColName)
+        .data(kRoleOpeningName).toString();
 
     {
         QSignalBlocker blocker(this->Model);
@@ -1306,20 +1393,41 @@ void pqSHYXOpeningTable::sortRowsBySeedPointId()
             const QString name = openingNameOfRow(this->Model, r);
             row.sid = seedPointIdFromLabel(name);
             row.suffix = duplicateSuffixFromLabel(name);
+            const QVariant area = this->Model->item(r, kColArea)->data(kRoleArea);
+            row.hasArea = area.isValid();
+            row.area = area.toDouble();
             row.items = this->Model->takeRow(r);
         }
 
-        std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
+        std::stable_sort(rows.begin(), rows.end(), [this](const Row& a, const Row& b) {
+            if (this->SortColumn == kColArea)
+            {
+                if (a.hasArea != b.hasArea) { return a.hasArea; }
+                if (a.area != b.area)
+                {
+                    return this->SortOrder == Qt::AscendingOrder ? a.area < b.area : a.area > b.area;
+                }
+            }
             if (a.sid != b.sid)
             {
-                return a.sid < b.sid;
+                return this->SortColumn == kColName && this->SortOrder == Qt::DescendingOrder
+                    ? a.sid > b.sid : a.sid < b.sid;
             }
-            return a.suffix < b.suffix;
+            return this->SortColumn == kColName && this->SortOrder == Qt::DescendingOrder
+                ? a.suffix > b.suffix : a.suffix < b.suffix;
         });
 
         for (Row& row : rows)
         {
             this->Model->appendRow(row.items);
+        }
+    }
+    for (int row = 0; row < n; ++row)
+    {
+        if (openingNameOfRow(this->Model, row) == currentName)
+        {
+            this->View->setCurrentIndex(this->Model->index(row, kColName));
+            break;
         }
     }
 }

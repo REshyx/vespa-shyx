@@ -34,3 +34,14 @@
 | **MediallyCenteredSpeedTradeoff**| `double` | 0.2 | **居中平滑度权衡 (w_M)**。仅在开启 `MediallyCentered` 时有效。较高的值能够使生成的骨架更加逼近精确的内侧轴 (Medial Axis)，但也可能适度增加迭代收敛的耗时。 |
 | **AppendCapEndpoints** | `bool` | false | **接到端帽中心**。开启后，把 cap 数组（默认 cell `EndpointIndex`）首分量 > 0 的每个连通片中心连到骨架上最近的点（必要时拆边）。接到的点度数 > 1 时当作新分支：cell **`NewCapBranch`** = 1 并 warning；接到叶端（度 1）则视为续支，该 stub 为 0。适合已封口网格；数组缺失或没有正值单元时跳过并告警。 |
 | **CapEndpointArrayName** | cell array | `EndpointIndex` | **端帽数组**。仅在 `AppendCapEndpoints` 开启时使用；墙体约定为 ≤ 0。 |
+
+## 3. 收缩内循环优化
+
+CGAL **6.1.1** 使用模块内的 `vtkSHYXMeanCurvatureFlowSkeletonization.h` 适配实现：
+
+- 同一轮 `contract_geometry()` 内，LHS 和 RHS 共用一次中轴吸引点的内外判定；每轮只建立一个按需构建的 AABB 查询结构。网格移动、拆边、折边后，下一轮重新判定，结果不跨轮复用。
+- 原始顶点 ID 到连续求解行号的映射改为直接索引的 `std::vector<int>`。每轮仍按原来的活动顶点遍历顺序赋值，保留拆边后递增的原始 ID，折边留下的空位不读取。
+
+收缩参数及默认值、矩阵系数、Eigen 求解器、遍历顺序、重网格化与收敛规则均保持原样。系统安装的 CGAL 不作修改；其它 CGAL 版本自动使用原始实现，升级后需重新审计再启用适配。
+
+精确回归、基线/优化版本的独立进程计时及测量结果见 [Testing/README.md](Testing/README.md)。

@@ -1,0 +1,136 @@
+{
+  "date": "2026-11-20",
+  "cpu": "Intel Core i9-13900KF (24 cores, 32 logical processors)",
+  "os": "Windows-11-10.0.26200-SP0",
+  "compiler": "MSVC 19.50.35728.0, Release /O2",
+  "cgal": "6.1.1",
+  "eigen": "3.4.0",
+  "vtk": "ParaView 6.0 SDK (install-qt6-tbb)",
+  "method": "fresh alternating processes, one warmup pair excluded, median Update() wall time, constructor defaults unchanged",
+  "cases": [
+    {
+      "case": "tube",
+      "resolution": 64,
+      "input_points": 2114,
+      "input_faces": 4224,
+      "output_points": 31,
+      "output_lines": 30,
+      "repeats": 5,
+      "baseline_seconds": [
+        0.3032456,
+        0.295851,
+        0.2940664,
+        0.2981129,
+        0.2909636
+      ],
+      "optimized_seconds": [
+        0.2844284,
+        0.2865025,
+        0.2823157,
+        0.2893741,
+        0.2824111
+      ],
+      "baseline_median": 0.295851,
+      "optimized_median": 0.2844284,
+      "speedup": 1.040159843391166,
+      "reduction_percent": 3.8609299951664733,
+      "all_arrays_exact": true
+    },
+    {
+      "case": "bent",
+      "resolution": 128,
+      "input_points": 8322,
+      "input_faces": 16640,
+      "output_points": 280,
+      "output_lines": 279,
+      "repeats": 5,
+      "baseline_seconds": [
+        2.0585686,
+        2.0987563,
+        2.0994962,
+        2.0897825,
+        2.0573066
+      ],
+      "optimized_seconds": [
+        1.7151631,
+        1.662124,
+        1.6668555,
+        1.6641427,
+        1.7045196
+      ],
+      "baseline_median": 2.0897825,
+      "optimized_median": 1.6668555,
+      "speedup": 1.2537274526796114,
+      "reduction_percent": 20.237847718602296,
+      "all_arrays_exact": true
+    },
+    {
+      "case": "branch",
+      "resolution": 72,
+      "input_points": 4776,
+      "input_faces": 9548,
+      "output_points": 323,
+      "output_lines": 322,
+      "repeats": 5,
+      "baseline_seconds": [
+        0.7304967,
+        0.7260034,
+        0.7512794,
+        0.717988,
+        0.7150053
+      ],
+      "optimized_seconds": [
+        0.6558443,
+        0.6634466,
+        0.6638052,
+        0.6486904,
+        0.6360052
+      ],
+      "baseline_median": 0.7260034,
+      "optimized_median": 0.6558443,
+      "speedup": 1.1069752378727693,
+      "reduction_percent": 9.66374262159102,
+      "all_arrays_exact": true
+    },
+    {
+      "case": "Data/Testing/hand.vtp",
+      "resolution": 0,
+      "input_points": 61082,
+      "input_faces": 122160,
+      "output_points": 1032,
+      "output_lines": 1031,
+      "repeats": 3,
+      "baseline_seconds": [
+        33.2669731,
+        32.7005929,
+        33.0291424
+      ],
+      "optimized_seconds": [
+        25.1323868,
+        25.0111841,
+        25.4604965
+      ],
+      "baseline_median": 33.0291424,
+      "optimized_median": 25.1323868,
+      "speedup": 1.3142063530551742,
+      "reduction_percent": 23.90844880065671,
+      "all_arrays_exact": true
+    }
+  ],
+  "regression": {
+    "cases": 5,
+    "lhs_rhs_byte_exact_each_iteration": true,
+    "double_coordinates_exact": true,
+    "ordered_edges_exact": true,
+    "input_vertex_correspondence_exact": true,
+    "ctest": "SkeletonContractionExact passed"
+  },
+  "plugin_smoke": {
+    "release_build_passed": true,
+    "proxy": "SHYXSkeletonExtraction",
+    "defaults_unchanged": true,
+    "points": 23,
+    "lines": 22,
+    "all_arrays_exact_vs_baseline": true
+  }
+}

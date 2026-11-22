@@ -21,6 +21,7 @@
 #include <vtkStaticPointLocator.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <limits>
 
@@ -29,6 +30,55 @@ namespace
 constexpr const char* RadiusName = "MaximumInscribedSphereRadius";
 constexpr const char* EdgeName = "EdgeArray";
 constexpr const char* CoordName = "EdgePCoordArray";
+using Clock = std::chrono::steady_clock;
+double ElapsedMs(Clock::time_point start)
+{
+  return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+}
+
+bool SameAnchors(vtkPolyData* a, vtkPolyData* b)
+{
+  if (!a || !b || a->GetNumberOfPoints() != b->GetNumberOfPoints() ||
+    a->GetNumberOfCells() != b->GetNumberOfCells() || a->GetNumberOfLines() != b->GetNumberOfLines()) return false;
+  for (vtkIdType id = 0; id < a->GetNumberOfPoints(); ++id)
+  {
+    double x[3], y[3]; a->GetPoint(id, x); b->GetPoint(id, y);
+    if (!std::equal(x, x + 3, y)) return false;
+  }
+  vtkNew<vtkIdList> x;
+  vtkNew<vtkIdList> y;
+  for (vtkIdType id = 0; id < a->GetNumberOfCells(); ++id)
+  {
+    a->GetCellPoints(id, x); b->GetCellPoints(id, y);
+    if (a->GetCellType(id) != b->GetCellType(id) || x->GetNumberOfIds() != y->GetNumberOfIds()) return false;
+    for (vtkIdType i = 0; i < x->GetNumberOfIds(); ++i) if (x->GetId(i) != y->GetId(i)) return false;
+  }
+  for (const auto* name : {RadiusName, EdgeName, CoordName})
+  {
+    auto* left = a->GetPointData()->GetArray(name);
+    auto* right = b->GetPointData()->GetArray(name);
+    if (!left || !right || left->GetNumberOfComponents() != right->GetNumberOfComponents() ||
+      left->GetNumberOfTuples() != right->GetNumberOfTuples()) return false;
+    for (vtkIdType i = 0; i < left->GetNumberOfTuples(); ++i)
+      for (int c = 0; c < left->GetNumberOfComponents(); ++c)
+        if (left->GetComponent(i, c) != right->GetComponent(i, c)) return false;
+  }
+  return true;
+}
+
+void MergePaths(vtkAppendPolyData* append, vtkPolyData* available)
+{
+  vtkNew<vtkCleanPolyData> clean;
+  clean->SetInputConnection(append->GetOutputPort());
+  clean->ToleranceIsAbsoluteOn();
+  clean->SetAbsoluteTolerance(0.0);
+  clean->SetOutputPointsPrecision(vtkAlgorithm::DOUBLE_PRECISION);
+  clean->ConvertLinesToPointsOff();
+  clean->ConvertPolysToLinesOff();
+  clean->ConvertStripsToPolysOff();
+  clean->Update();
+  available->ShallowCopy(clean->GetOutput());
+}
 
 struct Location
 {
@@ -164,8 +214,12 @@ vtkSmartPointer<vtkPolyData> MakePath(const std::vector<Sample>& samples, int pa
 
 void SHYXAppendVmtkInnerSeedPaths(const SHYXVmtkVoronoiData& data,
   vtkPolyData* anchors, const std::vector<SHYXVmtkInnerSeedPath>& requests,
-  vtkPolyData* output, std::vector<SHYXVmtkInnerSeedResult>& results)
+  vtkPolyData* output, std::vector<SHYXVmtkInnerSeedResult>& results,
+  SHYXVmtkInnerSeedCache* cache, SHYXVmtkInnerSeedStats* stats)
 {
+  SHYXVmtkInnerSeedStats measured;
+  auto& metrics = stats ? *stats : measured;
+  metrics = {};
   results.assign(requests.size(), {});
   output->Initialize();
   if (anchors) output->ShallowCopy(anchors);
@@ -186,12 +240,34 @@ void SHYXAppendVmtkInnerSeedPaths(const SHYXVmtkVoronoiData& data,
     return;
   }
 
+  std::size_t prefix = 0;
+  if (cache)
+  {
+    const bool valid = cache->Geometry == &data && cache->Diagram == data.Diagram &&
+      cache->DiagramTime == data.Diagram->GetMTime() && SameAnchors(cache->Base, anchors);
+    if (!valid)
+    {
+      cache->Entries.clear();
+      cache->Geometry = &data;
+      cache->Diagram = data.Diagram;
+      cache->Base = vtkSmartPointer<vtkPolyData>::New();
+      cache->Base->DeepCopy(anchors);
+    }
+    while (prefix < requests.size() && prefix < cache->Entries.size() &&
+      cache->Entries[prefix].Request == requests[prefix]) ++prefix;
+    cache->Entries.resize(prefix);
+    for (std::size_t i = 0; i < prefix; ++i) results[i] = cache->Entries[i].Result;
+  }
+  metrics.Reused = prefix;
+  metrics.Recomputed = requests.size() - prefix;
   vtkNew<vtkStaticPointLocator> anchorLocator;
-  anchorLocator->SetDataSet(anchors);
-  anchorLocator->BuildLocator();
+  vtkNew<vtkStaticPointLocator> poleLocator;
+  std::vector<vtkIdType> validIds;
+  const auto preparationStart = Clock::now();
+  if (prefix < requests.size())
+  {
   vtkNew<vtkPoints> validPoints;
   validPoints->SetDataTypeToDouble();
-  std::vector<vtkIdType> validIds;
   for (vtkIdType id = 0; id < static_cast<vtkIdType>(data.Points.size()); ++id)
   {
     if (Usable(data, id) && std::isfinite(voronoiRadii->GetTuple1(id)) &&
@@ -203,18 +279,20 @@ void SHYXAppendVmtkInnerSeedPaths(const SHYXVmtkVoronoiData& data,
   }
   if (validIds.empty())
   {
-    for (auto& result : results) result.Status = "no_valid_voronoi_nodes";
+    for (std::size_t i = prefix; i < results.size(); ++i) results[i].Status = "no_valid_voronoi_nodes";
     return;
   }
   vtkNew<vtkPolyData> validDiagram;
   validDiagram->SetPoints(validPoints);
-  vtkNew<vtkStaticPointLocator> poleLocator;
   poleLocator->SetDataSet(validDiagram);
   poleLocator->BuildLocator();
   // Complete lazy connectivity before any descent; cached numeric geometry is
   // immutable and no Delaunay/Voronoi reconstruction is needed for an edit.
   data.Diagram->BuildCells();
   data.Diagram->BuildLinks();
+  }
+  metrics.PreparationMs = ElapsedMs(preparationStart);
+  if (cache) cache->DiagramTime = data.Diagram->GetMTime();
 
   vtkNew<vtkPolyData> base;
   base->ShallowCopy(anchors);
@@ -223,30 +301,53 @@ void SHYXAppendVmtkInnerSeedPaths(const SHYXVmtkVoronoiData& data,
   baseIds->SetNumberOfValues(base->GetNumberOfCells());
   baseIds->FillValue(-1);
   base->GetCellData()->AddArray(baseIds);
+  vtkNew<vtkPolyData> available;
+  available->ShallowCopy(base);
   vtkNew<vtkAppendPolyData> append;
   append->SetOutputPointsPrecision(vtkAlgorithm::DOUBLE_PRECISION);
   append->AddInputData(base);
   int added = 0;
-  for (std::size_t index = 0; index < requests.size(); ++index)
+  for (std::size_t i = 0; i < prefix; ++i)
+    if (cache->Entries[i].Path) { append->AddInputData(cache->Entries[i].Path); ++added; }
+  if (added > 0)
+  {
+    const auto start = Clock::now();
+    MergePaths(append, available);
+    metrics.MergeMs += ElapsedMs(start);
+  }
+  for (std::size_t index = prefix; index < requests.size(); ++index)
   {
     const auto& request = requests[index];
     auto& result = results[index];
+    const auto remember = [&](vtkPolyData* path = nullptr)
+    {
+      if (cache) cache->Entries.push_back({ request, result, path });
+    };
     result.Resolved = request;
     if (!std::all_of(request.begin(), request.end(), [](double v) { return std::isfinite(v); }))
     {
       result.Status = "invalid_coordinates";
+      remember();
       continue;
     }
+    // Rebuild against the current accumulated lines, including successful
+    // earlier items. Recomputing from the base avoids stale/self dependencies.
+    anchorLocator->SetDataSet(available);
+    anchorLocator->BuildLocator();
+    edges = available->GetPointData()->GetArray(EdgeName);
+    coords = available->GetPointData()->GetArray(CoordName);
+    anchorRadii = available->GetPointData()->GetArray(RadiusName);
     const vtkIdType a = anchorLocator->FindClosestPoint(request.data());
     const vtkIdType b = anchorLocator->FindClosestPoint(request.data() + 6);
-    anchors->GetPoint(a, result.Resolved.data());
-    anchors->GetPoint(b, result.Resolved.data() + 6);
+    available->GetPoint(a, result.Resolved.data());
+    available->GetPoint(b, result.Resolved.data() + 6);
     result.Pole = validIds[poleLocator->FindClosestPoint(request.data() + 3)];
     std::copy(data.Points[result.Pole].begin(), data.Points[result.Pole].end(),
       result.Resolved.begin() + 3);
     if (a == b)
     {
       result.Status = "same_endpoints";
+      remember();
       continue;
     }
     const auto location = [&](vtkIdType id)
@@ -256,20 +357,27 @@ void SHYXAppendVmtkInnerSeedPaths(const SHYXVmtkVoronoiData& data,
     };
     vtkNew<vtkIdList> sources;
     sources->InsertNextId(result.Pole);
+    const auto solveStart = Clock::now();
+    ++metrics.FastMarchingSolves;
     auto times = SHYXSolveVmtkFastMarching(data, sources, nullptr);
+    metrics.FastMarchingMs += ElapsedMs(solveStart);
     vtkNew<vtkSHYXInnerPathTracer> tracer;
     std::vector<Sample> first, second;
-    if (!tracer->Trace(data, times, location(a), result.Pole, first) ||
-      !tracer->Trace(data, times, location(b), result.Pole, second))
+    const auto traceStart = Clock::now();
+    const bool reached = tracer->Trace(data, times, location(a), result.Pole, first) &&
+      tracer->Trace(data, times, location(b), result.Pole, second);
+    metrics.BacktracingMs += ElapsedMs(traceStart);
+    if (!reached)
     {
       result.Status = "unreachable_or_stalled";
+      remember();
       continue;
     }
     // Preserve picked endpoints exactly (also handles the optional cap stubs).
     const auto exactEndpoint = [&](vtkIdType id)
     {
       Sample sample{};
-      anchors->GetPoint(id, sample.Point.data());
+      available->GetPoint(id, sample.Point.data());
       sample.Radius = anchorRadii->GetTuple1(id);
       sample.Where = location(id);
       return sample;
@@ -286,25 +394,19 @@ void SHYXAppendVmtkInnerSeedPaths(const SHYXVmtkVoronoiData& data,
     if (joined.size() < 3)
     {
       result.Status = "collapsed_path";
+      remember();
       continue;
     }
-    append->AddInputData(MakePath(joined, static_cast<int>(index)));
+    auto path = MakePath(joined, static_cast<int>(index));
+    append->AddInputData(path);
     result.Status = "ok";
+    remember(path);
     ++added;
-  }
-  if (added > 0)
-  {
     // Only exact coincidences are joined. A/B were copied from the anchor
     // samples, so they become shared vertices without welding nearby vessels.
-    vtkNew<vtkCleanPolyData> clean;
-    clean->SetInputConnection(append->GetOutputPort());
-    clean->ToleranceIsAbsoluteOn();
-    clean->SetAbsoluteTolerance(0.0);
-    clean->SetOutputPointsPrecision(vtkAlgorithm::DOUBLE_PRECISION);
-    clean->ConvertLinesToPointsOff();
-    clean->ConvertPolysToLinesOff();
-    clean->ConvertStripsToPolysOff();
-    clean->Update();
-    output->ShallowCopy(clean->GetOutput());
+    const auto mergeStart = Clock::now();
+    MergePaths(append, available);
+    metrics.MergeMs += ElapsedMs(mergeStart);
   }
+  if (added > 0) output->ShallowCopy(available);
 }
