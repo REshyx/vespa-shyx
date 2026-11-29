@@ -329,6 +329,21 @@ int main(int argc, char** argv)
     props->InitTraversal();
     while (auto* prop = props->GetNextProp()) handles += vtkPointHandleRepresentation3D::SafeDownCast(prop) ? 1 : 0;
     require(handles == 3, "Selected item must show exactly three handles");
+    list->item(0)->setSelected(true); events();
+    int multiHandles = 0;
+    props->InitTraversal();
+    while (auto* prop = props->GetNextProp())
+      multiHandles += vtkPointHandleRepresentation3D::SafeDownCast(prop) ? 1 : 0;
+    require(list->item(0)->isSelected() && list->item(1)->isSelected() && multiHandles == 6,
+      "Selecting two paths did not show three handles for each");
+    list->item(0)->setSelected(false);
+    list->setCurrentRow(1); events();
+    handles = 0;
+    props->InitTraversal();
+    while (auto* prop = props->GetNextProp())
+      handles += vtkPointHandleRepresentation3D::SafeDownCast(prop) ? 1 : 0;
+    require(handles == 3 && !list->item(0)->isSelected(),
+      "Returning to one path left the other path's handles visible");
     const auto checkHandlesOnPreview = [&](const char* stage)
     {
       vtkPolyData* selected = nullptr;
@@ -512,7 +527,7 @@ int main(int argc, char** argv)
         "Clearing the list did not remove cached entries without solving");
     }
     std::cout << "INNER_SEED_EDITOR_PASS: plugin load, capped tube, default mapping, enable/list, "
-      "add/edit/select, free P, three handles, mouse dragging P/A, Apply, post-processing highlight, reopening, disable, Reset, remove all\n";
+      "add/edit/select, free P, three handles, multi-select handles, mouse dragging P/A, Apply, post-processing highlight, reopening, disable, Reset, remove all\n";
     window.hide(); events();
   }
   catch (const std::exception& error)

@@ -39,7 +39,9 @@
 #include <QHeaderView>
 #include <QHideEvent>
 #include <QHBoxLayout>
+#include <QItemSelectionModel>
 #include <QLabel>
+#include <QList>
 #include <QListWidget>
 #include <QPushButton>
 #include <QShowEvent>
@@ -163,20 +165,24 @@ pqSHYXInnerSeedPathsWidget::pqSHYXInnerSeedPathsWidget(
   editorLayout->setSpacing(5);
   auto* tip = new QLabel(tr("Each path has three points: A → P → B. A/B snap to the existing "
     "centerline in screen space on release. P moves freely and snaps to a Voronoi node on Apply. "
-    "Select a path to highlight it and adjust its three handles."), this->Editor);
+    "Click selects one path. Ctrl+click toggles paths and Shift+click selects a range; every "
+    "selected path is highlighted and shows its own three handles. The table edits the current path."),
+    this->Editor);
   tip->setWordWrap(true);
   editorLayout->addWidget(tip);
   this->List = new QListWidget(this->Editor);
   this->List->setObjectName("SHYXInnerSeedPathList");
-  this->List->setSelectionMode(QAbstractItemView::SingleSelection);
+  this->List->setSelectionMode(QAbstractItemView::ExtendedSelection);
+  this->List->setToolTip(tr("Click selects one path. Ctrl+click toggles a path. Shift+click selects a range."));
   this->List->setMaximumHeight(130);
   this->List->setMinimumHeight(64);
   editorLayout->addWidget(this->List);
   auto* buttons = new QHBoxLayout();
   this->Add = new QPushButton(tr("Add path"), this->Editor);
   this->Add->setObjectName("SHYXAddInnerSeedPath");
-  this->Remove = new QPushButton(tr("Remove path"), this->Editor);
+  this->Remove = new QPushButton(tr("Remove selected"), this->Editor);
   this->Remove->setObjectName("SHYXRemoveInnerSeedPath");
+  this->Remove->setToolTip(tr("Remove every selected path"));
   buttons->addWidget(this->Add);
   buttons->addWidget(this->Remove);
   buttons->addStretch();
@@ -204,7 +210,7 @@ pqSHYXInnerSeedPathsWidget::pqSHYXInnerSeedPathsWidget(
   QObject::connect(this->Enable, &QCheckBox::toggled, this, &pqSHYXInnerSeedPathsWidget::enabledChanged);
   QObject::connect(this->Add, &QPushButton::clicked, this, &pqSHYXInnerSeedPathsWidget::addPath);
   QObject::connect(this->Remove, &QPushButton::clicked, this, &pqSHYXInnerSeedPathsWidget::removePath);
-  QObject::connect(this->List, &QListWidget::currentRowChanged, this, &pqSHYXInnerSeedPathsWidget::selectPath);
+  QObject::connect(this->List, &QListWidget::itemSelectionChanged, this, &pqSHYXInnerSeedPathsWidget::selectPath);
   QObject::connect(this->Coordinates, &QTableWidget::cellChanged, this,
     &pqSHYXInnerSeedPathsWidget::editCoordinate);
   if (auto* source = pqApplicationCore::instance()->getServerManagerModel()
@@ -274,14 +280,61 @@ const pqSHYXInnerSeedPathsWidget::Result* pqSHYXInnerSeedPathsWidget::resultAt(i
   return result.Requested == requested ? &result : nullptr;
 }
 
+std::vector<int> pqSHYXInnerSeedPathsWidget::selectedIndices() const
+{
+  std::vector<int> rows;
+  const int count = this->Packed.size() / 9;
+  for (auto* item : this->List->selectedItems())
+  {
+    const int row = this->List->row(item);
+    if (row >= 0 && row < count) rows.push_back(row);
+  }
+  std::sort(rows.begin(), rows.end());
+  return rows;
+}
+
+int pqSHYXInnerSeedPathsWidget::editIndex() const
+{
+  const auto selected = this->selectedIndices();
+  if (selected.empty()) return -1;
+  const int current = this->List->currentRow();
+  if (std::find(selected.begin(), selected.end(), current) != selected.end()) return current;
+  return selected.front();
+}
+
 void pqSHYXInnerSeedPathsWidget::rebuildList()
 {
-  const int previous = this->List->currentRow();
+  const int count = this->Packed.size() / 9;
+  const int oldCount = this->List->count();
+  QList<int> selected;
+  if (oldCount == count)
+    for (auto* item : this->List->selectedItems()) selected.append(this->List->row(item));
+  int current = this->List->currentRow();
   QSignalBlocker blocker(this->List);
   this->List->clear();
-  for (int i = 0; i < this->Packed.size() / 9; ++i)
+  for (int i = 0; i < count; ++i)
     this->List->addItem(tr("Path %1  ·  A → P → B").arg(i + 1));
-  this->List->setCurrentRow(this->List->count() ? std::clamp(previous, 0, this->List->count() - 1) : -1);
+  auto* model = this->List->selectionModel();
+  if (count > 0 && !selected.isEmpty())
+  {
+    bool currentKept = false;
+    int lowest = count;
+    for (int row : selected)
+    {
+      if (row < 0 || row >= count) continue;
+      model->select(this->List->model()->index(row, 0), QItemSelectionModel::Select);
+      lowest = std::min(lowest, row);
+      if (row == current) currentKept = true;
+    }
+    if (!currentKept) current = lowest;
+    if (current >= 0 && current < count)
+      model->setCurrentIndex(this->List->model()->index(current, 0), QItemSelectionModel::Current);
+  }
+  else if (count > 0)
+  {
+    current = std::clamp(current, 0, count - 1);
+    model->setCurrentIndex(this->List->model()->index(current, 0), QItemSelectionModel::ClearAndSelect);
+  }
   this->refreshAnchors();
   this->syncEditor();
   this->syncScene();
@@ -289,17 +342,20 @@ void pqSHYXInnerSeedPathsWidget::rebuildList()
 
 void pqSHYXInnerSeedPathsWidget::syncEditor()
 {
-  const int index = this->List->currentRow();
-  const bool selected = index >= 0 && index < this->Packed.size() / 9;
-  this->Remove->setEnabled(selected);
-  this->Coordinates->setEnabled(selected);
+  const auto selected = this->selectedIndices();
+  const int index = this->editIndex();
+  const bool hasSelection = index >= 0;
+  this->Remove->setEnabled(!selected.empty());
+  this->Coordinates->setEnabled(hasSelection);
   QSignalBlocker blocker(this->Coordinates);
-  if (!selected)
+  if (!hasSelection)
   {
     for (int row = 0; row < 3; ++row)
       for (int column = 0; column < 3; ++column)
         this->Coordinates->item(row, column)->setText(QString());
-    this->Status->setText(tr("Apply Voronoi centerlines first, then add a path."));
+    this->Status->setText(this->Packed.isEmpty()
+      ? tr("Apply Voronoi centerlines first, then add a path.")
+      : tr("Select a path to edit its coordinates. Ctrl+click toggles paths. Shift+click selects a range."));
     return;
   }
   const Path path = this->pathAt(index);
@@ -310,78 +366,92 @@ void pqSHYXInnerSeedPathsWidget::syncEditor()
       item->setText(QString::number(path[row * 3 + column], 'g', 8));
       item->setToolTip(QString::number(path[row * 3 + column], 'g', 17));
     }
+  QString detail;
   if (const auto* result = this->resultAt(index))
   {
     if (result->Status == "ok")
-      this->Status->setText(tr("Applied. P → Voronoi node %1: %2. Coordinates above retain your "
-        "requested position.").arg(result->Pole).arg(coordinateText(result->Resolved.data() + 3)));
+      detail = tr("Applied. P → Voronoi node %1: %2. Coordinates above retain your "
+        "requested position.").arg(result->Pole).arg(coordinateText(result->Resolved.data() + 3));
     else
     {
-      QString message = pathFailure(result->Status);
+      detail = pathFailure(result->Status);
       if (result->Pole >= 0)
-        message += tr(" P snapped to %1.").arg(coordinateText(result->Resolved.data() + 3));
-      this->Status->setText(message);
+        detail += tr(" P snapped to %1.").arg(coordinateText(result->Resolved.data() + 3));
     }
   }
   else
-    this->Status->setText(tr("Pending. Move P into the missing branch, then Apply."));
+    detail = tr("Pending. Move P into the missing branch, then Apply.");
+  if (selected.size() > 1)
+    detail = tr("%1 paths selected. Coordinates follow path %2. %3")
+      .arg(selected.size()).arg(index + 1).arg(detail);
+  this->Status->setText(detail);
 }
 
-void pqSHYXInnerSeedPathsWidget::refreshAnchors(bool addingPath)
+void pqSHYXInnerSeedPathsWidget::refreshAnchors()
 {
-  this->Anchors = nullptr;
+  this->AnchorSource = nullptr;
   if (auto* filter = algorithm(this->proxy()))
   {
     auto* source = filter->GetInnerSeedPreviewCenterlines();
     if (!source) source = filter->GetInnerSeedAnchorCenterlines();
     if (source)
     {
-      const int limit = addingPath ? static_cast<int>(this->Packed.size() / 9) :
-        std::max(0, this->List->currentRow());
-      auto* ids = source->GetCellData()->GetArray("InnerSeedPathId");
-      vtkNew<vtkCellArray> lines;
-      vtkNew<vtkIdList> points;
-      for (vtkIdType cell = 0; cell < source->GetNumberOfCells(); ++cell)
-      {
-        const int id = ids ? static_cast<int>(ids->GetTuple1(cell)) : -1;
-        if (id >= 0 && (id >= limit || id >= this->Packed.size() / 9 || !this->resultAt(id))) continue;
-        source->GetCellPoints(cell, points);
-        lines->InsertNextCell(points);
-      }
-      vtkNew<vtkPolyData> eligible;
-      eligible->SetPoints(source->GetPoints());
-      eligible->SetLines(lines);
-      // Remove unused points as well, so neither FindPoint nor screen-space
-      // picking can select the current item or a later/deleted item.
-      vtkNew<vtkCleanPolyData> compact;
-      compact->SetInputData(eligible);
-      compact->ToleranceIsAbsoluteOn();
-      compact->SetAbsoluteTolerance(0);
-      compact->ConvertLinesToPointsOff();
-      compact->SetOutputPointsPrecision(vtkAlgorithm::DOUBLE_PRECISION);
-      compact->Update();
-      this->Anchors = vtkSmartPointer<vtkPolyData>::New();
-      this->Anchors->ShallowCopy(compact->GetOutput());
+      this->AnchorSource = vtkSmartPointer<vtkPolyData>::New();
+      this->AnchorSource->ShallowCopy(source);
     }
   }
-  const bool available = this->Anchors && this->Anchors->GetNumberOfLines() > 0;
+  const bool available = this->snapTargets(this->Packed.size() / 9)->GetNumberOfLines() > 0;
   this->Add->setEnabled(available);
   this->Add->setToolTip(available ? tr("Add a three-point guide path") :
     tr("Calculate Voronoi centerlines and Apply before adding a path"));
 }
 
-bool pqSHYXInnerSeedPathsWidget::snapEndpoint(double xyz[3], const int* displayPosition) const
+vtkSmartPointer<vtkPolyData> pqSHYXInnerSeedPathsWidget::snapTargets(int exclusivePath) const
 {
-  if (!this->Anchors || this->Anchors->GetNumberOfPoints() == 0) return false;
+  auto empty = vtkSmartPointer<vtkPolyData>::New();
+  if (!this->AnchorSource) return empty;
+  auto* ids = this->AnchorSource->GetCellData()->GetArray("InnerSeedPathId");
+  vtkNew<vtkCellArray> lines;
+  vtkNew<vtkIdList> points;
+  const int pathCount = this->Packed.size() / 9;
+  for (vtkIdType cell = 0; cell < this->AnchorSource->GetNumberOfCells(); ++cell)
+  {
+    const int id = ids ? static_cast<int>(ids->GetTuple1(cell)) : -1;
+    // The path being edited, later items, and stale results are not snap targets.
+    if (id >= 0 && (id >= exclusivePath || id >= pathCount || !this->resultAt(id))) continue;
+    this->AnchorSource->GetCellPoints(cell, points);
+    lines->InsertNextCell(points);
+  }
+  vtkNew<vtkPolyData> eligible;
+  eligible->SetPoints(this->AnchorSource->GetPoints());
+  eligible->SetLines(lines);
+  // Remove unused points as well, so neither FindPoint nor screen-space
+  // picking can select the edited item or a later/deleted item.
+  vtkNew<vtkCleanPolyData> compact;
+  compact->SetInputData(eligible);
+  compact->ToleranceIsAbsoluteOn();
+  compact->SetAbsoluteTolerance(0);
+  compact->ConvertLinesToPointsOff();
+  compact->SetOutputPointsPrecision(vtkAlgorithm::DOUBLE_PRECISION);
+  compact->Update();
+  auto targets = vtkSmartPointer<vtkPolyData>::New();
+  targets->ShallowCopy(compact->GetOutput());
+  return targets;
+}
+
+bool pqSHYXInnerSeedPathsWidget::snapEndpoint(double xyz[3], int pathIndex, const int* displayPosition) const
+{
+  const auto targets = this->snapTargets(pathIndex);
+  if (!targets || targets->GetNumberOfPoints() == 0) return false;
   vtkIdType nearest = -1;
   if (displayPosition && this->SceneRenderer)
   {
     double bestDistance = std::numeric_limits<double>::infinity();
     double bestDepth = std::numeric_limits<double>::infinity();
-    for (vtkIdType id = 0; id < this->Anchors->GetNumberOfPoints(); ++id)
+    for (vtkIdType id = 0; id < targets->GetNumberOfPoints(); ++id)
     {
       double world[3], display[3];
-      this->Anchors->GetPoint(id, world);
+      targets->GetPoint(id, world);
       this->SceneRenderer->SetWorldPoint(world[0], world[1], world[2], 1);
       this->SceneRenderer->WorldToDisplay();
       this->SceneRenderer->GetDisplayPoint(display);
@@ -400,20 +470,21 @@ bool pqSHYXInnerSeedPathsWidget::snapEndpoint(double xyz[3], const int* displayP
     }
   }
   // Numeric world-coordinate edits (or unavailable projection) use 3D distance.
-  if (nearest < 0) nearest = this->Anchors->FindPoint(xyz);
+  if (nearest < 0) nearest = targets->FindPoint(xyz);
   if (nearest < 0) return false;
-  this->Anchors->GetPoint(nearest, xyz);
+  targets->GetPoint(nearest, xyz);
   return true;
 }
 
 void pqSHYXInnerSeedPathsWidget::addPath()
 {
-  this->refreshAnchors(true);
-  if (!this->Anchors || this->Anchors->GetNumberOfLines() == 0) return;
+  this->refreshAnchors();
+  const auto targets = this->snapTargets(this->Packed.size() / 9);
+  if (!targets || targets->GetNumberOfLines() == 0) return;
   Path path{};
   auto* view = qobject_cast<pqRenderView*>(this->view() ? this->view() : pqActiveObjects::instance().activeView());
   auto* renderer = view && view->getRenderViewProxy() ? view->getRenderViewProxy()->GetRenderer() : nullptr;
-  if (!placePathInView(this->Anchors, renderer, path))
+  if (!placePathInView(targets, renderer, path))
   {
     this->Status->setText(tr("Open a 3D view before adding a path."));
     return;
@@ -427,9 +498,10 @@ void pqSHYXInnerSeedPathsWidget::addPath()
 
 void pqSHYXInnerSeedPathsWidget::removePath()
 {
-  const int row = this->List->currentRow();
-  if (row < 0) return;
-  this->Packed.erase(this->Packed.begin() + row * 9, this->Packed.begin() + (row + 1) * 9);
+  const auto rows = this->selectedIndices();
+  if (rows.empty()) return;
+  for (auto it = rows.rbegin(); it != rows.rend(); ++it)
+    this->Packed.erase(this->Packed.begin() + *it * 9, this->Packed.begin() + (*it + 1) * 9);
   Q_EMIT this->pathsChanged();
   Q_EMIT this->changeFinished();
   this->rebuildList();
@@ -437,6 +509,7 @@ void pqSHYXInnerSeedPathsWidget::removePath()
 
 void pqSHYXInnerSeedPathsWidget::selectPath()
 {
+  if (this->MovingHandle) return;
   this->refreshAnchors();
   this->syncEditor();
   this->syncScene();
@@ -444,14 +517,15 @@ void pqSHYXInnerSeedPathsWidget::selectPath()
 
 void pqSHYXInnerSeedPathsWidget::editCoordinate(int row, int column)
 {
-  if (this->Updating || this->List->currentRow() < 0) return;
+  const int index = this->editIndex();
+  if (this->Updating || index < 0) return;
   bool ok;
   const double value = this->Coordinates->item(row, column)->text().toDouble(&ok);
   if (!ok || !std::isfinite(value)) { this->syncEditor(); return; }
-  Path path = this->pathAt(this->List->currentRow());
+  Path path = this->pathAt(index);
   path[row * 3 + column] = value;
-  if (row != 1) this->snapEndpoint(path.data() + row * 3);
-  this->replacePath(this->List->currentRow(), path, true);
+  if (row != 1) this->snapEndpoint(path.data() + row * 3, index);
+  this->replacePath(index, path, true);
   this->syncScene();
 }
 
@@ -520,11 +594,10 @@ void pqSHYXInnerSeedPathsWidget::syncScene()
     this->Callback->SetClientData(this);
     this->Callback->SetCallback(&pqSHYXInnerSeedPathsWidget::handleEvent);
   }
-  const int selected = this->List->currentRow();
-  if (selected >= 0)
+  const double colors[3][3] = { {0.2, 0.95, 0.7}, {1, 0.8, 0.1}, {0.3, 0.7, 1} };
+  for (int index : this->selectedIndices())
   {
-    Path path = this->displayPath(selected);
-    const double colors[3][3] = { {0.2, 0.95, 0.7}, {1, 0.8, 0.1}, {0.3, 0.7, 1} };
+    Path path = this->displayPath(index);
     for (int point = 0; point < 3; ++point)
     {
       auto rep = vtkSmartPointer<vtkPointHandleRepresentation3D>::New();
@@ -545,8 +618,7 @@ void pqSHYXInnerSeedPathsWidget::syncScene()
       handle->AllowHandleResizeOff();
       handle->AddObserver(vtkCommand::InteractionEvent, this->Callback);
       handle->AddObserver(vtkCommand::EndInteractionEvent, this->Callback);
-      this->HandleReps[point] = rep;
-      this->Handles[point] = handle;
+      this->Handles.push_back({ index, point, handle, rep });
       handle->On();
     }
   }
@@ -560,6 +632,7 @@ void pqSHYXInnerSeedPathsWidget::updatePreviews()
   this->PreviewActors.clear();
   auto* output = this->centerlineOutput();
   auto* ids = output ? output->GetCellData()->GetArray("InnerSeedPathId") : nullptr;
+  const auto selectedRows = this->selectedIndices();
   for (int index = 0; index < this->Packed.size() / 9; ++index)
   {
     vtkNew<vtkPolyData> preview;
@@ -579,10 +652,9 @@ void pqSHYXInnerSeedPathsWidget::updatePreviews()
     if (lines->GetNumberOfCells() == 0)
     {
       auto path = this->displayPath(index);
-      if (index == this->List->currentRow())
-        for (int point = 0; point < 3; ++point)
-          if (this->HandleReps[point])
-            this->HandleReps[point]->GetWorldPosition(path.data() + point * 3);
+      for (const auto& binding : this->Handles)
+        if (binding.Path == index && binding.Rep)
+          binding.Rep->GetWorldPosition(path.data() + binding.Point * 3);
       vtkNew<vtkPoints> points;
       points->SetDataTypeToDouble();
       for (int p = 0; p < 3; ++p) points->InsertNextPoint(path.data() + p * 3);
@@ -598,7 +670,7 @@ void pqSHYXInnerSeedPathsWidget::updatePreviews()
     actor->SetMapper(mapper);
     actor->PickableOff();
     actor->UseBoundsOff();
-    const bool selected = index == this->List->currentRow();
+    const bool selected = std::binary_search(selectedRows.begin(), selectedRows.end(), index);
     actor->GetProperty()->SetColor(selected ? 1.0 : 0.55, selected ? 0.8 : 0.65, selected ? 0.1 : 0.7);
     actor->GetProperty()->SetLineWidth(selected ? 3 : 1);
     actor->GetProperty()->SetOpacity(selected ? 1 : 0.5);
@@ -611,17 +683,16 @@ void pqSHYXInnerSeedPathsWidget::updatePreviews()
 
 void pqSHYXInnerSeedPathsWidget::clearScene()
 {
-  for (auto& handle : this->Handles)
+  for (auto& binding : this->Handles)
   {
-    if (handle)
+    if (binding.Widget)
     {
-      handle->RemoveObserver(this->Callback);
-      handle->Off();
-      handle->SetInteractor(nullptr);
-      handle = nullptr;
+      binding.Widget->RemoveObserver(this->Callback);
+      binding.Widget->Off();
+      binding.Widget->SetInteractor(nullptr);
     }
   }
-  for (auto& rep : this->HandleReps) rep = nullptr;
+  this->Handles.clear();
   if (this->SceneRenderer)
     for (auto& actor : this->PreviewActors) this->SceneRenderer->RemoveActor(actor);
   this->PreviewActors.clear();
@@ -636,24 +707,24 @@ void pqSHYXInnerSeedPathsWidget::handleEvent(vtkObject* caller, unsigned long ev
 
 void pqSHYXInnerSeedPathsWidget::moveHandle(vtkObject* caller, unsigned long event)
 {
-  if (this->Updating || this->List->currentRow() < 0) return;
-  for (int point = 0; point < 3; ++point)
+  if (this->Updating) return;
+  for (const auto& binding : this->Handles)
   {
-    if (caller != this->Handles[point]) continue;
-    Path path = this->pathAt(this->List->currentRow());
-    this->HandleReps[point]->GetWorldPosition(path.data() + point * 3);
+    if (caller != binding.Widget || binding.Path < 0 || binding.Path >= this->Packed.size() / 9) continue;
+    Path path = this->pathAt(binding.Path);
+    binding.Rep->GetWorldPosition(path.data() + binding.Point * 3);
     const bool finished = event == vtkCommand::EndInteractionEvent;
-    if (finished && point != 1)
+    if (finished && binding.Point != 1)
     {
-      auto* handle = this->Handles[point].GetPointer();
-      this->snapEndpoint(path.data() + point * 3,
+      auto* handle = binding.Widget.GetPointer();
+      this->snapEndpoint(path.data() + binding.Point * 3, binding.Path,
         handle->GetInteractor() ? handle->GetInteractor()->GetEventPosition() : nullptr);
-      this->HandleReps[point]->SetWorldPosition(path.data() + point * 3);
+      binding.Rep->SetWorldPosition(path.data() + binding.Point * 3);
     }
     this->MovingHandle = true;
-    this->replacePath(this->List->currentRow(), path, finished);
+    this->replacePath(binding.Path, path, finished);
     this->MovingHandle = false;
-    if (finished && point == 1)
+    if (finished && binding.Point == 1)
     {
       if (auto* view = qobject_cast<pqRenderView*>(this->view()))
       {

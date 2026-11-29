@@ -44,6 +44,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdlib>
 #include <limits>
 #include <map>
@@ -52,6 +53,11 @@
 #include <sstream>
 #include <string>
 #include <vector>
+
+#ifdef VTKSHYXDATASETTOPARTITIONEDCOLLECTION_HAVE_TBB
+#include <tbb/blocked_range.h>
+#include <tbb/parallel_for.h>
+#endif
 
 VTK_ABI_NAMESPACE_BEGIN
 
@@ -787,20 +793,20 @@ void AddBoundaryRadialValueArray(vtkPolyData* pd, const char* arrayName, double 
 
   const double geomTol = 1e-12 * std::max(1.0, scale);
   const double rayTol = 1e-9;
-  for (vtkIdType p = 0; p < nPts; ++p)
-  {
+  double* radialValues = values->GetPointer(0);
+  auto assignRadialValue = [&](vtkIdType p) {
     if (isBoundaryPoint[static_cast<size_t>(p)])
     {
-      values->SetValue(p, 0.0);
-      continue;
+      radialValues[p] = 0.0;
+      return;
     }
 
     const double q[2] = { uv[static_cast<size_t>(p)][0], uv[static_cast<size_t>(p)][1] };
     const double qNorm = std::sqrt(q[0] * q[0] + q[1] * q[1]);
     if (qNorm <= geomTol)
     {
-      values->SetValue(p, 1.0);
-      continue;
+      radialValues[p] = 1.0;
+      return;
     }
 
     double bestS = std::numeric_limits<double>::infinity();
@@ -828,9 +834,24 @@ void AddBoundaryRadialValueArray(vtkPolyData* pd, const char* arrayName, double 
     {
       double raw = 1.0 / bestS;
       raw = std::max(0.0, std::min(1.0, raw));
-      values->SetValue(p, 1.0 - std::pow(raw, exponent));
+      radialValues[p] = 1.0 - std::pow(raw, exponent);
     }
+  };
+
+#ifdef VTKSHYXDATASETTOPARTITIONEDCOLLECTION_HAVE_TBB
+  tbb::parallel_for(
+    tbb::blocked_range<vtkIdType>(0, nPts, 64), [&](const tbb::blocked_range<vtkIdType>& range) {
+      for (vtkIdType p = range.begin(); p != range.end(); ++p)
+      {
+        assignRadialValue(p);
+      }
+    });
+#else
+  for (vtkIdType p = 0; p < nPts; ++p)
+  {
+    assignRadialValue(p);
   }
+#endif
 
   for (vtkIdType cid = 0; cid < nCells; ++cid)
   {

@@ -182,7 +182,7 @@ private:
 
   int FlipNormals = 0;
   int StopFastMarchingOnReachingTarget = 0;
-  int AppendEndPointsToCenterlines = 1;
+  int AppendEndPointsToCenterlines = 0;
   int UseOctreeDelaunay = 0;
   int DelaunayBackend = 0;
   double AdvancementRatio = 1.02;

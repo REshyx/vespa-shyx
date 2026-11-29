@@ -26,8 +26,9 @@ class vtkPolyData;
 class vtkRenderer;
 class vtkSMProperty;
 
-/** List of fixed A/P/B guide paths. Only the selected item owns three handles.
- * A/B snap on release; P remains free until server-side Voronoi solving on Apply.
+/** List of fixed A/P/B guide paths. Ctrl+click toggles items and Shift+click
+ * selects a range; every selected item owns three handles. A/B snap on release;
+ * P remains free until server-side Voronoi solving on Apply.
  */
 class pqSHYXInnerSeedPathsWidget : public pqPropertyWidget
 {
@@ -71,17 +72,27 @@ private:
     Path Requested{};
     Path Resolved{};
   };
+  struct SeedHandle
+  {
+    int Path = -1;
+    int Point = 0;
+    vtkSmartPointer<vtkHandleWidget> Widget;
+    vtkSmartPointer<vtkPointHandleRepresentation3D> Rep;
+  };
   Path pathAt(int index) const;
   Path displayPath(int index) const;
   void replacePath(int index, const Path&, bool finished);
   const Result* resultAt(int index) const;
+  std::vector<int> selectedIndices() const;
+  int editIndex() const;
   void rebuildList();
   void syncEditor();
   void syncScene();
   void updatePreviews();
   void clearScene();
-  void refreshAnchors(bool addingPath = false);
-  bool snapEndpoint(double xyz[3], const int* displayPosition = nullptr) const;
+  void refreshAnchors();
+  vtkSmartPointer<vtkPolyData> snapTargets(int exclusivePath) const;
+  bool snapEndpoint(double xyz[3], int pathIndex, const int* displayPosition = nullptr) const;
   vtkPolyData* centerlineOutput() const;
   static void handleEvent(vtkObject*, unsigned long, void*, void*);
   void moveHandle(vtkObject*, unsigned long);
@@ -95,11 +106,10 @@ private:
   QPushButton* Add = nullptr;
   QPushButton* Remove = nullptr;
   QLabel* Status = nullptr;
-  vtkSmartPointer<vtkPolyData> Anchors;
+  vtkSmartPointer<vtkPolyData> AnchorSource;
   vtkWeakPointer<vtkRenderer> SceneRenderer;
   vtkSmartPointer<vtkCallbackCommand> Callback;
-  std::array<vtkSmartPointer<vtkHandleWidget>, 3> Handles;
-  std::array<vtkSmartPointer<vtkPointHandleRepresentation3D>, 3> HandleReps;
+  std::vector<SeedHandle> Handles;
   std::vector<vtkSmartPointer<vtkActor>> PreviewActors;
   bool Updating = false;
   bool MovingHandle = false;

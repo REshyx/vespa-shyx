@@ -271,8 +271,11 @@
                          animateable="0">
         <BooleanDomain name="bool"/>
         <Documentation>
-          Enable an editable list of extra inner-seed paths. Each item has exactly three
-          handles A, P, B. On release A and B snap to the nearest centerline sample in screen
+          Enable an editable list of extra inner-seed paths. Click selects one item.
+          Ctrl+click toggles items and Shift+click selects a range. Every selected item
+          shows its own three handles A, P, B at the same time; the coordinate table edits
+          the current item, and Remove selected deletes every selected item.
+          On release A and B snap to the nearest centerline sample in screen
           space (frontmost sample breaks projection ties); world-coordinate edits use 3D distance. P moves
           freely and is mapped to the nearest valid Voronoi node only on Apply. Each path
           traces A to P to B using the cached geometry and joins its endpoints exactly.
@@ -327,11 +330,11 @@
                          label="Append End Points"
                          command="SetAppendEndPointsToCenterlines"
                          number_of_elements="1"
-                         default_values="1">
+                         default_values="0">
         <BooleanDomain name="bool"/>
         <Documentation>
-          When on (default), VMTK appends line segments from each inlet/outlet seed on the surface to the
-          corresponding centerline endpoint (Voronoi pole). When off, centerlines stop at poles only.
+          When on, VMTK appends line segments from each inlet/outlet seed on the surface to the
+          corresponding centerline endpoint (Voronoi pole). Off by default: centerlines stop at poles only.
           Voronoi method only.
         </Documentation>
         <Hints>
