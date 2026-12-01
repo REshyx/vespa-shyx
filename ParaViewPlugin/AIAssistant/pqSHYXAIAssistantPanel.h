@@ -1,6 +1,7 @@
 #ifndef pqSHYXAIAssistantPanel_h
 #define pqSHYXAIAssistantPanel_h
 
+#include <QByteArray>
 #include <QDockWidget>
 #include <QImage>
 #include <QJsonArray>
@@ -23,6 +24,14 @@ class QPushButton;
 class QToolButton;
 class QWidget;
 class pqSHYXAIChatView;
+class pqSHYXAIMcpServer;
+
+/** Text plus optional JPEGs from one external (MCP) tool call. */
+struct pqSHYXAIExternalToolResult
+{
+  QString text;
+  QList<QByteArray> jpegs;
+};
 
 /**
  * View-menu dock for SHYX AI Assistant: question / code / dialog editors,
@@ -38,6 +47,14 @@ public:
   pqSHYXAIAssistantPanel(const QString& title, QWidget* parent = nullptr);
   pqSHYXAIAssistantPanel(QWidget* parent = nullptr);
   ~pqSHYXAIAssistantPanel() override;
+
+  /** Dock created for this process, or nullptr before it exists. */
+  static pqSHYXAIAssistantPanel* instance();
+
+  /** Same tools as the in-panel agent. Screenshots come back as JPEG bytes
+   *  and are not queued onto the chat. capture_screenshot is always available. */
+  pqSHYXAIExternalToolResult runExternalTool(const QString& name, const QJsonObject& args);
+  void noteMcpActivity(const QString& text);
 
 protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
@@ -67,8 +84,12 @@ private:
   void clearQuestionImages();
   void applyAssistantReply(const QList<QImage>& images = {});
   bool continueAgentIfNeeded(const QJsonObject& message);
-  QString runAgentTool(const QString& name, const QJsonObject& args);
-  QString executeCodeBoxForAgent(bool captureScreenshot, bool includePipeline);
+  /** jpegSink non-null: external caller. Screenshots are appended there, and
+   *  capture_screenshot ignores the RenderView checkbox. */
+  QString runAgentTool(const QString& name, const QJsonObject& args, QList<QByteArray>* jpegSink = nullptr);
+  QString executeCodeBoxForAgent(
+    bool captureScreenshot, bool includePipeline, QList<QByteArray>* jpegSink = nullptr);
+  void applyMcpServer();
   QString lastScriptOutput(const QJsonObject& args) const;
   bool attachRenderView() const;
   void postJson(const QByteArray& payload);
@@ -109,6 +130,10 @@ private:
   QLineEdit* ApiKeyEdit = nullptr;
   QCheckBox* RenderViewCheck = nullptr;
   QCheckBox* AgentModeCheck = nullptr;
+  QCheckBox* McpEnableCheck = nullptr;
+  QLineEdit* McpPortEdit = nullptr;
+  QLineEdit* McpEndpointEdit = nullptr;
+  pqSHYXAIMcpServer* McpServer = nullptr;
   QPushButton* SendButton = nullptr;
   QToolButton* RefreshModelsButton = nullptr;
   QLabel* StatusLabel = nullptr;

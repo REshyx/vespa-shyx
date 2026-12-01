@@ -1,0 +1,12 @@
+NAME
+  vtkSHYXStableSurface
+DESCRIPTION
+  "Boundary surface with a deterministic cell order (vtkGeometryFilter, then sort by point ids)."
+GROUPS
+  Meshing
+DEPENDS
+  VTK::FiltersGeometry
+PRIVATE_DEPENDS
+  VTK::CommonCore
+  VTK::CommonDataModel
+  VTK::CommonExecutionModel

@@ -1,6 +1,7 @@
 #include "pqSHYXAIAgentTools.h"
 #include "pqSHYXProxyNames.h"
 
+#include "pqSHYXAIMcpServer.h"
 #include "pqSHYXAIMemory.h"
 #include "pqSHYXAIOutputLog.h"
 #include "pqSHYXGrowSelectionWithSimilarController.h"
@@ -1481,7 +1482,8 @@ QString listFilters(const QString& queryRaw)
       "Invert Selection; "
       "Select Similar → By Normal (grow to completion); "
       "Fill Interior (enclosed unselected faces). "
-      "See lookup_shyx_docs. After the user uses them, call inspect_selection.\n");
+      "See lookup_shyx_docs. After the user uses them, call inspect_selection.\n"
+      "External MCP serves these same tools at the localhost URL from describe_proxy('mcp').\n");
   }
   return out;
 }
@@ -1678,6 +1680,44 @@ QString describeClientTool(const QString& query)
     return {};
   }
   const QString ql = q.toLower();
+  if (ql == QLatin1String("mcp") || ql.contains(QLatin1String("model context protocol")) ||
+    ql.contains(QLatin1String("shyx mcp")) || ql == QLatin1String("external mcp"))
+  {
+    QString url = QStringLiteral("http://127.0.0.1:8765/mcp");
+    QString state = QStringLiteral("The server starts with the SHYX AI Assistant dock.");
+    if (pqSHYXAIMcpServer* mcp = pqSHYXAIMcpServer::instance())
+    {
+      if (mcp->isListening())
+      {
+        url = mcp->endpoint();
+        state = QStringLiteral("Listening now.");
+      }
+      else
+      {
+        state = QStringLiteral("The External MCP checkbox is off, so nothing is listening.");
+      }
+    }
+    return QStringLiteral(
+             "SHYX MCP server (localhost; not a pipeline filter)\n"
+             "The same agent tools as this assistant (inspect_pipeline, describe_proxy, "
+             "set_code_script, run_code_script, capture_screenshot, and the rest) are served "
+             "over MCP so an external AI client can operate this ParaView process.\n"
+             "URL: %1\n"
+             "%2\n"
+             "Bind is 127.0.0.1 only, plus ::1 when that listen succeeds. Use 127.0.0.1 in the "
+             "client, not a LAN address.\n"
+             "Transport: MCP streamable HTTP. POST JSON-RPC to that URL. "
+             "Clients that only launch a command can run ParaViewPlugin/AIAssistant/shyx_mcp_stdio.py "
+             "(env SHYX_MCP_PORT, or --port). A URL client uses {\"url\": \"%3\"}.\n"
+             "set_code_script writes the dock code box. run_code_script executes it here.\n"
+             "Turn it off with the External MCP checkbox in the folded API / options section "
+             "at the bottom of View → SHYX AI Assistant. "
+             "Port and the checkbox are stored in QSettings group VESPA/SHYXAIAssistant "
+             "(mcpPort, mcpEnabled). SHYX_MCP_PORT overrides the port when ParaView starts.\n"
+             "Any program on this machine can call the tools while it is listening, including "
+             "run_code_script.\n")
+      .arg(url, state, url);
+  }
   const bool memory = ql == QLatin1String("memory") || ql == QLatin1String("agent.md") ||
     ql == QLatin1String("agent memory") || ql.contains(QLatin1String("long-term memory")) ||
     ql.contains(QLatin1String("long term memory")) || ql.contains(QLatin1String("shyx memory")) ||
@@ -1959,8 +1999,10 @@ QString describeClientTool(const QString& query)
       "history shows only \"+\".\n"
       "To put the Delete-key behaviour on the wheel, check SHYX Delete Selected Cells "
       "(SHYXDeleteSelectedCellsFilter, which copies the active selection). To get the built-in "
-      "surface extraction, check Extract Surface (DataSetSurfaceFilter). Both are ordinary rows of "
-      "the checklist now; there are no dedicated wheel actions.\n"
+      "surface extraction, check Extract Surface (DataSetSurfaceFilter). Its cell order is not "
+      "stable across re-execution; check SHYX Stable Surface (SHYXStableSurface) when a later "
+      "index selection must survive a state reload. These are ordinary rows of "
+      "the checklist; there are no dedicated wheel actions.\n"
       "Configuration: left-click the \"+\" sector to open a checklist with two sections, SHYX and "
       "ParaView / VESPA built-in, listing every filter in this build that takes an Input "
       "(search box, All/None). Checked "
@@ -1971,7 +2013,7 @@ QString describeClientTool(const QString& query)
       "field has focus. The ` key is only swallowed once the wheel is open. "
       "The wheel itself has no Python constructor.\n"
       "Filter parameters: describe_proxy('SHYXDeleteSelectedCellsFilter'), "
-      "describe_proxy('DataSetSurfaceFilter').\n");
+      "describe_proxy('DataSetSurfaceFilter'), describe_proxy('SHYXStableSurface').\n");
   }
   if (selectBlock && !sphere && !grow)
   {
@@ -2644,9 +2686,21 @@ const ShyxExtra kShyxExtra[] = {
     "active selection into the Selection widget (Extract Selection-style); "
     "Copy Active Selection is only needed if the selection changes afterwards. "
     "InvertSelection (default off) deletes the complement of the selection. "
+    "The saved selection is cell indices. On Extract Surface those indices are not stable "
+    "across re-execution; extract with SHYXStableSurface first if the state file must delete "
+    "the same faces after reload. "
     "RenderView shortcut Delete (and the selection context menu Delete Selected Cells) "
     "creates this filter on the selected vtkDataSet and Applies it. Only unmodified Delete "
     "is handled. Delete does nothing while focus is outside the 3D view." },
+  { "SHYXStableSurface",
+    "Boundary extraction with a deterministic cell order. Same faces as Extract Surface "
+    "(vtkGeometryFilter, still parallel). Cells inside verts, lines, polys, and strips are "
+    "then sorted by point count, the stored point-id sequence, and vtkOriginalCellIds. "
+    "Use this instead of Extract Surface when a later filter stores cell indices "
+    "(SHYX Delete Selected Cells in a .pvsm). Point ids follow geometry-filter merging: "
+    "used points are numbered by increasing input point id. vtkOriginalCellIds is always "
+    "written and names the source volume cell, not one face. PieceInvariant defaults on, "
+    "matching ParaView Extract Surface. FastMode defaults off." },
   { "SHYXExtractSelectedCellsFilter",
     "Opposite of SHYX Delete Selected Cells: keeps selected cells. Unlike ParaView "
     "Extract Selection, PolyData input (or a selection of only vertex/line/polygon/strip "
@@ -3000,6 +3054,8 @@ QString lookupShyxDocs(const QString& queryRaw)
       "6) View → SHYX AI Assistant: this dock, not a pipeline filter. "
       "Memory stores Agent.md and skill files under %APPDATA%/SHYX/AIAssistant/memory "
       "(not the registry). describe_proxy('memory').\n"
+      "7) External MCP: the same agent tools, on localhost, for another AI client. "
+      "describe_proxy('mcp').\n"
       "Pass a name/topic (remesh, clip, representation, selection, sphere, glyph, ...) to filter notes.\n"
       "For parameter names/defaults: describe_proxy('Pulse Glyphs'), describe_proxy('Animated Streamline'), "
       "describe_proxy('Point Label'), describe_proxy('Hologram'), describe_proxy('Graph'), describe_proxy('sphere'), "
@@ -3007,7 +3063,15 @@ QString lookupShyxDocs(const QString& queryRaw)
       "describe_proxy('proximity gap'), describe_proxy('select block'), describe_proxy('select similar'), "
       "describe_proxy('fill interior'), describe_proxy('select connected'), "
       "describe_proxy('invert'), describe_proxy('pick center'), describe_proxy('recovery'), "
-      "describe_proxy('quick filter wheel'), describe_proxy('camera adjust').\n");
+      "describe_proxy('quick filter wheel'), describe_proxy('camera adjust'), describe_proxy('mcp').\n");
+  }
+
+  if (!query.isEmpty() &&
+    (query.contains(QLatin1String("mcp"), Qt::CaseInsensitive) ||
+      query.contains(QLatin1String("model context"), Qt::CaseInsensitive)))
+  {
+    out += describeClientTool(QStringLiteral("mcp"));
+    out += QLatin1Char('\n');
   }
 
   for (const ShyxExtra& e : kShyxExtra)
@@ -4110,8 +4174,9 @@ QJsonArray pqSHYXAIAgentTools::schema(bool allowCaptureScreenshot)
     "the per-process automatic checkpoints) pass 'recovery' or 'checkpoint'. "
     "For the RenderView Delete-key shortcut that creates and applies SHYX Delete Selected Cells, pass 'delete shortcut' or 'delete key'. "
     "For the quick-filter wheel (radial menu in the RenderView, opened by holding ` / ·; the first sector is Last recent, the last filter created that takes an Input; its trailing \"+\" sector opens a checklist of every SHYX and ParaView / VESPA built-in filter with an Input, and the checked set persists), pass 'quick filter wheel'. "
-    "For the assistant Memory button (Agent.md and skill files) pass 'memory'.",
-    QJsonObject{ { QStringLiteral("name"), strArg("XML name, display type (Pulse Glyphs), sphere/polygon/grow/proximity gap, select block, select similar, fill interior, select connected, invert, pick center, recovery/checkpoint, delete shortcut, quick filter wheel, or memory.") } },
+    "For the assistant Memory button (Agent.md and skill files) pass 'memory'. "
+    "For the localhost MCP server that exposes these tools to an external AI client, pass 'mcp'.",
+    QJsonObject{ { QStringLiteral("name"), strArg("XML name, display type (Pulse Glyphs), sphere/polygon/grow/proximity gap, select block, select similar, fill interior, select connected, invert, pick center, recovery/checkpoint, delete shortcut, quick filter wheel, memory, or mcp.") } },
     QJsonArray{ QStringLiteral("name") }));
   tools.append(fn("lookup_shyx_docs",
     "SHYX/VESPA usage notes: capability catalog (filters + Display representations + "

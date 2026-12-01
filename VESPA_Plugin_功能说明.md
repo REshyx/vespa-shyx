@@ -72,6 +72,7 @@ Python 调用需区分 **XML/Server Manager 标识**与 Python 名称：构造�
 | SHYX Adaptive Isotropic Remesher | CGAL ≥ 6 |
 | SHYX Remesh With Endpoint | CGAL ≥ 6；**Vascular** |
 | SHYX Convex Hull | |
+| SHYX Stable Surface | 与 Extract Surface 同一张边界；cell 按点号排序，下标可进 state |
 | SHYX Resample Lines | 线网 LineMerge / Fuse / Sample 三步可独立开关；LineMerge 二叉树两两合并；短分支保留两端；输出点数组 Degree |
 | SHYX Disconnected Region Fuse | |
 | SHYX Extrude | Point/Poly + Front/Side/Back；Average Normals 接替 Selection Extrude |
@@ -734,6 +735,7 @@ Python：`c = SHYXCameraAdjust(CameraNames='Front\nSide')` 后写 `CameraPositio
 | **SHYX Subset Coarsen** | 子集粗化：折叠到原端点，不加新点、存活点坐标不变；Cost Strategy：QEM / 最小角 |
 | **SHYX Remesh With Endpoint** | Vascular 第 5 步；CGAL ≥ 6；与 Adaptive Remesher 同模块。**Anchor boundary size** 且 Protect 关时按 cell **EndpointIndex** 列出每个开口和各自的 Scale（第一列是开口编号），不再共用一个 Boundary size scale |
 | **SHYX Convex Hull** | 纯 VTK 凸包 |
+| **SHYX Stable Surface** | 并行提取边界后按点号排序 cell；给会把 cell 下标写入 state 的后续滤镜用 |
 | **SHYX Resample Lines** | LineMerge / Fuse / Sample 三步独立开关（默认都开）；LineMerge 二叉树两两合并，把落在已有线上（容差 1e-4×包围盒最长边）的点并上去；Fuse 容差 1e-6×最长边；Sample Distance 默认 0.01×最长边；度≠2 为特征点；短于间距的分支只留两端；结束后写点数组 Degree |
 | **SHYX Extrude** | Point / Poly；Front/Side/Back；Average Normals（原 Selection Extrude 的整片平均法线）；Use Selection 默认关；与 Threshold 独立（同时开则交集） |
 | **SHYX Selection Append Patches** | 选区 / 管线几何 / box·sphere 进 PDC；不收未选父网格单元 |

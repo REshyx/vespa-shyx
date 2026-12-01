@@ -2,6 +2,7 @@
 
 #include "pqSHYXAIAgentTools.h"
 #include "pqSHYXAIChatView.h"
+#include "pqSHYXAIMcpServer.h"
 #include "pqSHYXAIImageAnnotator.h"
 #include "pqSHYXAIMemory.h"
 #include "pqSHYXAIOutputLog.h"
@@ -20,6 +21,7 @@
 #include "vtkUnsignedCharArray.h"
 
 #include <QByteArray>
+#include <QtGlobal>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QCoreApplication>
@@ -66,6 +68,7 @@
 
 namespace
 {
+pqSHYXAIAssistantPanel* gPanel = nullptr;
 constexpr int kJpegMaxEdge = 1280;
 
 /** Agent tool rounds for the Effort combo. One round is one model reply that calls tools. */
@@ -148,8 +151,8 @@ Rules:
 - SHYX VMTK Opening Centerlines: opening detection runs automatically when its properties panel is created, without an initial Apply. Refresh forces detection with pending Input and Threshold array settings while keeping CalculateCenterline off on a temporary probe; it never changes actual outputs or computes centerlines. Choose inlet/outlet, Remove and Extra roles, enable Calculate centerline, then Apply once. Same-array refresh retains surviving names; changing the array clears roles. DelaunayBackend 0 is VTK (optional UseOctreeDelaunay); 1 is CGAL parallel (the default when available), requiring CGALParallelDelaunayAvailable; builds without it default to VTK. Octree applies only to VTK. Switching backend rebuilds the Voronoi cache; backends may produce different triangulations and centerlines. Extra-only edits reuse the raw main-tree result. Main inlet/outlet, geometry or solver parameter changes invalidate it. Extra solves use up to four workers within half of currently available RAM; unknown memory falls back to 512 MiB.
 - SHYX Hole Fill (CGAL): Apply fills all holes by default even when both checkboxes are off. With only Remove selection on, remove and fill only the selected region without discovering or filling other openings; with both options on, Remove selection precedes opening discovery/choices; user-checking copies the active selection, Reset/state loading preserve the snapshot. Detect all openings enables fine-grained choices: preview immediately without Apply, then fill only checked rows; no checks means no fill. With it off, fill all openings if Remove selection is off, otherwise only repair its selected region; preserve saved row choices. Fairing Continuity is always visible regardless of checkboxes or rows. Refresh openings forces read-only rediscovery; Select all/Clear all edit rows; Zoom to Data locates without execution. Validated triangles use local CGAL patches and cached topology; ambiguous meshes use full CGAL repair.
 - SHYX is not only Filters → SHYX. It also has Display representations (Pulse Glyphs, Animated Streamline, Point Label, Hologram, Graph), RenderView title-bar selection tools (Sphere cell selection, Polygon cell selection, Grow selection with similar normals, Proximity gap selection), and RenderView context-menu actions (Select Block; Pick Center, which sets the center of rotation at that right-click and does not wait for a second left-click; Select Connected for connected points/lines/faces/volumes; Delete Selected Cells, also the Delete key in a RenderView, which creates SHYXDeleteSelectedCellsFilter and Applies; Invert Selection; Select Similar → By Normal; Fill Interior). Hold the ` key (the · key on a Chinese layout) over a 3D view for ~200 ms to open a radial quick-filter wheel under the cursor (the first sector is Last recent, the last filter created that takes an Input; the other sectors stay empty until the user checks filters through its "+" sector); no mouse movement is needed. Its trailing "+" sector opens a checklist (sections SHYX and ParaView / VESPA built-in) listing every filter that takes an Input — including ParaView built-ins such as Contour, Clip, Extract Surface and SHYX Delete Selected Cells; the checked set persists in QSettings and the "+" sector is always kept. Left-click a sector or hover it and release the key to create and apply the filter to the active input. Release over the center hole or outside the ring, press Esc, or click outside to cancel. Ctrl is not involved, so Ctrl+click still means subtract-from-selection. Polygon cell selection is click-to-add vertices (left add, right undo, double-click close). Right-click the title-bar button to toggle Select through. It is not ParaView's rectangle rubber band and not the freehand lasso. File → Recovery is a client-side File-menu submenu that lists *.pvsm in the OS temp folder (each ParaView process maintains its own checkpoint; normal exit deletes its own file, crashes leave it for recovery; automatic retention keeps up to 10 and protects running instances; Clear after Refresh explicitly deletes all .pvsm files directly in the temp folder, including manual states and active checkpoints); it has no Python constructor. SHYXCameraAdjust is a source (not a filter) that stores named camera presets in the node itself, so each pipeline branch can keep its own camera instead of one global view camera; its Cameras table does Add (capture the active RenderView), Update selected, Delete selected, and Apply to view. SHYXCameraLandmarks is another source: record camera presets and mark focal points with spheres; the first-column eye and header eye control marker visibility, and each row has a right-hand Apply button that restores its camera and center of rotation immediately. Table edits use Properties Apply/Reset. For "what does SHYX have" / available features, call lookup_shyx_docs with an empty query and list_filters with an empty query. Do not answer from filters alone.
-- Representations are not pipeline filters: GetDisplayProperties().Representation = 'Pulse Glyphs' (never PulseGlyphRepresentation()). Title-bar selection tools, Select Block, Pick Center, Select Connected, Invert Selection, Select Similar, and Fill Interior have no Python constructor; after the user uses them, call inspect_selection. Delete Selected Cells / the Delete-key shortcut does create SHYXDeleteSelectedCellsFilter.
-- For SHYX Display or title-bar tool parameters, call describe_proxy with the display type (Pulse Glyphs, Animated Streamline, Point Label, Hologram, Graph) or sphere / polygon / grow / proximity gap / select block / select similar / fill interior / select connected / invert / pick center / recovery / delete shortcut / quick filter wheel / camera adjust. Use exposed SM keys with SetPropertyWithName/GetPropertyValue, e.g. disp.SetPropertyWithName('PG_Animate', 1). Exposed Display keys also work as dot attributes such as disp.PG_Animate; ordinary filter property labels can generate different names or collide, so use the SM-key helpers there. inspect_view reports current PG_/AS_/PL_/HG_/GR_ values, LUT, camera, and time. Graph is a Display type; describe_proxy('Graph') lists its exposed GR_* properties and inspect_view reports their current values. The tool also reports ordinary filters' label-derived Python constructors/properties beside their SM keys.
+- Representations are not pipeline filters: GetDisplayProperties().Representation = 'Pulse Glyphs' (never PulseGlyphRepresentation()). Title-bar selection tools, Select Block, Pick Center, Select Connected, Invert Selection, Select Similar, and Fill Interior have no Python constructor; after the user uses them, call inspect_selection. Delete Selected Cells / the Delete-key shortcut does create SHYXDeleteSelectedCellsFilter. Extract Surface cell order is not stable across re-execution; use SHYX Stable Surface (SHYXStableSurface) before Delete Selected Cells when a state file must reopen onto the same faces.
+- For SHYX Display or title-bar tool parameters, call describe_proxy with the display type (Pulse Glyphs, Animated Streamline, Point Label, Hologram, Graph) or sphere / polygon / grow / proximity gap / select block / select similar / fill interior / select connected / invert / pick center / recovery / delete shortcut / quick filter wheel / camera adjust / mcp. Use exposed SM keys with SetPropertyWithName/GetPropertyValue, e.g. disp.SetPropertyWithName('PG_Animate', 1). Exposed Display keys also work as dot attributes such as disp.PG_Animate; ordinary filter property labels can generate different names or collide, so use the SM-key helpers there. inspect_view reports current PG_/AS_/PL_/HG_/GR_ values, LUT, camera, and time. Graph is a Display type; describe_proxy('Graph') lists its exposed GR_* properties and inspect_view reports their current values. The tool also reports ordinary filters' label-derived Python constructors/properties beside their SM keys.
 - Use inspect_selection before selection-based SHYX filters.
 - SHYX VMTK Opening Centerlines has a Zoom to Data button at the end of each openings-table row, like EndClipper. It faces the patch normal, centers the camera and rotation on the patch centroid, and fits the opening size. Removed rows remain locatable; this uses last-Apply metadata without recalculating centerlines.
 - SHYX VMTK Opening Centerlines also has AddExtraInnerSeedPoint: after calculating Voronoi centerlines, enable it for an editable list of A/P/B guide paths. Click selects one item; Ctrl+click toggles items and Shift+click selects a range. Every selected item highlights its path and shows three handles at the same time. The coordinate table edits the current item, and Remove selected deletes every selected item. A/B snap to existing centerline samples on release; P stays free until Apply maps it to the nearest valid Voronoi node. InnerSeedPaths stores nine coordinates per item (A xyz, P xyz, B xyz); requested positions remain saved and InnerSeedPathResults reports resolved coordinates and per-item status. Apply adds A-to-P-to-B paths with shared endpoints, reusing Voronoi and the cached raw main tree. Disabling preserves the list; unreachable items are skipped individually. A single P guides coverage but does not guarantee every loop arm is recovered automatically.
@@ -159,6 +162,7 @@ Rules:
 - To aim a screenshot, pass the camera on capture_screenshot: camera={focal_point:[x,y,z], position:[x,y,z], view_angle:degrees}. Omit camera to keep the current view. targets is a list of pipeline names or {name, position:[x,y,z]}; label=true (default) draws those names on the JPEG and does not hide other objects.
 - Long-term memory is on disk (Memory button): Agent.md is included with every request; each skill is listed by name and description only. When tools are available, call read_skill(name) before following a saved workflow. Call save_skill only when the user asks to remember a workflow. One skill is one complete workflow (their array names, skipped steps, parameters that worked). Do not copy lookup_shyx_docs into a skill; still call describe_proxy / lookup_shyx_docs for filter parameters. save_skill never overwrites an existing name. Call update_skill only when the user asks to change an existing workflow: read_skill first, then pass the full revised body. update_skill does not create or rename a skill. Omit description to keep the catalog line, or omit body to change only that line. Call write_agent_memory only when the user asks to remember a preference that applies to every task; pass the full replacement text and keep it short. Do not put a pipeline procedure in Agent.md.
 - A user message that starts with [Earlier conversation summary] is compressed prior context, not a new question.
+- describe_proxy('mcp') explains the localhost MCP server for external AI clients. This chat is not that connection; keep calling tools directly.
 - Reply in the same language the user uses.)SYS";
 
 QPlainTextEdit* makeEditor(QWidget* parent, bool mono, int minHeight)
@@ -1683,6 +1687,7 @@ pqSHYXAIAssistantPanel::pqSHYXAIAssistantPanel(QWidget* parent)
 
 void pqSHYXAIAssistantPanel::constructor()
 {
+  gPanel = this;
   pqSHYXAIOutputLog::instance()->start();
   this->setWindowTitle(tr("SHYX AI Assistant"));
   this->setObjectName(QStringLiteral("pqSHYXAIAssistantPanel"));
@@ -1775,17 +1780,6 @@ void pqSHYXAIAssistantPanel::constructor()
   sendRow->addWidget(addModelBtn, 0, Qt::AlignVCenter);
   layout->addLayout(sendRow);
 
-  this->RenderViewCheck = new QCheckBox(tr("Access Auto Render Review"), root);
-  this->RenderViewCheck->setToolTip(tr(
-    "When on, the agent may capture and send RenderView JPEGs (costly). "
-    "When off, use Screenshot on the question box to attach images yourself."));
-  this->AgentModeCheck = new QCheckBox(
-    tr("Agent mode (look up context, run script, and fix errors)"), root);
-  this->RenderViewCheck->setChecked(true);
-  this->AgentModeCheck->setChecked(true);
-  layout->addWidget(this->RenderViewCheck);
-  layout->addWidget(this->AgentModeCheck);
-
   auto* codeHeader = new QWidget(root);
   auto* codeHeaderLay = new QHBoxLayout(codeHeader);
   codeHeaderLay->setContentsMargins(0, 0, 0, 0);
@@ -1842,7 +1836,7 @@ void pqSHYXAIAssistantPanel::constructor()
   auto* apiToggle = new QToolButton(apiFooter);
   apiToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
   apiToggle->setArrowType(Qt::RightArrow);
-  apiToggle->setText(tr("API (URL / Key)"));
+  apiToggle->setText(tr("API / options"));
   apiToggle->setAutoRaise(true);
   apiToggle->setCursor(Qt::PointingHandCursor);
   apiToggle->setFocusPolicy(Qt::NoFocus);
@@ -1851,7 +1845,8 @@ void pqSHYXAIAssistantPanel::constructor()
     "QToolButton { border: none; background: transparent; padding: 2px; }"
     "QToolButton:hover { background: transparent; }"
     "QToolButton:pressed { background: transparent; }"));
-  apiToggle->setToolTip(tr("Base URL and API key (saved locally, not in state files)"));
+  apiToggle->setToolTip(tr(
+    "Base URL, API key, and the RenderView, Agent, and External MCP checkboxes"));
 
   auto* apiBody = new QWidget(apiFooter);
   apiBody->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
@@ -1866,6 +1861,44 @@ void pqSHYXAIAssistantPanel::constructor()
   this->ApiKeyEdit->setPlaceholderText(tr("API key (saved locally, not in state files)"));
   apiForm->addRow(tr("Base URL"), this->EndpointEdit);
   apiForm->addRow(tr("API key"), this->ApiKeyEdit);
+
+  this->RenderViewCheck = new QCheckBox(tr("Access Auto Render Review"), apiBody);
+  this->RenderViewCheck->setToolTip(tr(
+    "When on, the agent may capture and send RenderView JPEGs (costly). "
+    "When off, use Screenshot on the question box to attach images yourself."));
+  this->AgentModeCheck = new QCheckBox(
+    tr("Agent mode (look up context, run script, and fix errors)"), apiBody);
+  this->RenderViewCheck->setChecked(true);
+  this->AgentModeCheck->setChecked(true);
+  apiForm->addRow(this->RenderViewCheck);
+  apiForm->addRow(this->AgentModeCheck);
+
+  auto* mcpRowWidget = new QWidget(apiBody);
+  auto* mcpRow = new QHBoxLayout(mcpRowWidget);
+  mcpRow->setContentsMargins(0, 0, 0, 0);
+  mcpRow->setSpacing(6);
+  this->McpEnableCheck = new QCheckBox(tr("External MCP"), mcpRowWidget);
+  this->McpEnableCheck->setToolTip(tr(
+    "Serve this assistant's tools on localhost so another AI client can operate this ParaView. "
+    "127.0.0.1 only. run_code_script executes Python in this process."));
+  mcpRow->addWidget(this->McpEnableCheck);
+  this->McpEndpointEdit = new QLineEdit(mcpRowWidget);
+  this->McpEndpointEdit->setReadOnly(true);
+  this->McpEndpointEdit->setPlaceholderText(tr("MCP is off"));
+  this->McpEndpointEdit->setToolTip(tr(
+    "Streamable HTTP MCP endpoint. Point an external client at this URL, "
+    "or run ParaViewPlugin/AIAssistant/shyx_mcp_stdio.py for a stdio client."));
+  mcpRow->addWidget(this->McpEndpointEdit, 1);
+  mcpRow->addWidget(new QLabel(tr("Port"), mcpRowWidget));
+  this->McpPortEdit = new QLineEdit(mcpRowWidget);
+  this->McpPortEdit->setMaximumWidth(64);
+  this->McpPortEdit->setText(QStringLiteral("8765"));
+  this->McpPortEdit->setToolTip(tr(
+    "Preferred TCP port. If it is taken, the next free port is used. "
+    "SHYX_MCP_PORT overrides this when ParaView starts."));
+  mcpRow->addWidget(this->McpPortEdit);
+  apiForm->addRow(mcpRowWidget);
+
   apiBody->hide();
   apiBody->setMaximumHeight(0);
   QObject::connect(apiToggle, &QToolButton::clicked, apiFooter, [apiToggle, apiBody]() {
@@ -1886,6 +1919,8 @@ void pqSHYXAIAssistantPanel::constructor()
 
   pqSHYXCurlRequest::globalInit();
   this->loadClientSettings();
+  this->McpServer = new pqSHYXAIMcpServer(this);
+  this->applyMcpServer();
   if (this->CodeEdit->toPlainText().trimmed().isEmpty())
   {
     this->CodeEdit->setPlainText(QString::fromUtf8(kDefaultCode));
@@ -1909,10 +1944,28 @@ void pqSHYXAIAssistantPanel::constructor()
     [this](const QString&) { this->saveClientSettings(); });
   connect(this->ReasoningCombo, &QComboBox::currentTextChanged, this,
     [this](const QString&) { this->saveClientSettings(); });
+  if (this->McpEnableCheck)
+  {
+    connect(this->McpEnableCheck, &QCheckBox::toggled, this, [this](bool) {
+      this->applyMcpServer();
+      this->saveClientSettings();
+    });
+  }
+  if (this->McpPortEdit)
+  {
+    connect(this->McpPortEdit, &QLineEdit::editingFinished, this, [this]() {
+      this->applyMcpServer();
+      this->saveClientSettings();
+    });
+  }
 }
 
 pqSHYXAIAssistantPanel::~pqSHYXAIAssistantPanel()
 {
+  if (gPanel == this)
+  {
+    gPanel = nullptr;
+  }
   this->saveClientSettings();
   if (this->ModelsReply)
   {
@@ -1922,6 +1975,61 @@ pqSHYXAIAssistantPanel::~pqSHYXAIAssistantPanel()
   }
   this->abortSummaryReply();
   this->dropActiveReply();
+}
+
+pqSHYXAIAssistantPanel* pqSHYXAIAssistantPanel::instance()
+{
+  return gPanel;
+}
+
+pqSHYXAIExternalToolResult pqSHYXAIAssistantPanel::runExternalTool(
+  const QString& name, const QJsonObject& args)
+{
+  pqSHYXAIExternalToolResult out;
+  QList<QByteArray> jpegs;
+  out.text = this->runAgentTool(name, args, &jpegs);
+  out.jpegs = jpegs;
+  return out;
+}
+
+void pqSHYXAIAssistantPanel::noteMcpActivity(const QString& text)
+{
+  this->setStatus(tr("MCP: %1").arg(text));
+}
+
+void pqSHYXAIAssistantPanel::applyMcpServer()
+{
+  if (!this->McpServer || !this->McpEnableCheck || !this->McpEndpointEdit)
+  {
+    return;
+  }
+  if (!this->McpEnableCheck->isChecked())
+  {
+    this->McpServer->stop();
+    this->McpEndpointEdit->clear();
+    this->McpEndpointEdit->setPlaceholderText(tr("MCP is off"));
+    return;
+  }
+  bool portOk = false;
+  uint preferred = this->McpPortEdit ? this->McpPortEdit->text().trimmed().toUInt(&portOk) : 8765;
+  if (!portOk || preferred == 0 || preferred > 65535)
+  {
+    preferred = 8765;
+  }
+  QString error;
+  if (!this->McpServer->listen(static_cast<quint16>(preferred), &error))
+  {
+    this->McpEndpointEdit->clear();
+    this->McpEndpointEdit->setPlaceholderText(error);
+    return;
+  }
+  if (this->McpPortEdit && this->McpServer->port() != 0 &&
+    this->McpPortEdit->text().trimmed().toUInt() != this->McpServer->port())
+  {
+    this->McpPortEdit->setText(QString::number(this->McpServer->port()));
+  }
+  this->McpEndpointEdit->setText(this->McpServer->endpoint());
+  this->McpEndpointEdit->setPlaceholderText(QString());
 }
 
 bool pqSHYXAIAssistantPanel::eventFilter(QObject* watched, QEvent* event)
@@ -2139,6 +2247,28 @@ void pqSHYXAIAssistantPanel::loadClientSettings()
     }
     this->ReasoningCombo->setCurrentIndex(idx >= 0 ? idx : 0);
   }
+  if (this->McpEnableCheck)
+  {
+    this->McpEnableCheck->setChecked(settings.value(QStringLiteral("mcpEnabled"), true).toBool());
+  }
+  if (this->McpPortEdit)
+  {
+    const QString envPort = QString::fromUtf8(qgetenv("SHYX_MCP_PORT")).trimmed();
+    bool envOk = false;
+    const uint envValue = envPort.toUInt(&envOk);
+    if (envOk && envValue > 0 && envValue <= 65535)
+    {
+      this->McpPortEdit->setText(QString::number(envValue));
+    }
+    else if (settings.contains(QStringLiteral("mcpPort")))
+    {
+      const int savedPort = settings.value(QStringLiteral("mcpPort")).toInt();
+      if (savedPort > 0 && savedPort <= 65535)
+      {
+        this->McpPortEdit->setText(QString::number(savedPort));
+      }
+    }
+  }
   settings.remove(QStringLiteral("historyCount"));
 }
 
@@ -2171,6 +2301,19 @@ void pqSHYXAIAssistantPanel::saveClientSettings() const
   {
     settings.setValue(QStringLiteral("reasoningEffort"), this->reasoningEffort());
     settings.setValue(QStringLiteral("enableThinking"), true);
+  }
+  if (this->McpEnableCheck)
+  {
+    settings.setValue(QStringLiteral("mcpEnabled"), this->McpEnableCheck->isChecked());
+  }
+  if (this->McpPortEdit)
+  {
+    bool portOk = false;
+    const uint port = this->McpPortEdit->text().trimmed().toUInt(&portOk);
+    if (portOk && port > 0 && port <= 65535)
+    {
+      settings.setValue(QStringLiteral("mcpPort"), static_cast<int>(port));
+    }
   }
   settings.remove(QStringLiteral("historyCount"));
 }
@@ -3348,8 +3491,10 @@ void pqSHYXAIAssistantPanel::applyAssistantReply(const QList<QImage>& images)
   this->setStatus(tr("AI replied in the dialog. Click Run script only if you want to execute the current code."));
 }
 
-QString pqSHYXAIAssistantPanel::runAgentTool(const QString& name, const QJsonObject& args)
+QString pqSHYXAIAssistantPanel::runAgentTool(
+  const QString& name, const QJsonObject& args, QList<QByteArray>* jpegSink)
 {
+  const bool external = jpegSink != nullptr;
   if (name == QLatin1String("get_code_script"))
   {
     const QString code = this->CodeEdit ? this->CodeEdit->toPlainText() : QString();
@@ -3366,6 +3511,10 @@ QString pqSHYXAIAssistantPanel::runAgentTool(const QString& name, const QJsonObj
     {
       return QStringLiteral("set_code_script requires a non-empty 'code' string.");
     }
+    if (!this->CodeEdit)
+    {
+      return QStringLiteral("Code box is not available.");
+    }
     QString fenced;
     if (extractPythonFence(code, fenced) && !fenced.isEmpty())
     {
@@ -3378,12 +3527,20 @@ QString pqSHYXAIAssistantPanel::runAgentTool(const QString& name, const QJsonObj
   }
   if (name == QLatin1String("run_code_script"))
   {
-    bool capture = this->attachRenderView();
-    if (capture && args.contains(QLatin1String("capture")))
+    bool capture = false;
+    if (external)
     {
-      capture = jsonBool(args, "capture", true);
+      capture = jsonBool(args, "capture", false);
     }
-    return this->executeCodeBoxForAgent(capture, jsonBool(args, "include_pipeline", true));
+    else
+    {
+      capture = this->attachRenderView();
+      if (capture && args.contains(QLatin1String("capture")))
+      {
+        capture = jsonBool(args, "capture", true);
+      }
+    }
+    return this->executeCodeBoxForAgent(capture, jsonBool(args, "include_pipeline", true), jpegSink);
   }
   if (name == QLatin1String("get_last_output"))
   {
@@ -3391,7 +3548,7 @@ QString pqSHYXAIAssistantPanel::runAgentTool(const QString& name, const QJsonObj
   }
   if (name == QLatin1String("capture_screenshot"))
   {
-    if (!this->attachRenderView())
+    if (!external && !this->attachRenderView())
     {
       return QStringLiteral("Unknown tool: capture_screenshot");
     }
@@ -3417,13 +3574,27 @@ QString pqSHYXAIAssistantPanel::runAgentTool(const QString& name, const QJsonObj
     {
       return QStringLiteral("Could not encode screenshot JPEG.");
     }
-    this->AgentFollowupJpegs.append(jpeg);
-    QString out = QStringLiteral(
-                    "Captured %1x%2 JPEG; image attached as image_url on this turn. "
-                    "For pick_world_point pass ALL marks in one call: "
-                    "points=[{x,y}, ...] with image_width=%1 image_height=%2 (origin=top_left).")
-                    .arg(img.width())
-                    .arg(img.height());
+    if (jpegSink)
+    {
+      jpegSink->append(jpeg);
+    }
+    else
+    {
+      this->AgentFollowupJpegs.append(jpeg);
+    }
+    QString out = external
+      ? QStringLiteral(
+          "Captured %1x%2 JPEG; the image is attached to this tool result. "
+          "For pick_world_point pass ALL marks in one call: "
+          "points=[{x,y}, ...] with image_width=%1 image_height=%2 (origin=top_left).")
+          .arg(img.width())
+          .arg(img.height())
+      : QStringLiteral(
+          "Captured %1x%2 JPEG; image attached as image_url on this turn. "
+          "For pick_world_point pass ALL marks in one call: "
+          "points=[{x,y}, ...] with image_width=%1 image_height=%2 (origin=top_left).")
+          .arg(img.width())
+          .arg(img.height());
     if (!cameraNote.isEmpty())
     {
       out += QLatin1Char('\n');
@@ -3439,7 +3610,8 @@ QString pqSHYXAIAssistantPanel::runAgentTool(const QString& name, const QJsonObj
   return pqSHYXAIAgentTools::run(name, args);
 }
 
-QString pqSHYXAIAssistantPanel::executeCodeBoxForAgent(bool captureScreenshot, bool includePipeline)
+QString pqSHYXAIAssistantPanel::executeCodeBoxForAgent(
+  bool captureScreenshot, bool includePipeline, QList<QByteArray>* jpegSink)
 {
   if (this->RunningScript)
   {
@@ -3510,6 +3682,13 @@ QString pqSHYXAIAssistantPanel::executeCodeBoxForAgent(bool captureScreenshot, b
     if (jpeg.isEmpty())
     {
       out += QStringLiteral("\nScreenshot: could not capture the active view.");
+    }
+    else if (jpegSink)
+    {
+      jpegSink->append(jpeg);
+      out += QStringLiteral("\nScreenshot: captured %1x%2 JPEG; the image is attached to this tool result.")
+               .arg(img.width())
+               .arg(img.height());
     }
     else
     {

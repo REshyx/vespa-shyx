@@ -1,0 +1,100 @@
+<ServerManagerConfiguration>
+  <ProxyGroup name="filters">
+    <SourceProxy name="SHYXStableSurface"
+                 class="vtkSHYXStableSurface"
+                 label="SHYX Stable Surface">
+      <Documentation short_help="Extract the boundary surface and order cells by point id.">
+        Same boundary as Extract Surface (vtkGeometryFilter). Extraction stays parallel.
+        Cells in each of verts, lines, polys, and strips are then sorted by number of points,
+        the stored point-id sequence, and vtkOriginalCellIds. That cell order is the same
+        every time the same input is executed, so a later index selection (Delete Selected Cells
+        in a state file) still names the same faces. Point order follows vtkGeometryFilter
+        merging: used points are numbered by increasing input point id. vtkOriginalCellIds is
+        always written; it identifies the source volume cell, not a single face.
+      </Documentation>
+
+      <InputProperty name="Input" command="SetInputConnection">
+        <ProxyGroupDomain name="groups">
+          <Group name="sources"/>
+          <Group name="filters"/>
+        </ProxyGroupDomain>
+        <DataTypeDomain name="input_type">
+          <DataType value="vtkDataSet"/>
+        </DataTypeDomain>
+        <Documentation>Dataset whose boundary is extracted.</Documentation>
+      </InputProperty>
+
+      <IntVectorProperty name="PieceInvariant"
+                         label="Piece Invariant"
+                         command="SetPieceInvariant"
+                         number_of_elements="1"
+                         default_values="1"
+                         animateable="0">
+        <BooleanDomain name="bool"/>
+        <Documentation>
+          When on, an unstructured grid processed in multiple pieces requests one ghost level
+          so faces on piece boundaries can be removed. Same default as ParaView Extract Surface.
+        </Documentation>
+      </IntVectorProperty>
+
+      <IntVectorProperty name="NonlinearSubdivisionLevel"
+                         label="Nonlinear Subdivision Level"
+                         command="SetNonlinearSubdivisionLevel"
+                         number_of_elements="1"
+                         default_values="1"
+                         panel_visibility="advanced"
+                         animateable="0">
+        <IntRangeDomain name="range" min="0" max="4"/>
+        <Documentation>
+          How many times a nonlinear face is subdivided. 0 keeps the linear counterpart and
+          drops midpoints. Has no effect when the input has no higher-order cells.
+        </Documentation>
+      </IntVectorProperty>
+
+      <IntVectorProperty name="FastMode"
+                         label="Fast Mode"
+                         command="SetFastMode"
+                         number_of_elements="1"
+                         default_values="0"
+                         panel_visibility="advanced"
+                         animateable="0">
+        <BooleanDomain name="bool"/>
+        <Documentation>
+          Approximate extraction for image, rectilinear, and structured grids that contain
+          blank cells. Can miss interior faces.
+        </Documentation>
+      </IntVectorProperty>
+
+      <IntVectorProperty name="RemoveGhostInterfaces"
+                         label="Remove Ghost Interfaces"
+                         command="SetRemoveGhostInterfaces"
+                         number_of_elements="1"
+                         default_values="1"
+                         panel_visibility="advanced"
+                         animateable="0">
+        <BooleanDomain name="bool"/>
+        <Documentation>
+          Drop faces that exist only because of ghost cells. Leave this on for rendering.
+        </Documentation>
+      </IntVectorProperty>
+
+      <IntVectorProperty name="MatchBoundariesIgnoringCellOrder"
+                         label="Match Boundaries Ignoring Cell Order"
+                         command="SetMatchBoundariesIgnoringCellOrder"
+                         number_of_elements="1"
+                         default_values="0"
+                         panel_visibility="advanced"
+                         animateable="0">
+        <BooleanDomain name="bool"/>
+        <Documentation>
+          When on, an internal face between volume cells of different polynomial order that
+          only share corners is not emitted.
+        </Documentation>
+      </IntVectorProperty>
+
+      <Hints>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Default.svg"/>
+      </Hints>
+    </SourceProxy>
+  </ProxyGroup>
+</ServerManagerConfiguration>

@@ -30,7 +30,7 @@ description: >-
   - **RenderView 选择右键**：`ParaViewPlugin/selection/SelectSimilar/`，有点或 cell 选择时加 **Select Connected**（当前选区所在连通区域：点沿网格、线共顶点、面共边、体共面）、**Delete Selected Cells**、有 cell 选择时还有 **Invert Selection**（反选）、**Select Similar** 子菜单（现有 **By Normal**）和 **Fill Interior**。By Normal 一次扩到没有相似邻面为止，复用 `GrowSelectionWithSimilar` 的二面角阈值，不是标题栏那种一环一环点。Fill Interior 把被当前选区完全围住的未选面补进选择（开放网格上仍连到开口的区域不填）。**Delete** 键（`ParaViewPlugin/selection/DeleteSelectionShortcut/`）在 RenderView 有焦点时新建 `SHYXDeleteSelectedCellsFilter` 并 Apply，与右键 Delete Selected Cells 相同；只拦截无修饰键的 Delete。
   - **RenderView 右键 Pick Center**：`ParaViewPlugin/selection/PickCenter/`（`pqContextMenuInterface`）。**Pick Center** 用打开菜单的那次右键按下位置做一次与工具栏相同的表面拾取，并设为旋转中心。不会进入「再左键点一次」的拾取模式。
   - **3D widget 表示**：支架/圆柱（`SHYX*WidgetRepresentation.xml`，与对应滤镜同目录），不是 Display 下拉项。
-  - **View 停靠窗**：SHYX AI Assistant（`ParaViewPlugin/AIAssistant/pqSHYXAI*`），不是 pipeline filter。
+  - **View 停靠窗**：SHYX AI Assistant（`ParaViewPlugin/AIAssistant/pqSHYXAI*`），不是 pipeline filter。同一套工具由 `pqSHYXAIMcpServer` 以本机 MCP 暴露（默认 `http://127.0.0.1:8765/mcp`），供外部客户端操作当前 ParaView。`describe_proxy('mcp')`。
   - **状态栏提示**：`ParaViewPlugin/widgets/pqSHYXStatusNotifier*`，状态栏窗口左侧。客户端短讯用 `pqSHYXStatusNotifier::info`（绿）/ `warning`（黄）/ `error`（红），不要 `vtkOutputWindow` / Output Messages。不要 `insertPermanentWidget`（会贴在进度条上）。
 - **SHYX 实现**：每个 **VTK 算子或表示** 在 `vespa/shyx/<FeatureName>/` 下；至少包含 `vtk.module`、`CMakeLists.txt`（`vtk_module_add_module`，`shyx` 里通常带 `FORCE_STATIC`）和 `SHYX*.xml`（`vespa_plugin_xml(...)`）。标题栏选择工具只有 `ParaViewPlugin/selection/` 下的 `pq*`。AI 面板 UI 是 `ParaViewPlugin/AIAssistant/pqSHYXAI*`（`vespa/shyx/AIAssistant/` 只有 README，没有 VTK 模块或 SM XML）；不要 `SHYXAIAssistant()`。
 - **ParaView 插件包**：`ParaViewPlugin/CMakeLists.txt` 里 `paraview_add_plugin(VESPAPlugin ...)` 的 `SERVER_MANAGER_XML` **自动收集**各模块 `vespa_plugin_xml()` 声明的文件，外加 `ParaViewPlugin/smxml/` 里的上游聚合 XML；**一个 DLL（VESPAPlugin）** 聚合已构建模块，而不是每个算子一个插件目标。
@@ -56,7 +56,7 @@ description: >-
 | 菜单/图标 | XML 里 `<Hints><ShowInMenu category="SHYX" .../></Hints>`；资源常挂在 `ParaViewPlugin/VESPAIcons.qrc` |
 | 某输出端口默认表示法（如 Point Gaussian） | `<Hints>` 里 `<RepresentationType view="RenderView" type="..." port="N"/>`；**§8.6.7** |
 | 需要 Qt 的客户端逻辑 | `ParaViewPlugin/widgets/`、`selection/`、`AIAssistant/`、`Representations/`；用 `ParaViewPlugin/cmake/PropertyWidgets.cmake` 与 `ClientInterfaces.cmake` |
-| SHYX AI Assistant 能力目录与参数查询 | `ParaViewPlugin/AIAssistant/pqSHYXAIAgentTools.cxx`（`list_filters` / `lookup_shyx_docs` / `describe_proxy`；现场状态 `inspect_pipeline` / `inspect_selection` / `inspect_view`）；系统提示 `pqSHYXAIAssistantPanel.cxx` 的 `kSystemPrompt`；**§9** |
+| SHYX AI Assistant 能力目录与参数查询 | `ParaViewPlugin/AIAssistant/pqSHYXAIAgentTools.cxx`（`list_filters` / `lookup_shyx_docs` / `describe_proxy`；现场状态 `inspect_pipeline` / `inspect_selection` / `inspect_view`）；本机 MCP `pqSHYXAIMcpServer`；系统提示 `pqSHYXAIAssistantPanel.cxx` 的 `kSystemPrompt`；**§9** |
 | 上游 VESPA 的聚合 XML | `ParaViewPlugin/smxml/VESPAFilters.xml` 只注册 Kitware 原版滤镜；**不要**把 SHYX 代理再塞回去。SHYX 一律模块目录里的 `SHYX*.xml` |
 
 **搜索技巧**：在仓库内 `rg "vtkSHYX"`, `rg "SHYX" ParaViewPlugin`, `rg "vtk_module_add_module" vespa/shyx` 可快速定位命名与已接入项。
@@ -350,6 +350,7 @@ description: >-
 | Pipeline filter / source | `filters` / `sources` | **参数**：`describe_proxy('XML名')` 一般能扫到 | `INVENTORY.md`；有用法偏好时加 `kShyxExtra`（血管顺序、多端口、与 VESPA 成对选用） |
 | Display 表示 | `representations` + GeometryRepresentation `Extension` + `exposed_name` | **不够**。空目录看不到；即使用 XML 名查到，列的是 `Animate` 不是 `PG_Animate` | `isShyxDisplayRepresentation`、`representationDisplayName`（下拉框文案，如 `Pulse Glyphs`）；确认 `exposedNamesForSubproxy` 能从 Extension 读到 `exposed_name`；`kShyxExtra`；`kSystemPrompt` 举例；`inspect_view` 的表示前缀也要补齐（当前已有 `PG_`/`AS_`/`PL_`/`HG_`/`GR_`） |
 | 标题栏 / 纯 Qt 工具 | **无 proxy** | **完全不够**。`describe_proxy` 会报找不到 | `describeClientTool()`（交互与参数，如 `DihedralThresholdDegrees`）；`kShyxExtra`；空查询 `list_filters`/`lookup_shyx_docs` 的目录句；`kSystemPrompt` |
+| 本机 MCP | **无 proxy** | **完全不够** | `pqSHYXAIMcpServer`（工具列表来自 `schema()`，执行走面板 `runExternalTool`）；`describeClientTool('mcp')`；`kSystemPrompt`；`INVENTORY.md` 与 AI Assistant README |
 | 3D widget 表示 | `representations` / `3d_widget_representations` | 精确 XML 名也许能 dump，但不是 Display 下拉 | `kShyxExtra` 标明「支架 widget，不是 Representation 下拉」 |
 
 对照表：`vespa/INVENTORY.md` 的滤镜 / 表示 / 仅客户端 Qt。
@@ -361,6 +362,7 @@ description: >-
 - Display 参数：`describe_proxy('Pulse Glyphs')` → `GetDisplayProperties().Representation = 'Pulse Glyphs'`。Display 的 **exposed 名**（如 `disp.PG_Animate`）可直接作为 Python 点属性，不能用子代理的未暴露名替代。也可用 `disp.SetPropertyWithName('PG_Animate', 1)` / `disp.GetPropertyValue('PG_Animate')` 按 SM 键访问。普通滤镜的属性仍需区分 SM 键与按 label 生成的 Python 名。**不要** `PulseGlyphRepresentation()`。
 - 无 proxy 工具：`describe_proxy('sphere')` / `describe_proxy('polygon')` / `describe_proxy('grow')` / `describe_proxy('proximity gap')` / `describe_proxy('select block')` / `describe_proxy('select similar')` / `describe_proxy('fill interior')` / `describe_proxy('select connected')` / `describe_proxy('invert')` / `describe_proxy('pick center')`；用完 `inspect_selection`。RenderView 按 Delete 键删除选区会真正创建 `SHYXDeleteSelectedCellsFilter` 并 Apply，查快捷键用 `describe_proxy('delete key')`，查滤镜参数用 `describe_proxy('SHYXDeleteSelectedCellsFilter')`。
 - 截图：`capture_screenshot(camera={focal_point:[x,y,z], position:[x,y,z], view_angle:度}, targets=[源名或 {name, position}], label=true)`。相机写在这次调用里；省略 `camera` 保持当前视角。`label` 默认把 `targets` 的名字画到 JPEG 上，不隐藏其它对象。
+- 外部客户端：`describe_proxy('mcp')`。ParaView 开着时，同一套工具在 `http://127.0.0.1:<port>/mcp`（默认 8765）。只监听本机。
 
 ### 9.3 检查（加完功能后）
 

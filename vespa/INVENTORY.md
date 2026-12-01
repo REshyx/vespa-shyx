@@ -51,6 +51,7 @@ Kitware 原版 CGAL 滤镜，全部需 **`VESPA_USE_CGAL`**，只作保留（对
 | SHYX Adaptive Isotropic Remesher | `vtkSHYXAdaptiveIsotropicRemesher` | AdaptiveIsotropicRemesher | SHYXAdaptiveIsotropicRemesher.xml | SVG | [有](shyx/AdaptiveIsotropicRemesher/README.md) | CGAL ≥ 6；SMP ICC、后台缓存预览 |
 | SHYX Remesh With Endpoint | `vtkSHYXRemeshWithEndpoint` | 同上模块 | SHYXRemeshWithEndpoint.xml | SVG | （同 Remesher README） | CGAL ≥ 6；SMP ICC、独立固定 cap 并行；wall/cap 开关独立，支持固定壁面仅重建 cap |
 | SHYX Convex Hull | `vtkSHYXConvexHullFilter` | ConvexHullFilter | SHYXConvexHullFilter.xml | SVG | [有](shyx/ConvexHullFilter/README.md) | VTK |
+| SHYX Stable Surface | `vtkSHYXStableSurface` | StableSurface | SHYXStableSurface.xml | 默认 SVG（待设计） | [有](shyx/StableSurface/README.md) | VTK |
 | SHYX Resample Lines | `vtkSHYXResampleLines` | ResampleLines | SHYXResampleLines.xml | SVG | [有](shyx/ResampleLines/README.md) | VTK |
 | SHYX Disconnected Region Fuse | `vtkSHYXDisconnectedRegionFuse` | DisconnectedRegionFuse | SHYXDisconnectedRegionFuse.xml | SVG | [有](shyx/DisconnectedRegionFuse/README.md) | VTK |
 | SHYX Extrude | `vtkSHYXExtrudeFilter` | Extrude | SHYXExtrude.xml | SVG | [有](shyx/Extrude/README.md) | VTK |
@@ -132,7 +133,7 @@ Vascular 顺序（[`VESPAVascularCategory.xml`](../ParaViewPlugin/smxml/VESPAVas
 |----------|----|------|-----|------|--------|------|
 | SHYX Camera Adjust | `vtkSHYXCameraAdjust` | CameraAdjust | SHYXCameraAdjust.xml（`sources`，非 `filters`） | （无） | [有](shyx/CameraAdjust/README.md) | VTK（source，无输入）；预设存在节点属性里，Cameras 表 Add / Update / Delete / Apply |
 | SHYX Camera Landmarks | `vtkSHYXCameraLandmarks` | CameraAdjust | SHYXCameraLandmarks.xml（`sources`） | 默认 SVG（待设计） | [有](shyx/CameraAdjust/CameraLandmarks.md) | VTK（source，无输入）；焦点小球、首列眼睛显隐、逐行恢复相机；状态保存 |
-| SHYX AI Assistant | `pqSHYXAIAssistantPanel` | AIAssistant | —（View dock，`ParaViewPlugin/AIAssistant/`） | — | [有](shyx/AIAssistant/README.md) | 客户端 Qt（OpenAI 兼容 HTTP）。Memory 为 `%APPDATA%/SHYX/AIAssistant/memory` 下的 Agent.md 与 skills，不进注册表、不进 state。无 SM XML / 无 VTK 模块；不要 `SHYXAIAssistant()` |
+| SHYX AI Assistant | `pqSHYXAIAssistantPanel` | AIAssistant | —（View dock，`ParaViewPlugin/AIAssistant/`） | — | [有](shyx/AIAssistant/README.md) | 客户端 Qt（OpenAI 兼容 HTTP）。同一套工具另以本机 MCP 暴露（默认 `http://127.0.0.1:8765/mcp`）。Memory 为 `%APPDATA%/SHYX/AIAssistant/memory` 下的 Agent.md 与 skills，不进注册表、不进 state。无 SM XML / 无 VTK 模块；不要 `SHYXAIAssistant()` |
 
 ---
 

@@ -7,7 +7,7 @@ ParaView **View → SHYX AI Assistant**：可勾选的停靠窗口（默认停�
 - **Question**：本轮问题。点 **Send** 发给 OpenAI 兼容接口（不跑脚本）。**Model** 在 Send 同一行；刷新从 `{Base URL}/models` 拉列表，**+** 可手写添加。**Effort** 控制推理强度及每次 Send 的 Agent 工具轮数上限：Low / Medium / High / Max 分别为 10 / 20 / 30 / 40 轮（一次带工具调用的模型回复算一轮），默认 Medium。思考始终打开，每次请求都带 `enable_thinking: true` 和对应的 `reasoning_effort`。不是每个模型都接受每一档，接口报不支持时改相邻一档。
 - **Code**：默认 ParaView Python（`paraview.simple`）。**Run script** 在 Code 标题右侧，只执行这个框。
 - **Dialog**：当前会话里已完成的回合会发给模型。请求大约超过 12.8 万 token 的七成时，先把这次发送里较早的工具结果收成首行摘要（最近约 48000 字的工具结果保留原文，摘要里留着 stdout 那一行和总长度），并丢掉较早的截图。仍放不下就把保护尾巴之前的对话折成一份滚动摘要，状态栏显示已压缩。接口若返回上下文超限，会再压一次并重发。**Memory** 打开本机技能列表。**Reset** 停止进行中的请求，并清空问题、截图、对话、Agent 轮次、压缩摘要、上次脚本输出缓存和代码框（恢复默认模板）。API Key / Base URL / Model 和 Memory 文件保留。
-- **API (URL / Key)**：默认折叠。
+- **API / options**：默认折叠。里面是 Base URL、API Key，以及 RenderView 截图、Agent、External MCP 三个勾选。
 
 可选勾选：当前 RenderView 截图。Output Window 由 Agent 按需调用 `get_output_window` 读取，不自动附带。API Key / Base URL / Model / Effort 存在本机 `QSettings`，不进 state 文件。以前存过 Off，或还没有 Effort 且没勾过 Thinking 的，会落到 Medium；以前只勾过 Thinking、还没有 Effort 的，仍是 High。代码框、对话、Agent 勾选只在当前会话有效。
 
@@ -24,7 +24,42 @@ ParaView **View → SHYX AI Assistant**：可勾选的停靠窗口（默认停�
 
 HTTPS 走静态链进 `VESPAPlugin.dll` 的 **libcurl**（Windows 上 TLS 为系统 Schannel）。不依赖 Qt Network，也不需要旁边的 `qschannelbackend.dll`。
 
-实现都在 `ParaViewPlugin/AIAssistant/`（`pqSHYXAIAssistantPanel`、`pqSHYXAIAgentTools`、`pqSHYXCurlRequest` 等）。本目录只有说明文档，没有 VTK 模块、也没有 SM XML。不要创建 `SHYXAIAssistant()` pipeline 节点。
+实现都在 `ParaViewPlugin/AIAssistant/`（`pqSHYXAIAssistantPanel`、`pqSHYXAIAgentTools`、`pqSHYXAIMcpServer`、`pqSHYXCurlRequest` 等）。本目录只有说明文档，没有 VTK 模块、也没有 SM XML。不要创建 `SHYXAIAssistant()` pipeline 节点。
+
+## 外部 MCP
+
+助手的同一套工具（`inspect_pipeline`、`describe_proxy`、`set_code_script`、`run_code_script`、`capture_screenshot` 等）在 ParaView 进程里用 MCP streamable HTTP 暴露，给 Cursor 或其他 MCP 客户端操作**当前这次** ParaView。不是另起一个无界面的进程。
+
+底部折叠 **API / options** 里的 **External MCP** 默认勾选。只监听 `127.0.0.1`（IPv6 的 `::1` 能绑上时也听）。地址显示在勾选框旁边，默认 `http://127.0.0.1:8765/mcp`。端口被占用时顺延，并用上实际端口。客户端请写 `127.0.0.1`，不要写局域网地址。`SHYX_MCP_PORT` 在 ParaView 启动时覆盖端口。关掉勾选就停止监听。
+
+`set_code_script` 写的是面板里的代码框，`run_code_script` 在这个 ParaView 里执行 Python。监听期间，本机任何程序都能调用这些工具。
+
+Cursor 的 MCP 配置（URL）：
+
+```json
+{
+  "mcpServers": {
+    "shyx-paraview": {
+      "url": "http://127.0.0.1:8765/mcp"
+    }
+  }
+}
+```
+
+只支持 stdio 的客户端用仓库里的桥 `ParaViewPlugin/AIAssistant/shyx_mcp_stdio.py`（ParaView 要先开着，端口与上面一致）：
+
+```json
+{
+  "mcpServers": {
+    "shyx-paraview": {
+      "command": "python",
+      "args": ["C:/path/to/vespa/ParaViewPlugin/AIAssistant/shyx_mcp_stdio.py", "--port", "8765"]
+    }
+  }
+}
+```
+
+浏览器打开 `http://127.0.0.1:8765/` 能看到一行说明；`/mcp` 本身要 POST JSON-RPC。助手里 `describe_proxy('mcp')` 会给出当前 URL。
 
 ## Agent 工具（`pqSHYXAIAgentTools.cxx`）
 
