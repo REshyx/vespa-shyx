@@ -1,0 +1,13 @@
+NAME
+  vtkSHYXDyeTransport
+DESCRIPTION
+  "Conservative cell-centered dye (passive scalar) transport on a single-block unstructured volume mesh."
+GROUPS
+  Flow
+DEPENDS
+  vtkVESPACore
+  VTK::CommonCore
+  VTK::CommonDataModel
+  VTK::CommonExecutionModel
+PRIVATE_DEPENDS
+  VTK::CommonMath

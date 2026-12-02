@@ -106,6 +106,7 @@ Vascular 顺序（[`VESPAVascularCategory.xml`](../ParaViewPlugin/smxml/VESPAVas
 | SHYX Auto Streamline | `vtkSHYXAutoStreamline` | AutoStreamline | SHYXAutoStreamline.xml | SVG | [有](shyx/AutoStreamline/README.md) | VTK |
 | SHYX Interactive Stream Tracer | `vtkSHYXInteractiveStreamTracer` | InteractiveStreamTracer | SHYXInteractiveStreamTracer.xml | SVG | [有](shyx/InteractiveStreamTracer/README.md) | VTK |
 | SHYX Bidirectional Streamline Merge | `vtkSHYXBidirectionalStreamlineMerge` | BidirectionalStreamlineMerge | SHYXBidirectionalStreamlineMerge.xml | SVG | [有](shyx/BidirectionalStreamlineMerge/README.md) | VTK |
+| SHYX Dye Transport | `vtkSHYXDyeTransport` | DyeTransport | SHYXDyeTransport.xml | 默认 SVG（待设计） | [有](shyx/DyeTransport/README.md) | VTK（体网格有限体积，自造时间步） |
 
 ### 点云 / 采样 / 映射
 
@@ -133,7 +134,7 @@ Vascular 顺序（[`VESPAVascularCategory.xml`](../ParaViewPlugin/smxml/VESPAVas
 |----------|----|------|-----|------|--------|------|
 | SHYX Camera Adjust | `vtkSHYXCameraAdjust` | CameraAdjust | SHYXCameraAdjust.xml（`sources`，非 `filters`） | （无） | [有](shyx/CameraAdjust/README.md) | VTK（source，无输入）；预设存在节点属性里，Cameras 表 Add / Update / Delete / Apply |
 | SHYX Camera Landmarks | `vtkSHYXCameraLandmarks` | CameraAdjust | SHYXCameraLandmarks.xml（`sources`） | 默认 SVG（待设计） | [有](shyx/CameraAdjust/CameraLandmarks.md) | VTK（source，无输入）；焦点小球、首列眼睛显隐、逐行恢复相机；状态保存 |
-| SHYX AI Assistant | `pqSHYXAIAssistantPanel` | AIAssistant | —（View dock，`ParaViewPlugin/AIAssistant/`） | — | [有](shyx/AIAssistant/README.md) | 客户端 Qt（OpenAI 兼容 HTTP）。同一套工具另以本机 MCP 暴露（默认 `http://127.0.0.1:8765/mcp`）。Memory 为 `%APPDATA%/SHYX/AIAssistant/memory` 下的 Agent.md 与 skills，不进注册表、不进 state。无 SM XML / 无 VTK 模块；不要 `SHYXAIAssistant()` |
+| SHYX AI Assistant | `pqSHYXAIAssistantPanel` | AIAssistant | —（View dock，`ParaViewPlugin/AIAssistant/`） | — | [有](shyx/AIAssistant/README.md) | 客户端 Qt（OpenAI 兼容 HTTP）。勾选 Web search 后多 `web_search` / `open_url` 两个工具，走 DeepSeek Search / Fetch API（`{Base URL}/v1/tools/search`、`/fetch`，按成功请求计费）。同一套工具另以本机 MCP 暴露（默认 `http://127.0.0.1:8765/mcp`）。Memory 为 `%APPDATA%/SHYX/AIAssistant/memory` 下的 Agent.md 与 skills，不进注册表、不进 state。无 SM XML / 无 VTK 模块；不要 `SHYXAIAssistant()` |
 
 ---
 

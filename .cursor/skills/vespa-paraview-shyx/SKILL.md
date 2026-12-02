@@ -362,7 +362,7 @@ description: >-
 - Display 参数：`describe_proxy('Pulse Glyphs')` → `GetDisplayProperties().Representation = 'Pulse Glyphs'`。Display 的 **exposed 名**（如 `disp.PG_Animate`）可直接作为 Python 点属性，不能用子代理的未暴露名替代。也可用 `disp.SetPropertyWithName('PG_Animate', 1)` / `disp.GetPropertyValue('PG_Animate')` 按 SM 键访问。普通滤镜的属性仍需区分 SM 键与按 label 生成的 Python 名。**不要** `PulseGlyphRepresentation()`。
 - 无 proxy 工具：`describe_proxy('sphere')` / `describe_proxy('polygon')` / `describe_proxy('grow')` / `describe_proxy('proximity gap')` / `describe_proxy('select block')` / `describe_proxy('select similar')` / `describe_proxy('fill interior')` / `describe_proxy('select connected')` / `describe_proxy('invert')` / `describe_proxy('pick center')`；用完 `inspect_selection`。RenderView 按 Delete 键删除选区会真正创建 `SHYXDeleteSelectedCellsFilter` 并 Apply，查快捷键用 `describe_proxy('delete key')`，查滤镜参数用 `describe_proxy('SHYXDeleteSelectedCellsFilter')`。
 - 截图：`capture_screenshot(camera={focal_point:[x,y,z], position:[x,y,z], view_angle:度}, targets=[源名或 {name, position}], label=true)`。相机写在这次调用里；省略 `camera` 保持当前视角。`label` 默认把 `targets` 的名字画到 JPEG 上，不隐藏其它对象。
-- 外部客户端：`describe_proxy('mcp')`。ParaView 开着时，同一套工具在 `http://127.0.0.1:<port>/mcp`（默认 8765）。只监听本机。
+- 外部客户端：`describe_proxy('mcp')`。ParaView 开着时，同一套工具在 `http://127.0.0.1:<port>/mcp`（默认 8765）。只监听本机。勾选 Web search 后 `web_search` / `open_url` 也出现在 `tools/list`（DeepSeek Search / Fetch，见 AI Assistant README）。
 
 ### 9.3 检查（加完功能后）
 

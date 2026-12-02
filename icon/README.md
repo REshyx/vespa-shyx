@@ -23,6 +23,7 @@ SHYX 菜单和视图工具使用独立的透明 SVG（`viewBox="0 0 24 24"`）�
 |------|----------|----------------|
 | SHYX Camera Landmarks | `vespa/shyx/CameraAdjust/SHYXCameraLandmarks.xml` | 焦点小球标记、相机预设记录与快速恢复 |
 | SHYX Stable Surface | `vespa/shyx/StableSurface/SHYXStableSurface.xml` | 抽出边界表面后按点号把 cell 排成固定顺序 |
+| SHYX Dye Transport | `vespa/shyx/DyeTransport/SHYXDyeTransport.xml` | 体网格单元标量在速度场中推进、源区注入与时间序列输出 |
 
 ### 替换为专属图标
 

@@ -25,7 +25,7 @@ namespace vespa
 {
 namespace
 {
-thread_local std::array<const LogRun*, 3> CurrentRuns{};
+thread_local std::array<const LogRun*, 4> CurrentRuns{};
 
 int ProcessId()
 {
@@ -97,7 +97,7 @@ struct State
   std::mutex Mutex;
   std::optional<LogOptions> Options;
   const std::string Session = Timestamp(true) + '_' + std::to_string(ProcessId());
-  std::array<Sink, 3> Sinks;
+  std::array<Sink, 4> Sinks;
 
   bool Enabled(LogChannel) const
   {
@@ -119,7 +119,7 @@ struct State
       if (!legacy.empty())
         return legacy;
     }
-    const char* names[] = { "remesh.log", "centerlines.log", "clebsch.log" };
+    const char* names[] = { "remesh.log", "centerlines.log", "clebsch.log", "dye.log" };
     return (directory.empty() ? DefaultDirectory() : directory) / this->Session /
       names[static_cast<std::size_t>(channel)];
   }

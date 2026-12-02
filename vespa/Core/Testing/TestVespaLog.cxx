@@ -59,7 +59,8 @@ int TestVespaLog(int, char**)
     Log::ResetConfiguration();
     Check(Log::Enabled(), "logging is not on by default");
     Check(!fs::exists(defaultRoot), "querying default configuration created directories");
-    for (auto channel : {LogChannel::Remesh, LogChannel::Centerlines, LogChannel::Clebsch})
+    for (auto channel :
+      { LogChannel::Remesh, LogChannel::Centerlines, LogChannel::Clebsch, LogChannel::Dye })
     {
       Check(Log::Enabled(channel), "default global enable omitted a log channel");
       LogRun run(channel, "default execution");
@@ -70,12 +71,13 @@ int TestVespaLog(int, char**)
     Check(Read(defaultPath).find("default logging without enable environment variable") !=
       std::string::npos, "default records were not written/flushed");
     Check(std::distance(fs::directory_iterator(defaultPath.parent_path()),
-      fs::directory_iterator{}) == 3, "default logging did not create all three files");
+      fs::directory_iterator{}) == 4, "default logging did not create all four files");
 
     vtksys::SystemTools::PutEnv("VESPA_LOG_ENABLED=0");
     vtksys::SystemTools::PutEnv("VESPA_LOG_DIR=" + root.u8string());
     Check(!Log::Enabled(), "explicit disable did not override the global default");
-    for (auto channel : {LogChannel::Remesh, LogChannel::Centerlines, LogChannel::Clebsch})
+    for (auto channel :
+      { LogChannel::Remesh, LogChannel::Centerlines, LogChannel::Clebsch, LogChannel::Dye })
     {
       LogRun run(channel, "disabled");
       run.Write("must not write");
@@ -86,7 +88,8 @@ int TestVespaLog(int, char**)
     vtksys::SystemTools::PutEnv("VESPA_LOG_ENABLED=1");
     fs::path session;
     std::vector<std::uint64_t> runIds;
-    for (auto channel : {LogChannel::Remesh, LogChannel::Centerlines, LogChannel::Clebsch})
+    for (auto channel :
+      { LogChannel::Remesh, LogChannel::Centerlines, LogChannel::Clebsch, LogChannel::Dye })
     {
       LogRun run(channel, "first execution");
       Check(run.Id() != 0, "enabled run lacks ID");
@@ -100,8 +103,8 @@ int TestVespaLog(int, char**)
       Check(Read(path).find("third line") != std::string::npos, "records were not immediately flushed");
     }
     Check(runIds[0] != runIds[1] && runIds[1] != runIds[2], "run IDs are not distinct");
-    Check(std::distance(fs::directory_iterator(session), fs::directory_iterator{}) == 3,
-      "expected exactly three files");
+    Check(std::distance(fs::directory_iterator(session), fs::directory_iterator{}) == 4,
+      "expected exactly four files");
     const auto path = Log::FilePath(LogChannel::Clebsch);
     const auto before = Read(path);
     {
@@ -201,8 +204,8 @@ int TestVespaLog(int, char**)
     Check(fs::equivalent(fs::absolute(scratch).parent_path(), fs::temp_directory_path()) &&
       scratch.filename().string().find("vespa-log-tests-") == 0, "unsafe test cleanup path");
     fs::remove_all(scratch);
-    std::cout << "PASS defaults, three files, Unicode paths, append/flush, run IDs, concurrent writes, "
-                 "format, switches, legacy compatibility, failure and exception handling\n";
+    std::cout << "PASS defaults, four files, Unicode paths, append/flush, run IDs, concurrent "
+                 "writes, format, switches, legacy compatibility, failure and exception handling\n";
     return 0;
   }
   catch (const std::exception& error)

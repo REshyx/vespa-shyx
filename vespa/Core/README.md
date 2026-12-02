@@ -35,16 +35,17 @@ snapshot after timing the Apply, so this validation does not inflate Apply time.
 
 `vespaLog.h` provides `vespa::Log`, `LogRun`, and `LogScope`. The implementation is
 compiled once in `vtkVESPACore`, with no Qt or CGAL dependency. Remesh, VMTK Opening
-Centerlines (Voronoi), and Clebsch use it. SnappyHexMesh keeps its existing case log.
+Centerlines (Voronoi), Clebsch, and Dye Transport use it. SnappyHexMesh keeps its
+existing case log.
 
 ### Configuration
 
-File logging is **on by default for all three channels**, including CGAL progress
+File logging is **on by default for every channel**, including CGAL progress
 heartbeats. An unset `VESPA_LOG_ENABLED` is equivalent to `1`; no environment
 variables are needed. Optional overrides before starting ParaView/pvserver/pvpython:
 
 ```powershell
-$env:VESPA_LOG_ENABLED = '0' # optional: disable all three channels
+$env:VESPA_LOG_ENABLED = '0' # optional: disable every channel
 $env:VESPA_LOG_DIR = 'D:\VESPA-logs' # optional root directory
 ```
 
@@ -61,14 +62,15 @@ milliseconds) and PID. Each enabled channel lazily opens one file:
   remesh.log
   centerlines.log
   clebsch.log
+  dye.log
 ```
 
-There are at most three files per session; unused channels do not create empty
+There are at most four files per session; unused channels do not create empty
 files. Repeated calculations append to the same file with distinct `run` IDs.
 Disabled logging creates neither files nor directories. Files are not automatically
 deleted or rotated.
 
-`VESPA_LOG_ENABLED=1` enables all three channels; `0` disables all three, including
+`VESPA_LOG_ENABLED=1` enables every channel; `0` disables all of them, including
 legacy Remesh logging. Other values are treated as disabled. A C++ caller can use
 `Log::Configure({true, root})`; explicit C++ options override the environment.
 An empty `LogOptions::Directory` selects the platform default. `ResetConfiguration()`

@@ -11,7 +11,7 @@
 
 namespace vespa
 {
-enum class LogChannel { Remesh, Centerlines, Clebsch };
+enum class LogChannel { Remesh, Centerlines, Clebsch, Dye };
 enum class LogLevel { Info, Warning, Error };
 
 struct LogOptions
@@ -20,7 +20,7 @@ struct LogOptions
   std::filesystem::path Directory; // Root; a process-session subdirectory is added.
 };
 
-// One implementation in vtkVESPACore owns configuration and all three streams.
+// One implementation in vtkVESPACore owns configuration and every channel stream.
 // No files/directories are created while disabled. See Core/README.md.
 class VTKVESPACORE_EXPORT Log
 {

@@ -1,6 +1,8 @@
 #ifndef pqSHYXAIAgentTools_h
 #define pqSHYXAIAgentTools_h
 
+#include "pqSHYXAIWebTools.h"
+
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -15,11 +17,14 @@
  * applyScreenshotCamera / annotateScreenshotTargets run first: the call passes
  * camera={focal_point, position, view_angle}, targets, and label.
  * Omit capture_screenshot from schema() when the user has not enabled auto RenderView capture.
+ * web_search / open_url stay out of schema() unless Web is enabled in API / options.
  */
 namespace pqSHYXAIAgentTools
 {
-QJsonArray schema(bool allowCaptureScreenshot);
-QString run(const QString& name, const QJsonObject& args);
+QJsonArray schema(
+  bool allowCaptureScreenshot, const pqSHYXAIWebConfig& web = pqSHYXAIWebConfig());
+QString run(const QString& name, const QJsonObject& args,
+  const pqSHYXAIWebConfig& web = pqSHYXAIWebConfig());
 
 /** Apply camera from a capture_screenshot call. Empty when no camera was passed.
  *  Failures start with "Error:" and leave the view unchanged. */

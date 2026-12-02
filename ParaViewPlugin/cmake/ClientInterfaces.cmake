@@ -235,6 +235,8 @@ list(APPEND shyx_ai_assistant_sources
   AIAssistant/pqSHYXAIAgentTools.cxx
   AIAssistant/pqSHYXProxyNames.h
   AIAssistant/pqSHYXAIAgentTools.h
+  AIAssistant/pqSHYXAIWebTools.cxx
+  AIAssistant/pqSHYXAIWebTools.h
   AIAssistant/pqSHYXAIMcpServer.cxx
   AIAssistant/pqSHYXAIMcpServer.h
   AIAssistant/pqSHYXAIMemory.cxx

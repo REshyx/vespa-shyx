@@ -12,6 +12,7 @@
 #include <QSet>
 
 #include "pqSHYXCurlRequest.h"
+#include "pqSHYXAIWebTools.h"
 
 class QCheckBox;
 class QComboBox;
@@ -55,6 +56,9 @@ public:
    *  and are not queued onto the chat. capture_screenshot is always available. */
   pqSHYXAIExternalToolResult runExternalTool(const QString& name, const QJsonObject& args);
   void noteMcpActivity(const QString& text);
+
+  /** Live Base URL / key / Web checkbox. Also used for the MCP tools/list. */
+  pqSHYXAIWebConfig webConfig() const;
 
 protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
@@ -130,6 +134,7 @@ private:
   QLineEdit* ApiKeyEdit = nullptr;
   QCheckBox* RenderViewCheck = nullptr;
   QCheckBox* AgentModeCheck = nullptr;
+  QCheckBox* WebCheck = nullptr;
   QCheckBox* McpEnableCheck = nullptr;
   QLineEdit* McpPortEdit = nullptr;
   QLineEdit* McpEndpointEdit = nullptr;

@@ -1,0 +1,151 @@
+<ServerManagerConfiguration>
+  <ProxyGroup name="filters">
+    <SourceProxy name="SHYXDyeTransport" class="vtkSHYXDyeTransport"
+                 label="SHYX Dye Transport">
+      <Documentation
+          long_help="Advects a passive scalar (dye / contrast agent) through a single-block vtkUnstructuredGrid with a conservative finite-volume upwind scheme. Interior faces are rebuilt once per input geometry: a face shared by two cells transports between exactly those two cells, and a wall face carries no flux, so the dye cannot leave the fluid domain. The scalar is cell-centred (cell array DyeConcentration) and the input geometry, topology and all other arrays are passed through unchanged. A stationary input gets FrameCount synthesized time steps spaced TimeStep seconds apart; a time-varying input is passed through and the velocity is linearly interpolated in time. State is cached between updates: a forward seek integrates from the last computed time, a backward seek or any parameter change restarts from the first output time. Field data receives DyeTime, DyeTotal and MaxDivergenceError."
+          short_help="SHYX Dye Transport: Conservative cell-centred dye (passive scalar) transport on a volume mesh."/>
+
+      <InputProperty name="Input" command="SetInputConnection">
+        <ProxyGroupDomain name="groups">
+          <Group name="sources"/>
+          <Group name="filters"/>
+        </ProxyGroupDomain>
+        <DataTypeDomain name="input_type">
+          <DataType value="vtkUnstructuredGrid"/>
+        </DataTypeDomain>
+      </InputProperty>
+
+      <!-- Plumbing for the ParaView time keeper. vtkSMTimeKeeper::AddTimeSource
+           ignores any proxy without a TimestepValues / TimeRange /
+           TimeLabelAnnotation property, so without these the animation would never
+           see the time steps RequestInformation advertises and the frame count
+           would ignore FrameCount. information_only keeps them out of the panel. -->
+      <DoubleVectorProperty information_only="1" name="TimestepValues" repeatable="1">
+        <TimeStepsInformationHelper/>
+        <Documentation>Time steps advertised by RequestInformation: FrameCount synthesized steps for a stationary input, or the input's own steps passed through.</Documentation>
+      </DoubleVectorProperty>
+
+      <DoubleVectorProperty information_only="1" name="TimeRange" repeatable="1">
+        <TimeRangeInformationHelper/>
+        <Documentation>Time range advertised by RequestInformation, used by the animation panel.</Documentation>
+      </DoubleVectorProperty>
+
+      <!-- ===================== Time ===================== -->
+      <IntVectorProperty name="TimeMode" label="Time Mode" command="SetTimeMode"
+          number_of_elements="1" animateable="0" default_values="0">
+        <Documentation>Auto treats an input with two or more discrete time steps as time-varying and everything else as stationary. Stationary freezes the input and advances the dye over self-generated time steps. Time Varying passes the input time steps through untouched and interpolates the velocity in time; a static input falls back to Stationary.</Documentation>
+        <EnumerationDomain name="enum">
+          <Entry value="0" text="Auto"/>
+          <Entry value="1" text="Stationary"/>
+          <Entry value="2" text="Time Varying"/>
+        </EnumerationDomain>
+      </IntVectorProperty>
+
+      <IntVectorProperty name="FrameCount" label="Frame Count" command="SetFrameCount"
+          number_of_elements="1" animateable="0" default_values="60">
+        <Documentation>Number of synthesized time steps for a stationary input. Ignored for a time-varying input, whose time steps are never widened.</Documentation>
+        <IntRangeDomain name="range" min="2" max="100000"/>
+        <Hints>
+          <PropertyWidgetDecorator type="GenericDecorator" mode="visibility"
+                                   property="TimeMode" values="0 1"/>
+        </Hints>
+      </IntVectorProperty>
+
+      <DoubleVectorProperty name="TimeStep" label="Time Step" command="SetTimeStep"
+          number_of_elements="1" animateable="0" default_values="0.0333333333">
+        <Documentation>Physical seconds between synthesized time steps. Ignored for a time-varying input.</Documentation>
+        <DoubleRangeDomain name="range" min="1e-9" max="100000"/>
+        <Hints>
+          <PropertyWidgetDecorator type="GenericDecorator" mode="visibility"
+                                   property="TimeMode" values="0 1"/>
+        </Hints>
+      </DoubleVectorProperty>
+
+      <StringVectorProperty name="VelocityArrayName" label="Velocity Array"
+          command="SetVelocityArrayName" number_of_elements="1" animateable="0">
+        <Documentation>Velocity used to transport the dye. A cell array is preferred; a point array is averaged onto cells. Empty uses the active vectors, cell data first. Exactly 3 components are required.</Documentation>
+        <ArrayListDomain name="array_list" attribute_type="Vectors" input_domain_name="inputs_array">
+          <RequiredProperties>
+            <Property name="Input" function="Input"/>
+          </RequiredProperties>
+        </ArrayListDomain>
+      </StringVectorProperty>
+
+      <!-- ===================== Source ===================== -->
+      <IntVectorProperty name="SourceMode" label="Source Mode" command="SetSourceMode"
+          number_of_elements="1" animateable="0" default_values="0">
+        <Documentation>Continuous adds dye inside the source sphere at a constant rate. Bolus adds it only within Bolus Duration. Initial Blob instead fills the sphere with concentration 1 at the first output time and injects nothing afterwards.</Documentation>
+        <EnumerationDomain name="enum">
+          <Entry value="0" text="Continuous"/>
+          <Entry value="1" text="Bolus"/>
+          <Entry value="2" text="Initial Blob"/>
+        </EnumerationDomain>
+      </IntVectorProperty>
+
+      <DoubleVectorProperty name="SourceCenter" label="Source Center" command="SetSourceCenter"
+          number_of_elements="3" animateable="0" default_values="0 0 0">
+        <Documentation>Centre of the injection sphere in mesh coordinates.</Documentation>
+      </DoubleVectorProperty>
+
+      <DoubleVectorProperty name="SourceRadius" label="Source Radius" command="SetSourceRadius"
+          number_of_elements="1" animateable="0" default_values="2.0">
+        <Documentation>Radius of the injection sphere in mesh length units. Cells whose centre lies inside it are the source; an empty region is an error.</Documentation>
+        <DoubleRangeDomain name="range" min="1e-12" max="1e12"/>
+      </DoubleVectorProperty>
+
+      <DoubleVectorProperty name="InjectionRate" label="Injection Rate"
+          command="SetInjectionRate" number_of_elements="1" animateable="0"
+          default_values="1e-06">
+        <Documentation>Dye volume added per physical second inside the source region, in physical units. The concentration increment is InjectionRate * dt divided by the physical volume of the region, so the injected amount does not depend on how many cells the sphere covers.</Documentation>
+        <DoubleRangeDomain name="range" min="0" max="1e12"/>
+        <Hints>
+          <PropertyWidgetDecorator type="GenericDecorator" mode="visibility"
+                                   property="SourceMode" values="0 1"/>
+        </Hints>
+      </DoubleVectorProperty>
+
+      <DoubleVectorProperty name="BolusDuration" label="Bolus Duration"
+          command="SetBolusDuration" number_of_elements="1" animateable="0"
+          default_values="1.0">
+        <Documentation>Length of the injection window in physical seconds, measured from the first output time. Outside it the bolus source injects nothing.</Documentation>
+        <DoubleRangeDomain name="range" min="1e-9" max="1e9"/>
+        <Hints>
+          <PropertyWidgetDecorator type="GenericDecorator" mode="visibility"
+                                   property="SourceMode" value="1"/>
+        </Hints>
+      </DoubleVectorProperty>
+
+      <!-- ===================== Numerics ===================== -->
+      <DoubleVectorProperty name="MaxCourant" label="Max Courant" command="SetMaxCourant"
+          number_of_elements="1" animateable="0" default_values="0.9">
+        <Documentation>Largest accepted Courant number of the explicit upwind update, in (0, 1]. The internal substep is chosen from cell volume divided by outflow face flux.</Documentation>
+        <DoubleRangeDomain name="range" min="1e-06" max="1.0"/>
+      </DoubleVectorProperty>
+
+      <IntVectorProperty name="MaxSubSteps" label="Max Sub Steps" command="SetMaxSubSteps"
+          number_of_elements="1" animateable="0" default_values="200000">
+        <Documentation>Safety valve for the explicit substepping. Exceeding it fails the update instead of silently truncating the requested interval.</Documentation>
+        <IntRangeDomain name="range" min="1" max="100000000"/>
+      </IntVectorProperty>
+
+      <DoubleVectorProperty name="MeshLengthUnit" label="Mesh Length Unit (m)"
+          command="SetMeshLengthUnit" number_of_elements="1" animateable="0"
+          default_values="1.0">
+        <Documentation>Physical metres represented by one mesh length unit. Set 0.001 for a millimetre mesh. It converts the cell-centred velocity to mesh units per second and scales reported volumes; it never rescales the geometry.</Documentation>
+        <DoubleRangeDomain name="range" min="1e-12" max="1e+12"/>
+      </DoubleVectorProperty>
+
+      <StringVectorProperty name="DyeArrayName" label="Dye Array Name"
+          command="SetDyeArrayName" number_of_elements="1" animateable="0"
+          default_values="DyeConcentration">
+        <Documentation>Name of the cell-centred scalar written to the output. An existing array of the same name is replaced.</Documentation>
+      </StringVectorProperty>
+
+      <Hints>
+        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Default.svg"/>
+        <RepresentationType view="RenderView" type="Volume" port="0"/>
+      </Hints>
+    </SourceProxy>
+  </ProxyGroup>
+</ServerManagerConfiguration>
