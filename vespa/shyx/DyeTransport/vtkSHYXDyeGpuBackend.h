@@ -77,9 +77,12 @@ public:
 
   /// Rebuilds the per-entry outward flux on the device from the resident geometry and
   /// velocity, blending the two frames with `alpha`, and reads back the three per-cell
-  /// sums the host diagnostics are built from. Also writes the device's own flux
-  /// buffer, so the substep loop picks it up without an upload.
-  bool RebuildFlux(double alpha, double* outflow, float* sum, float* sumAbs);
+  /// sums the host diagnostics are built from -- as three planes of one buffer, so it
+  /// costs a single blocking read. Also writes the device's own flux buffer, so the
+  /// substep loop picks it up without an upload. `sums` holds 3 * cells floats
+  /// (outflow, signed sum, absolute sum): the host stores the outflow as float anyway
+  /// and the transfer, not the precision, is what the readback costs.
+  bool RebuildFlux(double alpha, float* sums);
 
   /// True when the device holds the geometry and velocity and has the flux kernel, so
   /// RebuildFlux can be called instead of the host build.

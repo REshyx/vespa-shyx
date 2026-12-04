@@ -304,11 +304,10 @@ public:
   /// Bumped whenever the collected velocity frames change, so the device knows its
   /// copy of the two frames that bracket the interval is stale.
   unsigned long long FramesEpoch = 0;
-  /// Readback of the device flux rebuild: the outflow in double because the CFL step is
-  /// built from it, the two sums in float because they only feed the divergence report.
-  std::vector<double> GpuOutflow;
-  std::vector<float>  GpuFluxSum;
-  std::vector<float>  GpuFluxSumAbs;
+  /// Readback of the device flux rebuild: three planes (outflow, signed sum, absolute
+  /// sum) in one float buffer, so it costs one blocking read rather than three and half
+  /// the bytes.
+  std::vector<float> GpuSums;
   /// Backend of the last execute, for the field-data report and the tests.
   std::string LastBackend = "CPU";
   /// Where the last flux rebuild ran: "CPU" or "OpenCL: <device>". The rebuild and the
@@ -2856,11 +2855,8 @@ bool vtkSHYXDyeTransport::ComputeFluxOnGpu(std::uint64_t velocitySignature,
     this->AbandonGpu(state.Gpu->LastError());
     return false;
   }
-  state.GpuOutflow.resize(static_cast<size_t>(cells));
-  state.GpuFluxSum.resize(static_cast<size_t>(cells));
-  state.GpuFluxSumAbs.resize(static_cast<size_t>(cells));
-  if (!state.Gpu->RebuildFlux(alpha, state.GpuOutflow.data(), state.GpuFluxSum.data(),
-        state.GpuFluxSumAbs.data()))
+  state.GpuSums.resize(static_cast<size_t>(cells) * 3);
+  if (!state.Gpu->RebuildFlux(alpha, state.GpuSums.data()))
   {
     this->AbandonGpu(state.Gpu->LastError());
     return false;
@@ -2868,7 +2864,10 @@ bool vtkSHYXDyeTransport::ComputeFluxOnGpu(std::uint64_t velocitySignature,
 
   // Only the three per-cell sums come back: the per-entry flux the kernel wrote stays on
   // the device and is what the substep loop reads, so nothing else crosses the bus.
-  const vtkIdType                  sampleStride = std::max<vtkIdType>(1, cells / 8192);
+  const float*              sums         = state.GpuSums.data();
+  const float*              fluxSum      = sums + cells;
+  const float*              fluxSumAbs   = sums + 2 * cells;
+  const vtkIdType           sampleStride = std::max<vtkIdType>(1, cells / 8192);
   vtkSMPThreadLocal<FluxReduction> reductionLocal;
   vtkSMPTools::For(0, cells,
     [&](vtkIdType begin, vtkIdType end)
@@ -2877,11 +2876,10 @@ bool vtkSHYXDyeTransport::ComputeFluxOnGpu(std::uint64_t velocitySignature,
       for (vtkIdType cellId = begin; cellId < end; ++cellId)
       {
         const size_t index   = static_cast<size_t>(cellId);
-        const double outFlux = state.GpuOutflow[index];
+        const double outFlux = static_cast<double>(sums[index]);
         field.OutFlux[index] = static_cast<Real>(outFlux);
         reduction.Add(cellId, state.CellVolume[index], outFlux,
-          static_cast<double>(state.GpuFluxSum[index]),
-          static_cast<double>(state.GpuFluxSumAbs[index]));
+          static_cast<double>(fluxSum[index]), static_cast<double>(fluxSumAbs[index]));
         if (outFlux > 0.0 && cellId % sampleStride == 0)
         {
           reduction.PushSample(state.CellVolume[index] / outFlux, this->CellThickness(cellId));

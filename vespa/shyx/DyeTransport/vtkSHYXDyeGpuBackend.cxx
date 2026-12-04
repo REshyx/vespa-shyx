@@ -365,24 +365,33 @@ std::string KernelSource(bool doublePrecision)
     "  const int cell = cells[i];\n"
     "  concentration[cell] = (REAL)((double)concentration[cell] + increment);\n"
     "}\n"
+    // Blends the two bracketing velocity frames into one array, so the flux kernel reads
+    // one velocity per face instead of two. It is a sequential pass over 3 * cells
+    // values, and it pays for itself twice over: the flux loop is bound by the scattered
+    // neighbour-velocity gathers, and that traffic halves.
+    "__kernel void blend(__global REAL* blended, __global const REAL* lower,\n"
+    "  __global const REAL* upper, const double alpha, const int count)\n"
+    "{\n"
+    "  const int i = (int)get_global_id(0);\n"
+    "  if (i >= count) return;\n"
+    "  blended[i] = (REAL)((double)lower[i] + alpha * ((double)upper[i] - (double)lower[i]));\n"
+    "}\n"
     // Rebuild of the outward face flux, the part of a time-varying run that used to be
     // host work: one work item per cell, walking that cell's own CSR slice. A face is
     // reached from both of its cells, and both compute the same arithmetic mean of the
     // two velocities in the same order, so the two signed copies of a face flux are
     // exactly equal and opposite -- conservation does not depend on the order.
-    "__kernel void flux(__global REAL* entryFlux, __global double* outflow,\n"
-    "  __global float* sum, __global float* sumAbs,\n"
+    "__kernel void flux(__global REAL* entryFlux, __global float* sums,\n"
     "  __global const int* offset, __global const int* neighbour,\n"
     "  __global const int* cellFaces, __global const float* faceArea,\n"
-    "  __global const REAL* lower, __global const REAL* upper,\n"
-    "  const double alpha, const int cells)\n"
+    "  __global const REAL* velocity, const int cells)\n"
     "{\n"
     "  const int cell = (int)get_global_id(0);\n"
     "  if (cell >= cells) return;\n"
     "  const int base = 3 * cell;\n"
-    "  double ux = (double)lower[base] + alpha * ((double)upper[base] - (double)lower[base]);\n"
-    "  double uy = (double)lower[base + 1] + alpha * ((double)upper[base + 1] - (double)lower[base + 1]);\n"
-    "  double uz = (double)lower[base + 2] + alpha * ((double)upper[base + 2] - (double)lower[base + 2]);\n"
+    "  const double ux = (double)velocity[base];\n"
+    "  const double uy = (double)velocity[base + 1];\n"
+    "  const double uz = (double)velocity[base + 2];\n"
     "  double out = 0.0;\n"
     "  double signedSum = 0.0;\n"
     "  double absolute = 0.0;\n"
@@ -396,12 +405,9 @@ std::string KernelSource(bool doublePrecision)
     "    if (other >= 0)\n"
     "    {\n"
     "      const int otherBase = 3 * other;\n"
-    "      const double ox = (double)lower[otherBase] + alpha * ((double)upper[otherBase] - (double)lower[otherBase]);\n"
-    "      const double oy = (double)lower[otherBase + 1] + alpha * ((double)upper[otherBase + 1] - (double)lower[otherBase + 1]);\n"
-    "      const double oz = (double)lower[otherBase + 2] + alpha * ((double)upper[otherBase + 2] - (double)lower[otherBase + 2]);\n"
-    "      fx = 0.5 * (fx + ox);\n"
-    "      fy = 0.5 * (fy + oy);\n"
-    "      fz = 0.5 * (fz + oz);\n"
+    "      fx = 0.5 * (fx + (double)velocity[otherBase]);\n"
+    "      fy = 0.5 * (fy + (double)velocity[otherBase + 1]);\n"
+    "      fz = 0.5 * (fz + (double)velocity[otherBase + 2]);\n"
     "    }\n"
     "    const double face_flux = (double)faceArea[3 * face] * fx\n"
     "      + (double)faceArea[3 * face + 1] * fy + (double)faceArea[3 * face + 2] * fz;\n"
@@ -412,9 +418,12 @@ std::string KernelSource(bool doublePrecision)
     "    signedSum += outward;\n"
     "    absolute += fabs((double)stored);\n"
     "  }\n"
-    "  outflow[cell] = out;\n"
-    "  sum[cell] = (float)signedSum;\n"
-    "  sumAbs[cell] = (float)absolute;\n"
+    // One buffer holds all three per-cell sums, in three planes, so the host reads them
+    // back with one blocking call: every blocking read is a queue round trip, and three
+    // of them were most of what was left of the rebuild.
+    "  sums[cell] = out;\n"
+    "  sums[cells + cell] = signedSum;\n"
+    "  sums[2 * cells + cell] = absolute;\n"
     "}\n";
   return source;
 }
@@ -458,10 +467,13 @@ struct DyeGpuBackend::Impl
   cl_handle     cellFaceBuffer  = nullptr;
   cl_handle     areaBuffer      = nullptr;
   cl_handle     velocityLower   = nullptr;
+  /// The two frames blended into one, so the flux loop reads one velocity per face.
+  cl_handle     velocityBlend   = nullptr;
+  cl_handle     blendKernel     = nullptr;
   cl_handle     velocityUpper   = nullptr;
-  cl_handle     outflowBuffer   = nullptr;
-  cl_handle     sumBuffer       = nullptr;
-  cl_handle     sumAbsBuffer    = nullptr;
+  /// Three planes of per-cell sums (outflow, signed sum, absolute sum), one buffer so
+  /// the readback is a single round trip.
+  cl_handle     sumsBuffer      = nullptr;
   std::int64_t  faces           = 0;
   std::uint64_t geometrySignature = 0;
   std::uint64_t velocitySignature = 0;
@@ -482,6 +494,10 @@ struct DyeGpuBackend::Impl
     if (this->fluxKernel)
     {
       this->loader.ReleaseKernel(this->fluxKernel);
+    }
+    if (this->blendKernel)
+    {
+      this->loader.ReleaseKernel(this->blendKernel);
     }
     if (this->program)
     {
@@ -570,6 +586,7 @@ struct DyeGpuBackend::Impl
     // refuses this entry point still advects -- the host build stays available.
     error             = 0;
     this->fluxKernel  = this->loader.CreateKernel(this->program, "flux", &error);
+    this->blendKernel = this->loader.CreateKernel(this->program, "blend", &error);
     this->initialised    = true;
     this->doublePrecision = wantDouble;
     return true;
@@ -608,9 +625,8 @@ struct DyeGpuBackend::Impl
     release(this->areaBuffer);
     release(this->velocityLower);
     release(this->velocityUpper);
-    release(this->outflowBuffer);
-    release(this->sumBuffer);
-    release(this->sumAbsBuffer);
+    release(this->velocityBlend);
+    release(this->sumsBuffer);
     this->topologyValid = false;
     this->topologySignature = 0;
     this->geometryValid = false;
@@ -706,15 +722,14 @@ bool DyeGpuBackend::SyncTopology(std::uint64_t signature, std::int64_t cells, st
     "the concentration");
   P->next = P->CreateBuffer(static_cast<size_t>(cells) * elementSize, CL_MEM_READ_WRITE,
     "the concentration scratch");
-  // Per-cell sums of the device-side flux rebuild, read back for the diagnostics.
-  P->outflowBuffer = P->CreateBuffer(static_cast<size_t>(cells) * sizeof(double), CL_MEM_READ_WRITE,
-    "the outflow sums");
-  P->sumBuffer = P->CreateBuffer(static_cast<size_t>(cells) * sizeof(float), CL_MEM_READ_WRITE,
-    "the flux sums");
-  P->sumAbsBuffer = P->CreateBuffer(static_cast<size_t>(cells) * sizeof(float), CL_MEM_READ_WRITE,
-    "the absolute flux sums");
+  // Per-cell sums of the device-side flux rebuild: three planes, one buffer, so the host
+  // gets them with one blocking read.
+  P->sumsBuffer = P->CreateBuffer(static_cast<size_t>(cells) * 3 * sizeof(float),
+    CL_MEM_READ_WRITE, "the per-cell flux sums");
+  P->velocityBlend = P->CreateBuffer(static_cast<size_t>(cells) * 3 * elementSize,
+    CL_MEM_READ_WRITE, "the blended velocity");
   if (!P->offsetBuffer || !P->neighbourBuffer || !P->volumeBuffer || !P->fluxBuffer ||
-    !P->current || !P->next || !P->outflowBuffer || !P->sumBuffer || !P->sumAbsBuffer)
+    !P->current || !P->next || !P->sumsBuffer || !P->velocityBlend)
   {
     P->ReleaseBuffers();
     return false;
@@ -944,9 +959,9 @@ bool DyeGpuBackend::SyncVelocity(
 
 bool DyeGpuBackend::CanRebuildFlux() const
 {
-  return P->topologyValid && P->fluxKernel && P->geometryValid && P->velocityValid &&
-    P->cellFaceBuffer && P->areaBuffer && P->velocityLower && P->velocityUpper &&
-    P->outflowBuffer && P->sumBuffer && P->sumAbsBuffer;
+  return P->topologyValid && P->fluxKernel && P->blendKernel && P->geometryValid &&
+    P->velocityValid && P->cellFaceBuffer && P->areaBuffer && P->velocityLower &&
+    P->velocityUpper && P->velocityBlend && P->sumsBuffer;
 }
 
 bool DyeGpuBackend::SupportsFluxRebuild() const
@@ -954,40 +969,47 @@ bool DyeGpuBackend::SupportsFluxRebuild() const
   return P->initialised && P->fluxKernel != nullptr && P->topologyValid;
 }
 
-bool DyeGpuBackend::RebuildFlux(double alpha, double* outflow, float* sum, float* sumAbs)
+bool DyeGpuBackend::RebuildFlux(double alpha, float* sums)
 {
-  if (!this->CanRebuildFlux() || !outflow || !sum || !sumAbs)
+  if (!this->CanRebuildFlux() || !sums)
   {
     return P->Fail("the device is not ready to rebuild the flux");
   }
   const int cells = static_cast<int>(P->cells);
+  // Blend the two frames first: one sequential pass, in exchange for halving the
+  // scattered velocity gathers the flux loop would otherwise do (two per face).
+  const int values = 3 * cells;
+  P->loader.SetKernelArg(P->blendKernel, 0, sizeof(cl_handle), &P->velocityBlend);
+  P->loader.SetKernelArg(P->blendKernel, 1, sizeof(cl_handle), &P->velocityLower);
+  P->loader.SetKernelArg(P->blendKernel, 2, sizeof(cl_handle), &P->velocityUpper);
+  P->loader.SetKernelArg(P->blendKernel, 3, sizeof(double), &alpha);
+  P->loader.SetKernelArg(P->blendKernel, 4, sizeof(int), &values);
+  if (!P->Launch(P->blendKernel, static_cast<size_t>(values), "launching the blend kernel"))
+  {
+    return false;
+  }
   P->loader.SetKernelArg(P->fluxKernel, 0, sizeof(cl_handle), &P->fluxBuffer);
-  P->loader.SetKernelArg(P->fluxKernel, 1, sizeof(cl_handle), &P->outflowBuffer);
-  P->loader.SetKernelArg(P->fluxKernel, 2, sizeof(cl_handle), &P->sumBuffer);
-  P->loader.SetKernelArg(P->fluxKernel, 3, sizeof(cl_handle), &P->sumAbsBuffer);
-  P->loader.SetKernelArg(P->fluxKernel, 4, sizeof(cl_handle), &P->offsetBuffer);
-  P->loader.SetKernelArg(P->fluxKernel, 5, sizeof(cl_handle), &P->neighbourBuffer);
-  P->loader.SetKernelArg(P->fluxKernel, 6, sizeof(cl_handle), &P->cellFaceBuffer);
-  P->loader.SetKernelArg(P->fluxKernel, 7, sizeof(cl_handle), &P->areaBuffer);
-  P->loader.SetKernelArg(P->fluxKernel, 8, sizeof(cl_handle), &P->velocityLower);
-  P->loader.SetKernelArg(P->fluxKernel, 9, sizeof(cl_handle), &P->velocityUpper);
-  P->loader.SetKernelArg(P->fluxKernel, 10, sizeof(double), &alpha);
-  P->loader.SetKernelArg(P->fluxKernel, 11, sizeof(int), &cells);
+  P->loader.SetKernelArg(P->fluxKernel, 1, sizeof(cl_handle), &P->sumsBuffer);
+  P->loader.SetKernelArg(P->fluxKernel, 2, sizeof(cl_handle), &P->offsetBuffer);
+  P->loader.SetKernelArg(P->fluxKernel, 3, sizeof(cl_handle), &P->neighbourBuffer);
+  P->loader.SetKernelArg(P->fluxKernel, 4, sizeof(cl_handle), &P->cellFaceBuffer);
+  P->loader.SetKernelArg(P->fluxKernel, 5, sizeof(cl_handle), &P->areaBuffer);
+  P->loader.SetKernelArg(P->fluxKernel, 6, sizeof(cl_handle), &P->velocityBlend);
+  P->loader.SetKernelArg(P->fluxKernel, 7, sizeof(int), &cells);
   if (!P->Launch(P->fluxKernel, static_cast<size_t>(cells), "launching the flux kernel"))
   {
     return false;
   }
-  // The three sums are the only thing the host needs back; the per-entry flux stays
-  // resident, which is what makes this cheaper than uploading a host-built one.
-  if (!P->Check(P->loader.EnqueueReadBuffer(P->queue, P->outflowBuffer, CL_TRUE, 0,
-                 static_cast<size_t>(cells) * sizeof(double), outflow, 0, nullptr, nullptr),
-        "reading back the outflow sums") ||
-    !P->Check(P->loader.EnqueueReadBuffer(P->queue, P->sumBuffer, CL_TRUE, 0,
-               static_cast<size_t>(cells) * sizeof(float), sum, 0, nullptr, nullptr),
-      "reading back the flux sums") ||
-    !P->Check(P->loader.EnqueueReadBuffer(P->queue, P->sumAbsBuffer, CL_TRUE, 0,
-               static_cast<size_t>(cells) * sizeof(float), sumAbs, 0, nullptr, nullptr),
-      "reading back the absolute flux sums"))
+  // One blocking read for all three planes: the per-entry flux stays resident, which is
+  // what makes this cheaper than uploading a host-built one, and the sums are all the
+  // host needs back.
+  // One blocking read for all three planes, in float: the host stores the outflow as
+  // float anyway (that is what the Courant step and the advection loop use), and the two
+  // sums only feed the divergence report, so there is nothing to gain from doubles --
+  // while the transfer is the dominant cost of the whole rebuild.
+  if (!P->Check(P->loader.EnqueueReadBuffer(P->queue, P->sumsBuffer, CL_TRUE, 0,
+                 static_cast<size_t>(cells) * 3 * sizeof(float), sums, 0, nullptr, nullptr),
+        "reading back the per-cell flux sums"))
   {
     return false;
   }
