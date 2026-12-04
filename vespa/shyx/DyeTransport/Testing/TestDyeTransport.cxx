@@ -294,6 +294,179 @@ int RunFluxBenchmark(int samples, int across)
   return EXIT_SUCCESS;
 }
 
+/// The same tube as MakeTube, split into six tetrahedra per cube with the shared
+/// Freudenthal diagonal, so neighbouring cells agree on every face diagonal and the mesh
+/// is conforming. Tetrahedra are where the P1 scheme pays: roughly 5.6 cells per vertex.
+vtkSmartPointer<vtkUnstructuredGrid> MakeTetTube(int length, int across, double step)
+{
+  const int         stride = across + 1;
+  const vtkIdType   slice  = static_cast<vtkIdType>(stride) * stride;
+  vtkNew<vtkPoints> points;
+  points->SetDataTypeToDouble();
+  for (int k = 0; k <= length; ++k)
+  {
+    for (int j = 0; j <= across; ++j)
+    {
+      for (int i = 0; i <= across; ++i)
+      {
+        points->InsertNextPoint(i * step, j * step, k * step);
+      }
+    }
+  }
+  vtkNew<vtkUnstructuredGrid> grid;
+  grid->SetPoints(points);
+  static const int tets[6][4] = { { 0, 1, 2, 6 }, { 0, 2, 3, 6 }, { 0, 3, 7, 6 },
+    { 0, 7, 4, 6 }, { 0, 4, 5, 6 }, { 0, 5, 1, 6 } };
+  for (int k = 0; k < length; ++k)
+  {
+    for (int j = 0; j < across; ++j)
+    {
+      for (int i = 0; i < across; ++i)
+      {
+        const vtkIdType base   = k * slice + j * stride + i;
+        const vtkIdType corner[8] = { base, base + 1, base + stride + 1, base + stride,
+          base + slice, base + slice + 1, base + slice + stride + 1, base + slice + stride };
+        for (const auto& tet : tets)
+        {
+          const vtkIdType ids[4] = { corner[tet[0]], corner[tet[1]], corner[tet[2]],
+            corner[tet[3]] };
+          grid->InsertNextCell(VTK_TETRA, 4, ids);
+        }
+      }
+    }
+  }
+  const vtkIdType        cellCount = grid->GetNumberOfCells();
+  vtkNew<vtkDoubleArray> velocity;
+  velocity->SetName("Velocity");
+  velocity->SetNumberOfComponents(3);
+  velocity->SetNumberOfTuples(cellCount);
+  const double value[3] = { 0.0, 0.0, 1.0 };
+  for (vtkIdType cell = 0; cell < cellCount; ++cell)
+  {
+    velocity->SetTuple(cell, value);
+  }
+  grid->GetCellData()->AddArray(velocity);
+  grid->GetCellData()->SetVectors(velocity);
+  return grid;
+}
+
+/// Optional timing mode: `TestDyeTransportSource -bench-scheme [across]`. Runs the two
+/// discretisations on the same tetrahedral tube for the same physical interval and prints
+/// what each cost: the unknown count, the internal substeps and the time. The P1 scheme
+/// has far fewer unknowns and a much larger Courant step, so this is where its advantage
+/// is visible; on a hexahedral mesh the two have the same unknown count and it is not.
+/// Not part of the pass/fail suite.
+int RunSchemeBenchmark(int across)
+{
+  const int    length = 100;
+  const double step   = 0.1;
+  const double end    = 0.5;
+
+  auto grid = MakeTetTube(length, across, step);
+  std::cout << "scheme benchmark: " << grid->GetNumberOfCells() << " tetrahedra, "
+            << grid->GetNumberOfPoints() << " vertices, " << end << " s of transport\n";
+  for (const int scheme : { 0, 1 })
+  {
+    vtkNew<vtkSHYXDyeTransport> filter;
+    filter->SetInputData(grid);
+    filter->SetTimeModeToStationary();
+    filter->SetFrameCount(2);
+    filter->SetTimeStep(end);
+    filter->SetSpatialScheme(scheme);
+    filter->SetSourceModeToInitialBlob();
+    filter->SetSourceCenter(0.05, 0.05, 0.1);
+    filter->SetSourceRadius(0.11);
+    filter->SetMaxCourant(0.9);
+
+    // The first update builds the topology; the second does the integration.
+    filter->UpdateTimeStep(0.0);
+    auto*        initial     = vtkUnstructuredGrid::SafeDownCast(filter->GetOutputDataObject(0));
+    double       initialDye  = 0.0;
+    if (initial)
+    {
+      if (auto* total = initial->GetFieldData()->GetArray("DyeTotal"))
+      {
+        initialDye = total->GetComponent(0, 0);
+      }
+    }
+    const auto start = std::chrono::steady_clock::now();
+    filter->UpdateTimeStep(end);
+    const auto stop = std::chrono::steady_clock::now();
+
+    auto* output = vtkUnstructuredGrid::SafeDownCast(filter->GetOutputDataObject(0));
+    double dye   = 0.0;
+    int    unknowns = 0;
+    if (output)
+    {
+      vtkDataArray* array = scheme == 0 ? output->GetCellData()->GetArray("DyeConcentration")
+                                        : output->GetPointData()->GetArray("DyeConcentration");
+      if (array)
+      {
+        unknowns = static_cast<int>(array->GetNumberOfTuples());
+        double low = array->GetComponent(0, 0);
+        double high = low;
+        for (vtkIdType i = 1; i < array->GetNumberOfTuples(); ++i)
+        {
+          low  = std::min(low, array->GetComponent(i, 0));
+          high = std::max(high, array->GetComponent(i, 0));
+        }
+        dye = high;
+        // Value centroid: proves the dye actually travelled, which a peak alone does not.
+        double centroidSum = 0.0;
+        double centroidWeight = 0.0;
+        // Points for the P1 scheme, cell centres for the finite-volume one: the tuple
+        // index means different things in the two outputs.
+        vtkNew<vtkIdList> cellPoints;
+        for (vtkIdType i = 0; i < array->GetNumberOfTuples(); ++i)
+        {
+          double position[3] = { 0.0, 0.0, 0.0 };
+          if (scheme == 0)
+          {
+            output->GetCellPoints(i, cellPoints);
+            const vtkIdType count = cellPoints->GetNumberOfIds();
+            for (vtkIdType k = 0; k < count; ++k)
+            {
+              double point[3];
+              output->GetPoint(cellPoints->GetId(k), point);
+              for (int c = 0; c < 3; ++c)
+              {
+                position[c] += point[c] / static_cast<double>(count);
+              }
+            }
+          }
+          else
+          {
+            output->GetPoint(i, position);
+          }
+          const double value = array->GetComponent(i, 0);
+          centroidSum += value * position[2];
+          centroidWeight += value;
+        }
+        std::cout << "  centroid " << (centroidWeight > 0.0 ? centroidSum / centroidWeight : 0.0)
+                  << " (expected near " << 0.1 + 1.0 * end << ")\n";
+        if (low < 0.0)
+        {
+          std::cout << "  warning: negative concentration " << low << "\n";
+        }
+      }
+    }
+    double finalDye = 0.0;
+    if (output)
+    {
+      if (auto* total = output->GetFieldData()->GetArray("DyeTotal"))
+      {
+        finalDye = total->GetComponent(0, 0);
+      }
+    }
+    std::cout << "  " << (scheme == 0 ? "finite volume" : "P1 element   ") << ": "
+              << unknowns << " unknowns, " << filter->GetFluxRebuilds() << " rebuilds, "
+              << std::chrono::duration<double, std::milli>(stop - start).count()
+              << " ms, peak " << dye << ", dye " << initialDye << " -> " << finalDye
+              << ", cfl " << filter->GetCflLimitStep() << "\n";
+  }
+  return EXIT_SUCCESS;
+}
+
 /// Optional timing mode: `TestDyeTransportSource -bench`. Compares the serial and
 /// the default (threaded) backends on a mesh large enough for the face loops to
 /// dominate. Not part of the pass/fail suite.
@@ -351,6 +524,10 @@ int main(int argc, char* argv[])
   if (argc > 1 && std::string(argv[1]) == "-bench")
   {
     return RunBenchmark();
+  }
+  if (argc > 1 && std::string(argv[1]) == "-bench-scheme")
+  {
+    return RunSchemeBenchmark(argc > 2 ? std::atoi(argv[2]) : 30);
   }
   if (argc > 1 && std::string(argv[1]) == "-bench-flux")
   {
@@ -959,6 +1136,133 @@ int main(int argc, char* argv[])
     auto* aborted = vtkUnstructuredGrid::SafeDownCast(aborting->GetOutputDataObject(0));
     Check(aborted == nullptr || aborted->GetNumberOfCells() == 0,
       "an interval that cannot fit in MaxSubSteps must fail before integrating");
+  }
+
+  // The P1 scheme: the unknowns are the mesh vertices, so the output is a point array and
+  // there is no separate point copy to make. The properties the finite-volume scheme
+  // guarantees have to hold on the dual volumes instead of the cell volumes -- the total
+  // published in the field data is built from them, which is what makes this check
+  // meaningful rather than a tautology.
+  {
+    vtkNew<vtkSHYXDyeTransport> fem;
+    fem->SetInputData(grid);
+    fem->SetTimeModeToStationary();
+    fem->SetFrameCount(61);
+    fem->SetTimeStep(0.01);
+    fem->SetSpatialSchemeToVertexFem();
+    fem->SetSourceModeToInitialBlob();
+    fem->SetSourceCenter(0.05, 0.05, 0.1);
+    fem->SetSourceRadius(0.11);
+    fem->SetMaxCourant(0.9);
+    fem->SetPointDyeArray(1); // has no meaning here; it must not add a second array
+
+    fem->UpdateTimeStep(0.0);
+    auto* output = vtkUnstructuredGrid::SafeDownCast(fem->GetOutputDataObject(0));
+    Check(output != nullptr, "the P1 scheme produced no output");
+    if (output)
+    {
+      vtkDataArray* pointDye = output->GetPointData()->GetArray("DyeConcentration");
+      Check(pointDye != nullptr, "the P1 scheme must write the dye on the points");
+      Check(output->GetCellData()->GetArray("DyeConcentration") == nullptr,
+        "the P1 scheme must not write a cell array");
+      Check(output->GetPointData()->GetArray("DyeConcentrationPoint") == nullptr,
+        "the P1 scheme has no separate point copy");
+      if (pointDye)
+      {
+        Check(pointDye->GetNumberOfTuples() == output->GetNumberOfPoints(),
+          "the P1 unknowns are the vertices");
+        Check(output->GetPointData()->GetScalars() == pointDye,
+          "the P1 dye must be the active point array");
+      }
+    }
+
+    const double total = FieldValue(output, "DyeTotal");
+    Check(total > 0.0, "the P1 initial blob must inject dye");
+
+    // The initial blob fills vertices, and the only ones inside the sphere are the four
+    // at z = 0.1, so the value centroid starts there.
+    auto valueCentroid = [&](vtkUnstructuredGrid* result)
+    {
+      vtkDataArray* dye = result->GetPointData()->GetArray("DyeConcentration");
+      if (!dye)
+      {
+        return 0.0;
+      }
+      double sum = 0.0;
+      double weighted = 0.0;
+      for (vtkIdType point = 0; point < dye->GetNumberOfTuples(); ++point)
+      {
+        const double value = dye->GetComponent(point, 0);
+        double       position[3];
+        result->GetPoint(point, position);
+        sum += value;
+        weighted += value * position[2];
+      }
+      return sum > 0.0 ? weighted / sum : 0.0;
+    };
+    const double startCentroid = valueCentroid(output);
+    Check(std::abs(startCentroid - 0.1) < 1e-6,
+      "the P1 initial blob must sit at the injection plane");
+
+    double maximum = 0.0;
+    {
+      vtkDataArray* dye = output->GetPointData()->GetArray("DyeConcentration");
+      if (dye)
+      {
+        for (vtkIdType point = 0; point < dye->GetNumberOfTuples(); ++point)
+        {
+          maximum = std::max(maximum, dye->GetComponent(point, 0));
+        }
+      }
+    }
+
+    for (int frame = 1; frame <= 60; ++frame)
+    {
+      const double time = 0.01 * frame;
+      fem->UpdateTimeStep(time);
+      output = vtkUnstructuredGrid::SafeDownCast(fem->GetOutputDataObject(0));
+      Check(output != nullptr, "the P1 scheme produced no output");
+      if (!output)
+      {
+        break;
+      }
+      vtkDataArray* dye = output->GetPointData()->GetArray("DyeConcentration");
+      if (!dye)
+      {
+        Check(false, "the P1 solution disappeared");
+        break;
+      }
+      double low  = dye->GetComponent(0, 0);
+      double high = low;
+      for (vtkIdType point = 1; point < dye->GetNumberOfTuples(); ++point)
+      {
+        const double value = dye->GetComponent(point, 0);
+        low                = std::min(low, value);
+        high               = std::max(high, value);
+      }
+      Check(low >= 0.0, "the P1 upwind update must stay non-negative");
+      if (frame == 1)
+      {
+        Check(fem->GetCflLimitStep() > 0.0,
+          "the P1 scheme must publish its Courant step");
+      }
+      Check(high <= maximum + 1e-12, "the P1 upwind update must not overshoot");
+
+      // The flux form conserves the dual-volume integral: that is exactly the DyeTotal
+      // the filter reports, and nothing has reached the open outlet in the first 20
+      // frames.
+      if (frame <= 20)
+      {
+        Check(std::abs(FieldValue(output, "DyeTotal") - total) <= 1e-4 * total,
+          "the P1 scheme must be conservative on the dual volumes");
+      }
+      if (frame == 60)
+      {
+        const double travelled = valueCentroid(output) - startCentroid;
+        Check(std::abs(travelled - 0.6) <= 0.08,
+          "the P1 dye centroid must travel with the flow");
+      }
+    }
   }
 
   // The GPU path has to produce the same physics as the CPU path, not merely

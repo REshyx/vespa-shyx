@@ -2320,6 +2320,19 @@ struct ShyxExtra
 };
 
 const ShyxExtra kShyxExtra[] = {
+  { "SHYXDyeTransport",
+    "Passive scalar (dye) transport on one vtkUnstructuredGrid volume mesh; it is a time "
+    "filter (Stationary synthesizes FrameCount steps, Time Varying passes the input's own "
+    "steps through). SpatialScheme 0 = Cell Centred FVM: one unknown per CELL, output is the "
+    "cell array DyeConcentration plus an optional averaged DyeConcentrationPoint "
+    "(PointDyeArray=1). SpatialScheme 1 = Vertex Centred P1 FEM: one unknown per VERTEX (about "
+    "1/5.6 of the unknowns on tets), output is a POINT array DyeConcentration and there is no "
+    "point copy option. Both are conservative and bounded; FVM is less diffusive per unit "
+    "length. Velocity is a 3-component cell or point array (auto-detected like Stream Tracer); "
+    "on FEM a cell velocity is lumped onto the vertices by volume. Diagnostics live in the "
+    "field data: DyeTotal, MaxDivergenceError, CflLimitedCell/Step, CflLimitRatio, "
+    "ComputeBackend (substeps) and FluxBackend (flux rebuild). A CflLimitRatio in the tens or "
+    "hundreds means one sliver cell is setting the global time step." },
   { "SHYXMeshChecker",
     "Prefer over VESPA Mesh Checker for vascular work. Port0 repaired mesh, port1 illegal primitives "
     "(soup edges / boundary rings / self-intersections). Typical follow-up for self-intersections: "

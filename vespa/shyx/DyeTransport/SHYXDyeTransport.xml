@@ -143,7 +143,13 @@
           command="SetPointDyeArray" number_of_elements="1" animateable="0"
           default_values="1">
         <BooleanDomain name="bool"/>
-        <Documentation>On by default. Adds a point-data copy of the dye as &lt;Dye Array Name&gt;Point so contours and volume rendering interpolate smoothly; the solve itself stays cell centred. The copy is cached with the frame, so a cache hit costs nothing extra. Turning it off saves about a fifth of the frame-cache memory, but frames stored while it was off have to rebuild the copy when you revisit them. Toggling it never restarts the calculation.</Documentation>
+        <Hints>
+          <!-- The P1 scheme solves on the vertices, so its output is the point field and
+               there is no averaged copy to add. -->
+          <PropertyWidgetDecorator type="GenericDecorator" mode="visibility"
+                                   property="SpatialScheme" value="0"/>
+        </Hints>
+        <Documentation>Cell Centred only. On by default. Adds a point-data copy of the dye as &lt;Dye Array Name&gt;Point so contours and volume rendering interpolate smoothly; the solve itself stays cell centred. The copy is cached with the frame, so a cache hit costs nothing extra. Turning it off saves about a fifth of the frame-cache memory, but frames stored while it was off have to rebuild the copy when you revisit them. Toggling it never restarts the calculation. Vertex Centred has no such option: its solution already lives on the points.</Documentation>
       </IntVectorProperty>
       <IntVectorProperty name="SourceWidgetVisible" label="Injection Sphere"
           command="SetSourceWidgetVisible" number_of_elements="1" animateable="0"
@@ -174,6 +180,16 @@
       </DoubleVectorProperty>
 
       <!-- ===================== Numerics ===================== -->
+      <IntVectorProperty name="SpatialScheme" label="Spatial Scheme"
+          command="SetSpatialScheme" number_of_elements="1" animateable="0"
+          default_values="0">
+        <Documentation>Where the unknowns live. Cell Centred (finite volume) puts one unknown per cell and moves the dye across the mesh faces: conservative, bounded, and the cheapest choice per unknown. Vertex Centred (P1 finite element) puts one unknown per mesh vertex -- a third to a fifth of the unknowns on a tetrahedral mesh -- and moves it across the faces of the median dual: the lumped P1 mass matrix is diagonal (each vertex's dual volume) and the advection operator is an upwind flux over the dual faces, so the same conservation and boundedness hold. The Courant step scales with the dual volume, so it is also that much larger, and a substep therefore costs about three times less per unknown. The price is more numerical diffusion per unit length: the dual cells are fatter than the cells. Changing it rebuilds the topology and restarts the integration. FVM writes a cell array and can add the averaged point copy; P1 writes a point array and nothing else.</Documentation>
+        <EnumerationDomain name="enum">
+          <Entry value="0" text="Cell Centred (FVM)"/>
+          <Entry value="1" text="Vertex Centred (P1 FEM)"/>
+        </EnumerationDomain>
+      </IntVectorProperty>
+
       <DoubleVectorProperty name="MaxCourant" label="Max Courant" command="SetMaxCourant"
           number_of_elements="1" animateable="0" default_values="0.9">
         <Documentation>Largest accepted Courant number of the explicit upwind update, in (0, 1]. The internal substep is chosen from cell volume divided by outflow face flux — globally, over the whole mesh, so a single degenerate cell sets the step for every other cell. The cell that wins is published as CflLimitedCell / CflLimitedStep / CflLimitRatio in the field data and logged as "cfl limit ...": a large ratio means one bad cell is multiplying the run time, and repairing the mesh recovers it.</Documentation>
@@ -226,7 +242,7 @@
       <StringVectorProperty name="DyeArrayName" label="Dye Array Name"
           command="SetDyeArrayName" number_of_elements="1" animateable="0"
           default_values="DyeConcentration">
-        <Documentation>Name of the cell-centred scalar written to the output. An existing array of the same name is replaced.</Documentation>
+        <Documentation>Name of the dye array. It is a cell array for Cell Centred (FVM) and a point array for Vertex Centred (P1 FEM); an existing array of the same name in that location is replaced.</Documentation>
       </StringVectorProperty>
 
       <DoubleVectorProperty name="CachedFrameTimes" label="Frame Cache"

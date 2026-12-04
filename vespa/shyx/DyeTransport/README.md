@@ -16,6 +16,10 @@
 
 ## 算法
 
+节点有两种离散，由 `Spatial Scheme` 选；下面的公式对两者是同一套，只是 $i$ 的含义不同（单元 / 顶点），体积 $V_i$ 是控制体体积（单元体积 / 对偶体积），面 $\mathbf{S}_f$ 是控制体的边界面（网格面 / 中位对偶面）。
+
+### Cell Centred（FVM，默认）
+
 对每个单元 $i$，连续形式为
 
 $$V_i \frac{dc_i}{dt} = -\sum_{f \in i} \varphi_f \, c_f^{\text{upwind}} + S_i V_i ,\qquad \varphi_f = \mathbf{u}_f \cdot \mathbf{S}_f$$
@@ -24,6 +28,21 @@ $$V_i \frac{dc_i}{dt} = -\sum_{f \in i} \varphi_f \, c_f^{\text{upwind}} + S_i V
 - **速度**：单元中心优先（与 OpenFOAM 的 `U`、Exodus 的 cell data 一致），点数据取该单元角点平均。**没指定数组时自己找**，和 Stream Tracer 一样只认 3 分量数组：活动矢量 → 名字像速度的（`U` / `V` / `Velocity` / `vel`…）→ 第一个 3 分量数组；同等条件下单元数据优先于点数据。换一个算例不用回来改面板：名字还留着而新输入没有这个数组时，也只告警一次并落到同一套查找，不再让整个更新失败。
 - **迎风**：$\varphi_f > 0$ 取属主值，$\varphi_f < 0$ 取邻居值；边界面上 $\varphi_f < 0$ 取 0（干净流体流入）。
 - **时间**：显式一步欧拉，内部子步按 $\Delta t \le \text{MaxCourant} \cdot \min_i V_i / \sum_{\text{out}} \varphi_f$ 切分。
+- **输出**：单元数据 `<DyeArrayName>`，可选顶点平均的 `<DyeArrayName>Point`。
+
+### Vertex Centred（P1 FEM）
+
+未知量放在**顶点**上，等效于"P1 形函数 + 质量集中 + 代数迎风"：质量阵取对角（每个顶点的**对偶体积**），平流算子是对偶面上的迎风通量。
+
+- **对偶网格**：中位对偶。单元内，顶点 $v$ 的对偶体 = 以单元重心为顶、以"该单元含 $v$ 的那个面"为底、并在面重心处切开的那块锥体，面上每个顶点占 $1/n$；于是 $\sum_v V_v =$ 网格体积（实测到舍入位，构建时写进日志 `dual_volume` / `mesh_volume`，并检查每个对偶体闭合，`closedness`）。两顶点 $u,v$ 之间的对偶面是过一个棱中点、该单元在该棱两侧的两个面重心、以及单元重心的四边形；同一条棱周围所有单元贡献的碎片**合并成一个对偶面**——这是一条棱只占一个 entry、而不是一个 (单元, 棱) 一个 entry 的关键。
+- **速度**：点数据直接用；单元数据按单元体积加权分摊到顶点（与集中质量配套的 L2 投影）。
+- **迎风与守恒**：$\varphi_{uv} = \tfrac12(\mathbf{u}_u+\mathbf{u}_v)\cdot\mathbf{S}_{uv}$，$\mathbf{S}_{uv}$ 从 $u$ 指向外；$v$ 一侧用 $-\mathbf{S}_{uv}$，因此一个面的两份通量绝对值相同、符号相反——**守恒是构造性的**，与 FVM 同理。壁面对偶面（边界面的底片）没有通量、流入时取干净流体，也与 FVM 同理。
+- **自由度与步长**：四面体网格上 $\text{单元数} \approx 5.6 \times \text{顶点数}$，未知量就是顶点；对偶体积约为单元体积的 3–6 倍，所以 Courtant 步长也大那么多。实测（`-bench-scheme 30`，54 万四面体、0.5 s 输运）：**未知量 540,000 → 97,061（5.6×），耗时 159 ms → 76 ms（2.1×）**，两侧染料总量都严格守恒、质心都到 0.6。
+- **代价**：对偶体比单元"胖"，同一网格上单位长度的数值扩散更大；初始团块覆盖的顶点数比覆盖的单元数少，峰值衰减看起来更快（`-bench-scheme` 会打印，但那两组的初始支撑本来就不同，峰值不可直接比）。要更少的扩散就用更细的网格或 FVM。
+- **输出**：点数据 `<DyeArrayName>`，**没有** cell 数组，也没有 `PointDyeArray` 那个副本——解本身就在顶点上。
+
+两种离散共用同一套时间语义、帧缓存、精度、源区、诊断和 GPU 子步循环（CSR 的形状一样，顶点版填的是顶点→顶点）。切换 `Spatial Scheme` 会重建拓扑并从头积分。
+
 
 这个 `min` 是**全网格**的：$\Delta t$ 由最差的那一个单元决定，其余几千万个单元都得跟着它走。于是一个形状退化的薄片单元能把整次推进拖慢几个数量级，而画面和守恒性看上去完全正常——这是大规模网格上最常见的「莫名其妙的慢」。节点把决定者暴露出来：
 
@@ -216,7 +235,7 @@ $$V_i \frac{dc_i}{dt} = -\sum_{f \in i} \varphi_f \, c_f^{\text{upwind}} + S_i V
 
 | SM 键 | 默认值 | 含义 |
 | --- | --- | --- |
-| `TimeMode` | 1（Stationary） | Stationary / Time Varying（无 auto） |
+| `SpatialScheme` | 0（Cell Centred FVM） | 未知量在单元（FVM）还是顶点（P1 FEM）；切换会重建拓扑并从头积分 |
 | `StationaryTimeIndex` | -1 | Stationary 下冻结到第几个输入时间步（0 基）；-1 = 用管道当前给的那一帧 |
 | `FrameCount` | 60 | 静止输入的合成步数（≥2） |
 | `TimeStep` | 1/30 | 合成步的物理间距（秒） |
@@ -232,8 +251,8 @@ $$V_i \frac{dc_i}{dt} = -\sum_{f \in i} \varphi_f \, c_f^{\text{upwind}} + S_i V
 | `Substep` | 0 | 子步长（输入的时间单位）；0 = 按 CFL 自动取，正数 = 固定；右侧 Refresh 按 Domain 重置到当前 CFL 最小值 |
 | `UseGPU` | 1（开） | 子步循环和通量重建走 GPU（OpenCL）；重建装不下或核被拒时只有重建回退主机，子步仍在设备上；整条不可用时回退 CPU 并告警 |
 | `MaxSubSteps` | 200000 | 安全阀：超出明确失败，不静默截断 |
-| `DyeArrayName` | `DyeConcentration` | 输出单元标量名 |
-| `PointDyeArray` | 1（开） | 额外写出点数据拷贝 `<DyeArrayName>Point`（顶点平均，随帧缓存）；关掉可省约 20% 缓存内存 |
+| `DyeArrayName` | `DyeConcentration` | 输出标量名：FVM 是**单元数据**，P1 是**点数据** |
+| `PointDyeArray` | 1（开） | 仅 FVM：额外写出点数据拷贝 `<DyeArrayName>Point`（顶点平均，随帧缓存）；关掉可省约 20% 缓存内存。P1 模式下这个选项不出现（解本身就在顶点上） |
 | `CacheBudgetMB` | 4096 | 帧缓存预算（MB）；0 关闭，小于一帧时自动关闭 |
 | `Precision` | 0（Float） | 存储与算术精度；1 = Double，用于定量 |
 
@@ -241,8 +260,8 @@ $$V_i \frac{dc_i}{dt} = -\sum_{f \in i} \varphi_f \, c_f^{\text{upwind}} + S_i V
 
 ## 输出
 
-- `DyeConcentration`（默认 `vtkFloatArray`，`Precision=Double` 时是 `vtkDoubleArray`；单元数据，并设为活动标量）。
-- `DyeConcentrationPoint`（`PointDyeArray` 打开时，默认开；名字随 `DyeArrayName`）：同样的场平均到顶点的点数据拷贝，供 Contour / Volume 用。它由单元场派生，**随帧一起缓存**，命中时不重算。
+- `DyeConcentration`（默认 `vtkFloatArray`，`Precision=Double` 时是 `vtkDoubleArray`）：**FVM 是单元数据，P1 是点数据**（点名即解本身），并设为该位置的活动标量。
+- `DyeConcentrationPoint`（**仅 FVM** 且 `PointDyeArray` 打开时，默认开；名字随 `DyeArrayName`）：单元场平均到顶点的拷贝，供 Contour / Volume 插值；随帧缓存，命中不重算。P1 模式没有这个数组。
 - 字段数据：`DyeTime`、`DyeTotal`（网格体积单位）、`MaxDivergenceError`。
 - 字段数据：`CflLimitedCell`（决定全局时间步的单元号）、`CflLimitedStep`（它的 $V/\sum\varphi_{\text{out}}$，秒）、`CflLimitRatio`（全网格 `V/Σφ_out` 中位数与它的比值）。比值接近 1 说明网格健康；到几十以上就是有单元在拖累整次推进。
 - 字段数据：`ComputeBackend`（字符串，`CPU` 或 `OpenCL: <设备名>`），说明这一次的子步是谁算的；`FluxBackend` 说明通量重建是谁算的（两者可能不同）。
@@ -360,7 +379,7 @@ cmake --build build/dye-transport-test --config Release
 build/dye-transport-test/Release/TestDyeTransportSource.exe
 ```
 
-`TestDyeTransportSource.exe -bench` 额外跑一次 32 万单元的后端对比（Sequential vs TBB），不计入 ctest 的通过/失败判定。`TestDyeTransportSource.exe -bench-flux [samples] [across]` 单独量一次**通量重建**：时变输入 + 逐子步采样（`samples` 默认 1000000，即比子步数还大，每个子步重建一次），`across` 给基准网格的横截面（默认 40，即 320k 单元；100 → 2.0M，160 → 5.12M）。它把"几乎不重建"（`samples=1`）和"逐子步重建"跑两遍，两者之差除以重建次数就是一次重建的边际成本；两次都会打印 `FluxBackend`，可以用它确认设备侧的路径真的在跑。
+`TestDyeTransportSource.exe -bench-scheme [across]` 在同一套**四面体**直管上跑两种离散并打印未知量数、耗时、守恒量和质心（`across` 默认 30，即 54 万四面体）：这就是看 P1 收益的地方（54 万四面体：未知量 540,000 → 97,061，耗时约 2×）。`TestDyeTransportSource.exe -bench` 额外跑一次 32 万单元的后端对比（Sequential vs TBB），不计入 ctest 的通过/失败判定。`TestDyeTransportSource.exe -bench-flux [samples] [across]` 单独量一次**通量重建**：时变输入 + 逐子步采样（`samples` 默认 1000000，即比子步数还大，每个子步重建一次），`across` 给基准网格的横截面（默认 40，即 320k 单元；100 → 2.0M，160 → 5.12M）。它把"几乎不重建"（`samples=1`）和"逐子步重建"跑两遍，两者之差除以重建次数就是一次重建的边际成本；两次都会打印 `FluxBackend`，可以用它确认设备侧的路径真的在跑。
 
 **注入球控件**：`ParaViewPlugin/Testing/DyeSource` 是独立 Qt/ParaView 程序（加载实际 `VESPAPlugin`，见该目录 README），用**真实鼠标事件**拖动里面的小球，断言松手只暂存（勾选值、节点 MTime 都不动）、Apply 才推给节点、Reset 丢掉暂存。改这个控件的“拖动 / Apply”语义后跑它。
 

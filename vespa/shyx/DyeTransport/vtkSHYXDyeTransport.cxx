@@ -253,6 +253,9 @@ public:
   bool                    TopologyValid     = false;
   unsigned long long      TopologySignature = 0;
   int                     TopologyPrecision = -1;
+  /// Scheme the resident topology was built for: the two schemes share the mesh but not
+  /// the unknowns, so switching has to rebuild even though the geometry is unchanged.
+  int                     TopologyScheme = -1;
   /// One CFL warning per offending cell: the limiting cell is usually a property of
   /// the mesh, so repeating it on every execute of a time-varying input would only
   /// bury the log. A different cell, or a much larger ratio, warns again.
@@ -282,9 +285,20 @@ public:
   /// Vertex to incident cell, in CSR form, in increasing cell order. Only the
   /// point-data copy uses it: it turns that average from a scatter over the cells
   /// (single threaded, because two cells write the same vertex) into a gather over
-  /// the vertices. Costs one int per cell-vertex incidence.
+  /// the vertices. Costs one int per cell-vertex incidence. The P1 scheme also uses it
+  /// to lump a cell-centred velocity onto the vertices.
   std::vector<vtkIdType> PointCellOffset; // NumPoints + 1
   std::vector<int>       PointCells;
+  /// P1 scheme only: the signed area vector of each dual face, outward from the entry's
+  /// own vertex (3 floats per cell-to-vertex entry). The finite-volume scheme keeps the
+  /// same information in its FaceRecord instead.
+  std::vector<float> EntryArea;
+  /// P1 scheme only: the primal cell volumes, kept because a cell-centred velocity is
+  /// lumped onto the vertices by volume and the dual volumes replaced CellVolume.
+  std::vector<double> PrimalCellVolume;
+  /// Volume the dual cells add up to, for the topology log: it has to equal the mesh
+  /// volume, which is the cheapest check that the dual decomposition is right.
+  double VertexVolume = 0.0;
 
   // Source region, rebuilt on reset.
   std::vector<int> SourceCells;
@@ -565,6 +579,7 @@ void vtkSHYXDyeTransport::PrintSelf(ostream& os, vtkIndent indent)
 {
   this->Superclass::PrintSelf(os, indent);
   os << indent << "Time Mode: " << this->TimeMode << "\n";
+  os << indent << "Spatial Scheme: " << this->SpatialScheme << "\n";
   os << indent << "Stationary Time Index: " << this->StationaryTimeIndex << "\n";
   os << indent << "Frame Count: " << this->FrameCount << "\n";
   os << indent << "Time Step: " << this->TimeStep << "\n";
@@ -618,6 +633,9 @@ unsigned long long vtkSHYXDyeTransport::ParameterSignature() const
   mixInt(this->StationaryTimeIndex);
   mixDouble(this->Substep);
   mixInt(this->Precision);
+  // A different discretisation is a different set of unknowns: nothing of the old field
+  // or its cached frames may survive the switch.
+  mixInt(this->SpatialScheme);
   mixInt(this->SourceMode);
   mixInt(this->FrameCount);
   // Both change the numbers this node produces, so they belong in the signature: editing
@@ -1165,7 +1183,7 @@ int vtkSHYXDyeTransport::RequestDataImpl(
     }
     const auto        collectStart = std::chrono::steady_clock::now();
     std::vector<Real> velocity;
-    if (!this->ExtractCellVelocity(input, velocity))
+    if (!this->template ExtractVelocity<Real>(input, velocity))
     {
       return finish(0);
     }
@@ -1294,7 +1312,10 @@ int vtkSHYXDyeTransport::RequestDataImpl(
         if (!field.FindExact(start))
         {
           std::vector<Real> initialPoints;
-          const bool        wantInitialPoints = this->PointDyeArray != 0 && state.NumCells > 0;
+          // No point copy for the P1 scheme: its field already lives on the vertices, and
+          // the vertex-to-cell map indexes cells, not the unknowns.
+          const bool wantInitialPoints =
+            this->PointDyeArray != 0 && state.NumCells > 0 && !this->IsVertexCentred();
           if (wantInitialPoints)
           {
             this->template ComputePointValues<Real>(input, field.Concentration, initialPoints);
@@ -1319,7 +1340,7 @@ int vtkSHYXDyeTransport::RequestDataImpl(
   if (willAdvance && !timeVarying)
   {
     std::vector<Real> velocity;
-    if (!this->ExtractCellVelocity(input, velocity))
+    if (!this->template ExtractVelocity<Real>(input, velocity))
     {
       return finish(0);
     }
@@ -1365,7 +1386,10 @@ int vtkSHYXDyeTransport::RequestDataImpl(
   // serving has one, otherwise compute it (and the stored frame gains it on the next
   // advance).
   std::vector<Real> pointValues;
-  const bool        wantPoints = this->PointDyeArray != 0 && state.NumCells > 0;
+  // The P1 scheme has no cell field to average, so there is no copy to make: its output
+  // is the vertex array itself.
+  const bool wantPoints =
+    this->PointDyeArray != 0 && state.NumCells > 0 && !this->IsVertexCentred();
   if (wantPoints)
   {
     const auto pointCount = static_cast<std::size_t>(input->GetNumberOfPoints());
@@ -1392,11 +1416,32 @@ int vtkSHYXDyeTransport::RequestDataImpl(
     }
   }
 
-  // Emit the mesh unchanged, plus the dye as a cell array.
+  // Emit the mesh unchanged, plus the dye. The P1 scheme's unknowns are the vertices, so
+  // its array is a point array and there is nothing to average: the solve *is* the
+  // vertex field. The finite-volume scheme writes a cell array and optionally the
+  // averaged point copy.
   output->CopyStructure(input);
   output->GetPointData()->ShallowCopy(input->GetPointData());
   output->GetCellData()->ShallowCopy(input->GetCellData());
   output->GetFieldData()->Initialize();
+
+  if (this->IsVertexCentred())
+  {
+    vtkNew<vtkAOSDataArrayTemplate<Real>> dye;
+    dye->SetName(this->DyeArrayName);
+    dye->SetNumberOfComponents(1);
+    dye->SetNumberOfTuples(input->GetNumberOfPoints());
+    if (state.NumCells > 0)
+    {
+      std::copy(field.Concentration.begin(), field.Concentration.end(), dye->GetPointer(0));
+    }
+    output->GetPointData()->AddArray(dye);
+    output->GetPointData()->SetActiveScalars(this->DyeArrayName);
+    output->GetInformation()->Set(vtkDataObject::DATA_TIME_STEP(), state.PlanTo);
+    this->template ReportDiagnostics<Real>(output, state.PlanTo);
+    this->UpdateProgress(1.0);
+    return finish(1);
+  }
 
   vtkNew<vtkAOSDataArrayTemplate<Real>> dye;
   dye->SetName(this->DyeArrayName);
@@ -1469,6 +1514,60 @@ int vtkSHYXDyeTransport::GetCacheStatus() const
 }
 
 //------------------------------------------------------------------------------
+bool vtkSHYXDyeTransport::BuildPointCells(vtkUnstructuredGrid* input)
+{
+  Internals&      state  = *this->Internal;
+  const vtkIdType cells  = input->GetNumberOfCells();
+  const vtkIdType points = input->GetNumberOfPoints();
+  state.PointCellOffset.assign(static_cast<size_t>(points) + 1, 0);
+  state.PointCells.clear();
+  if (points <= 0)
+  {
+    return true;
+  }
+  // Count, then fill. Both passes are serial, so the per-vertex cell lists come out in
+  // ascending cell order -- deterministic, no atomics, no sort -- and each (vertex, cell)
+  // pair is counted once because GetCellPoints lists a cell's points without repeats.
+  vtkNew<vtkIdList> cellPoints;
+  for (vtkIdType cellId = 0; cellId < cells; ++cellId)
+  {
+    input->GetCellPoints(cellId, cellPoints);
+    const vtkIdType count = cellPoints->GetNumberOfIds();
+    for (vtkIdType k = 0; k < count; ++k)
+    {
+      const vtkIdType pointId = cellPoints->GetId(k);
+      if (pointId >= 0 && pointId < points)
+      {
+        ++state.PointCellOffset[static_cast<size_t>(pointId) + 1];
+      }
+    }
+  }
+  for (vtkIdType pointId = 0; pointId < points; ++pointId)
+  {
+    state.PointCellOffset[static_cast<size_t>(pointId) + 1] +=
+      state.PointCellOffset[static_cast<size_t>(pointId)];
+  }
+  state.PointCells.assign(
+    static_cast<size_t>(state.PointCellOffset[static_cast<size_t>(points)]), 0);
+  std::vector<vtkIdType> cursor(state.PointCellOffset.begin(), state.PointCellOffset.end() - 1);
+  for (vtkIdType cellId = 0; cellId < cells; ++cellId)
+  {
+    input->GetCellPoints(cellId, cellPoints);
+    const vtkIdType count = cellPoints->GetNumberOfIds();
+    for (vtkIdType k = 0; k < count; ++k)
+    {
+      const vtkIdType pointId = cellPoints->GetId(k);
+      if (pointId >= 0 && pointId < points)
+      {
+        state.PointCells[static_cast<size_t>(cursor[static_cast<size_t>(pointId)]++)] =
+          static_cast<int>(cellId);
+      }
+    }
+  }
+  return true;
+}
+
+//------------------------------------------------------------------------------
 bool vtkSHYXDyeTransport::BuildTopology(vtkUnstructuredGrid* input)
 {
   Internals& state = *this->Internal;
@@ -1481,7 +1580,8 @@ bool vtkSHYXDyeTransport::BuildTopology(vtkUnstructuredGrid* input)
     return false;
   }
   const bool sameGeometry = state.TopologyValid && state.TopologySignature == signature;
-  if (sameGeometry && state.TopologyPrecision == this->Precision)
+  if (sameGeometry && state.TopologyPrecision == this->Precision &&
+    state.TopologyScheme == this->SpatialScheme)
   {
     if (state.Run)
     {
@@ -1507,6 +1607,7 @@ bool vtkSHYXDyeTransport::BuildTopology(vtkUnstructuredGrid* input)
       state.Float = Internals::Field<float>();
     }
     state.TopologyPrecision = this->Precision;
+    state.TopologyScheme    = this->SpatialScheme;
     state.StateValid        = false;
     // The device buffers are typed by precision, and the carried state restarts.
     if (state.Gpu)
@@ -1864,20 +1965,19 @@ bool vtkSHYXDyeTransport::BuildTopology(vtkUnstructuredGrid* input)
   const auto groupStart = std::chrono::steady_clock::now();
   const auto occ        = [&](size_t position) -> const Occurrence&
   { return occurrences[static_cast<size_t>(order[position])]; };
-  // Vertex to incident cell, in CSR form. Every cell touching a vertex appears in that
-  // vertex's bucket, so this is collected for free by the walk below and lets the
-  // point-data average gather instead of scatter -- a scatter cannot be parallelised
-  // without atomics, and it is the most expensive thing a cache hit still does. Written
-  // in vertex order by this serial loop, so the layout is independent of how the
-  // extraction above was scheduled.
-  state.PointCellOffset.assign(static_cast<size_t>(numPoints) + 1, 0);
-  state.PointCells.clear();
-  std::vector<int> incidentCells;
+  // The P1 scheme needs each face's polygon to build the dual cells, and this walk is the
+  // only place that still has it. Not collected for the finite-volume scheme: it is one
+  // int per face vertex, which that scheme has no use for.
+  const bool             vertexScheme = this->IsVertexCentred();
+  std::vector<vtkIdType> faceVertexOffset;
+  std::vector<vtkIdType> faceVertices;
+  if (vertexScheme)
+  {
+    faceVertexOffset.reserve(static_cast<size_t>(numCells) * 2);
+    faceVertices.reserve(static_cast<size_t>(numCells) * 12);
+  }
   for (vtkIdType vertex = 0; vertex < numPoints; ++vertex)
   {
-    state.PointCellOffset[static_cast<size_t>(vertex)] =
-      static_cast<vtkIdType>(state.PointCells.size());
-    incidentCells.clear();
     const size_t runStart = static_cast<size_t>(bucketOffset[static_cast<size_t>(vertex)]);
     const size_t runEnd   = static_cast<size_t>(bucketOffset[static_cast<size_t>(vertex) + 1]);
     if (runEnd > runStart)
@@ -1900,13 +2000,6 @@ bool vtkSHYXDyeTransport::BuildTopology(vtkUnstructuredGrid* input)
       }
       const Occurrence& first  = occ(index);
       const size_t      shared = end - index;
-      // Collected before the degenerate-face shortcut below: a cell still touches this
-      // vertex through a zero-area face, and dropping it would change the average.
-      incidentCells.push_back(static_cast<int>(first.Cell));
-      if (shared == 2)
-      {
-        incidentCells.push_back(static_cast<int>(occ(index + 1).Cell));
-      }
       if (shared > 2)
       {
         vtkErrorMacro("A face is shared by " << shared
@@ -1989,6 +2082,15 @@ bool vtkSHYXDyeTransport::BuildTopology(vtkUnstructuredGrid* input)
       }
       state.Faces.push_back(record);
 
+      // The P1 scheme needs each face's polygon to build the dual cells, and this walk
+      // is the only place that still has it. Kept only for that scheme: it is one int
+      // per face vertex, which a finite-volume run has no use for.
+      if (vertexScheme)
+      {
+        faceVertexOffset.push_back(static_cast<vtkIdType>(faceVertices.size()));
+        faceVertices.insert(faceVertices.end(), ids, ids + count);
+      }
+
       for (int side = 0; side < 2; ++side)
       {
         const vtkIdType cellId = record.Cell[side];
@@ -2007,18 +2109,12 @@ bool vtkSHYXDyeTransport::BuildTopology(vtkUnstructuredGrid* input)
       index = end;
     }
 
-    // Sorted, so the point average sums its incident cells in one fixed order however
-    // many threads the extraction used.
-    if (!incidentCells.empty())
-    {
-      std::sort(incidentCells.begin(), incidentCells.end());
-      incidentCells.erase(std::unique(incidentCells.begin(), incidentCells.end()),
-        incidentCells.end());
-      state.PointCells.insert(state.PointCells.end(), incidentCells.begin(), incidentCells.end());
-    }
   }
-  state.PointCellOffset[static_cast<size_t>(numPoints)] =
-    static_cast<vtkIdType>(state.PointCells.size());
+  if (vertexScheme)
+  {
+    // Terminator of the face-polygon CSR: one offset per face, plus the end.
+    faceVertexOffset.push_back(static_cast<vtkIdType>(faceVertices.size()));
+  }
 
   // The id scratch is dead once the faces are grouped; release it before the
   // volume pass so the two peaks do not overlap.
@@ -2029,6 +2125,14 @@ bool vtkSHYXDyeTransport::BuildTopology(vtkUnstructuredGrid* input)
     state.Run->Timing("face grouping", MillisecondsSince(groupStart));
     state.Run->Write("faces grouped unique=" + Num(state.Faces.size()) +
       " elapsed_ms=" + Num(MillisecondsSince(buildStart)));
+  }
+
+  // Vertex to incident cell, for the point copy and the P1 velocity lumping. Built from
+  // the input cells, not from the face walk: a face is bucketed under its smallest
+  // vertex, so that walk misses cells at every other vertex.
+  if (!this->BuildPointCells(input))
+  {
+    return false;
   }
 
   for (vtkIdType cellId = 0; cellId < numCells; ++cellId)
@@ -2042,75 +2146,558 @@ bool vtkSHYXDyeTransport::BuildTopology(vtkUnstructuredGrid* input)
     }
   }
 
-  // Cell to face adjacency in CSR form.
-  state.CellFaceOffset.assign(static_cast<size_t>(numCells) + 1, 0);
-  for (const FaceRecord& face : state.Faces)
+  // Cell to face adjacency in CSR form. Built for both schemes: the finite-volume update
+  // walks it, and the P1 dual builder needs each cell's faces to find the two faces that
+  // meet at an edge.
+  const std::size_t csrEntries = [&]
   {
-    for (int side = 0; side < 2; ++side)
+    state.CellFaceOffset.assign(static_cast<size_t>(numCells) + 1, 0);
+    for (const FaceRecord& face : state.Faces)
     {
-      if (face.Cell[side] >= 0)
+      for (int side = 0; side < 2; ++side)
       {
-        state.CellFaceOffset[static_cast<size_t>(face.Cell[side]) + 1] += 1;
+        if (face.Cell[side] >= 0)
+        {
+          state.CellFaceOffset[static_cast<size_t>(face.Cell[side]) + 1] += 1;
+        }
       }
     }
-  }
-  for (vtkIdType cellId = 0; cellId < numCells; ++cellId)
-  {
-    state.CellFaceOffset[static_cast<size_t>(cellId) + 1] +=
-      state.CellFaceOffset[static_cast<size_t>(cellId)];
-  }
-  const std::size_t csrEntries =
-    static_cast<std::size_t>(state.CellFaceOffset[static_cast<std::size_t>(numCells)]);
-  state.CellFaces.assign(csrEntries, 0);
-  state.CellFaceNeighbour.assign(csrEntries, -1);
-  std::vector<vtkIdType> cursor(state.CellFaceOffset.begin(), state.CellFaceOffset.end() - 1);
-  for (size_t faceId = 0; faceId < state.Faces.size(); ++faceId)
-  {
-    for (int side = 0; side < 2; ++side)
+    for (vtkIdType cellId = 0; cellId < numCells; ++cellId)
     {
-      const vtkIdType cellId = state.Faces[faceId].Cell[side];
-      if (cellId >= 0)
+      state.CellFaceOffset[static_cast<size_t>(cellId) + 1] +=
+        state.CellFaceOffset[static_cast<size_t>(cellId)];
+    }
+    const std::size_t entries =
+      static_cast<std::size_t>(state.CellFaceOffset[static_cast<std::size_t>(numCells)]);
+    state.CellFaces.assign(entries, 0);
+    state.CellFaceNeighbour.assign(entries, -1);
+    std::vector<vtkIdType> cursor(state.CellFaceOffset.begin(), state.CellFaceOffset.end() - 1);
+    for (size_t faceId = 0; faceId < state.Faces.size(); ++faceId)
+    {
+      for (int side = 0; side < 2; ++side)
       {
-        const vtkIdType slot = cursor[static_cast<size_t>(cellId)]++;
-        // Direction packed into the id: the passes that build the flux decide which
-        // side of the face this cell is on without touching the 56-byte face record.
-        state.CellFaces[static_cast<size_t>(slot)] = EncodeCellFace(faceId, side == 0);
-        state.CellFaceNeighbour[static_cast<size_t>(slot)] =
-          static_cast<int>(state.Faces[faceId].Cell[side == 0 ? 1 : 0]);
+        const vtkIdType cellId = state.Faces[faceId].Cell[side];
+        if (cellId >= 0)
+        {
+          const vtkIdType slot = cursor[static_cast<size_t>(cellId)]++;
+          // Direction packed into the id: the passes that build the flux decide which
+          // side of the face this cell is on without touching the 56-byte face record.
+          state.CellFaces[static_cast<size_t>(slot)] = EncodeCellFace(faceId, side == 0);
+          state.CellFaceNeighbour[static_cast<size_t>(slot)] =
+            static_cast<int>(state.Faces[faceId].Cell[side == 0 ? 1 : 0]);
+        }
       }
     }
-  }
+    return entries;
+  }();
 
   // Allocate only the field matching the current precision; the other one is
-  // released so a precision switch cannot leave a stale copy behind.
-  const std::size_t faceCount = state.Faces.size();
-  if (this->Precision == PRECISION_FLOAT32)
+  // released so a precision switch cannot leave a stale copy behind. The P1 scheme
+  // replaces the unknowns (and therefore the allocation) in the block below.
+  bool vertexReady = true;
+  if (vertexScheme)
   {
-    state.Float.Allocate(numCells, faceCount, csrEntries);
-    state.Double = Internals::Field<double>();
+    vertexReady = this->BuildVertexTopology(coordinates, faceVertexOffset, faceVertices);
+    if (!vertexReady)
+    {
+      return false;
+    }
   }
   else
   {
-    state.Double.Allocate(numCells, faceCount, csrEntries);
-    state.Float = Internals::Field<float>();
+    const std::size_t faceCount = state.Faces.size();
+    if (this->Precision == PRECISION_FLOAT32)
+    {
+      state.Float.Allocate(numCells, faceCount, csrEntries);
+      state.Double = Internals::Field<double>();
+    }
+    else
+    {
+      state.Double.Allocate(numCells, faceCount, csrEntries);
+      state.Float = Internals::Field<float>();
+    }
+    state.TopologyPrecision = this->Precision;
+    state.TopologyScheme    = this->SpatialScheme;
+    state.StateValid        = false;
   }
-  state.TopologyPrecision = this->Precision;
-  state.StateValid        = false;
 
   if (state.Run)
   {
     std::size_t boundary = 0;
-    for (const FaceRecord& face : state.Faces)
+    if (!vertexScheme)
     {
-      boundary += face.Cell[1] < 0 ? 1 : 0;
+      for (const FaceRecord& face : state.Faces)
+      {
+        boundary += face.Cell[1] < 0 ? 1 : 0;
+      }
+      state.Run->Write("topology done cells=" + Num(numCells) +
+        " faces=" + Num(state.Faces.size()) + " boundary=" + Num(boundary));
     }
     state.Run->Timing("topology build", MillisecondsSince(buildStart));
-    state.Run->Write("topology done cells=" + Num(numCells) + " faces=" + Num(state.Faces.size()) +
-      " boundary=" + Num(boundary));
   }
 
   state.TopologySignature = signature;
   state.TopologyValid     = true;
+  return true;
+}
+
+//------------------------------------------------------------------------------
+/// P1 finite element with lumped mass. The unknowns are the mesh vertices, the mass
+/// matrix is diagonal (each vertex's dual volume), and the advection operator is an
+/// upwind flux across the faces of the *dual* mesh. That keeps everything the
+/// finite-volume scheme guarantees -- conservation (both ends of a dual face use the same
+/// area vector with opposite signs), boundedness (upwind, same Courant criterion) and no
+/// leak on the wall (a wall dual face carries no flux) -- while the unknown count drops
+/// to one per vertex instead of one per cell.
+///
+/// The dual mesh is the median dual: within a cell, the dual cell of a vertex is the
+/// pyramid from the cell centroid to the cell's face, cut at the face centroid, so each
+/// vertex of a face owns 1/n of it. The dual face between two vertices is the quad
+/// through the edge midpoint, the centroids of the cell's two faces at that edge and the
+/// cell centroid; the pieces of one edge -- one per cell in its ring -- are summed into a
+/// single dual face, which is what keeps the entry count at one per edge.
+bool vtkSHYXDyeTransport::BuildVertexTopology(const std::vector<double>& coordinates,
+  const std::vector<vtkIdType>& faceVertexOffset, const std::vector<vtkIdType>& faceVertices)
+{
+  Internals&      state      = *this->Internal;
+  const auto      buildStart = std::chrono::steady_clock::now();
+  const vtkIdType numPoints  = static_cast<vtkIdType>(coordinates.size() / 3);
+  const vtkIdType numFaces   = static_cast<vtkIdType>(state.Faces.size());
+  if (numPoints <= 0 || numFaces <= 0 ||
+    faceVertexOffset.size() != static_cast<size_t>(numFaces) + 1)
+  {
+    vtkErrorMacro("The P1 scheme needs the face polygons of the mesh.");
+    return false;
+  }
+
+  auto cross = [](const double* a, const double* b, double* out)
+  {
+    out[0] = a[1] * b[2] - a[2] * b[1];
+    out[1] = a[2] * b[0] - a[0] * b[2];
+    out[2] = a[0] * b[1] - a[1] * b[0];
+  };
+  auto difference = [](const double* a, const double* b, double* out)
+  {
+    out[0] = a[0] - b[0];
+    out[1] = a[1] - b[1];
+    out[2] = a[2] - b[2];
+  };
+  const auto faceBegin = [&](vtkIdType faceId)
+  { return static_cast<size_t>(faceVertexOffset[static_cast<size_t>(faceId)]); };
+  const auto faceCount = [&](vtkIdType faceId)
+  {
+    return static_cast<int>(faceVertexOffset[static_cast<size_t>(faceId) + 1] -
+      faceVertexOffset[static_cast<size_t>(faceId)]);
+  };
+
+  // 1. Dual volumes: 1/3 * |(G_f - G_c) . S_f| is the volume of the pyramid a cell makes
+  //    over one of its faces, and each vertex of that face owns 1/n of it.
+  std::vector<double> dualVolume(static_cast<size_t>(numPoints), 0.0);
+  double              primalVolume = 0.0;
+  for (vtkIdType cellId = 0; cellId < state.NumCells; ++cellId)
+  {
+    primalVolume += state.CellVolume[static_cast<size_t>(cellId)];
+  }
+  for (vtkIdType faceId = 0; faceId < numFaces; ++faceId)
+  {
+    const FaceRecord& face  = state.Faces[static_cast<size_t>(faceId)];
+    const int         count = faceCount(faceId);
+    if (count < 3)
+    {
+      continue;
+    }
+    const size_t base = faceBegin(faceId);
+    for (int side = 0; side < 2; ++side)
+    {
+      const vtkIdType cellId = face.Cell[side];
+      if (cellId < 0)
+      {
+        continue;
+      }
+      const size_t center = static_cast<size_t>(3 * cellId);
+      const double d[3]   = { face.Center[0] - state.CellCenter[center],
+            face.Center[1] - state.CellCenter[center + 1],
+            face.Center[2] - state.CellCenter[center + 2] };
+      const double height = std::abs(d[0] * face.AreaVector[0] + d[1] * face.AreaVector[1] +
+        d[2] * face.AreaVector[2]);
+      const double part   = height / (3.0 * static_cast<double>(count));
+      for (int k = 0; k < count; ++k)
+      {
+        dualVolume[static_cast<size_t>(faceVertices[base + static_cast<size_t>(k)])] += part;
+      }
+    }
+  }
+  double vertexVolume = 0.0;
+  for (vtkIdType vertex = 0; vertex < numPoints; ++vertex)
+  {
+    const double volume = dualVolume[static_cast<size_t>(vertex)];
+    if (!(volume > 0.0))
+    {
+      vtkErrorMacro("Vertex " << vertex << " has no positive dual volume ("
+                              << volume << "). The mesh has a hole or a degenerate cell.");
+      return false;
+    }
+    vertexVolume += volume;
+  }
+
+  // 2. One dual-face piece per (cell, edge): the quad through the edge midpoint, the two
+  //    face centroids at that edge and the cell centroid, as two triangles.
+  struct EdgePiece
+  {
+    int   MinVertex = -1;
+    int   MaxVertex = -1;
+    float Area[3]   = { 0.0f, 0.0f, 0.0f }; // outward from MinVertex
+  };
+  struct LocalEdge
+  {
+    int First  = -1;
+    int Second = -1;
+    int Face1  = -1;
+    int Face2  = -1;
+  };
+  std::vector<EdgePiece> pieces;
+  std::vector<LocalEdge> local;
+  pieces.reserve(static_cast<size_t>(state.NumCells) * 6);
+  for (vtkIdType cellId = 0; cellId < state.NumCells; ++cellId)
+  {
+    const size_t index = static_cast<size_t>(cellId);
+    local.clear();
+    const double* centroid = &state.CellCenter[static_cast<size_t>(3 * cellId)];
+    for (vtkIdType k = state.CellFaceOffset[index]; k < state.CellFaceOffset[index + 1]; ++k)
+    {
+      const int faceId = FaceOfCellFace(state.CellFaces[static_cast<size_t>(k)]);
+      const int count  = faceCount(faceId);
+      const size_t base = faceBegin(faceId);
+      for (int i = 0; i < count; ++i)
+      {
+        const int a  = static_cast<int>(faceVertices[base + static_cast<size_t>(i)]);
+        const int b  = static_cast<int>(faceVertices[base + static_cast<size_t>((i + 1) % count)]);
+        const int lo = std::min(a, b);
+        const int hi = std::max(a, b);
+        if (lo == hi)
+        {
+          continue;
+        }
+        LocalEdge* edge = nullptr;
+        for (LocalEdge& candidate : local)
+        {
+          if (candidate.First == lo && candidate.Second == hi)
+          {
+            edge = &candidate;
+            break;
+          }
+        }
+        if (!edge)
+        {
+          LocalEdge fresh;
+          fresh.First  = lo;
+          fresh.Second = hi;
+          fresh.Face1  = faceId;
+          local.push_back(fresh);
+        }
+        else if (edge->Face2 < 0 && edge->Face1 != faceId)
+        {
+          edge->Face2 = faceId;
+        }
+      }
+    }
+    for (const LocalEdge& edge : local)
+    {
+      // An edge on only one face of the cell has no dual face inside it (a closed cell
+      // puts every edge on exactly two).
+      if (edge.Face2 < 0)
+      {
+        continue;
+      }
+      const double* first  = &coordinates[static_cast<size_t>(3 * edge.First)];
+      const double* second = &coordinates[static_cast<size_t>(3 * edge.Second)];
+      double        midpoint[3] = { 0.5 * (first[0] + second[0]), 0.5 * (first[1] + second[1]),
+             0.5 * (first[2] + second[2]) };
+      const FaceRecord& face1 = state.Faces[static_cast<size_t>(edge.Face1)];
+      const FaceRecord& face2 = state.Faces[static_cast<size_t>(edge.Face2)];
+      double            toFace1[3];
+      double            toFace2[3];
+      double            toCell[3];
+      difference(face1.Center, midpoint, toFace1);
+      difference(face2.Center, midpoint, toFace2);
+      difference(centroid, midpoint, toCell);
+      double firstTriangle[3];
+      double secondTriangle[3];
+      cross(toFace1, toCell, firstTriangle);
+      cross(toCell, toFace2, secondTriangle);
+      double area[3] = { 0.5 * (firstTriangle[0] + secondTriangle[0]),
+        0.5 * (firstTriangle[1] + secondTriangle[1]),
+        0.5 * (firstTriangle[2] + secondTriangle[2]) };
+      double direction[3];
+      difference(second, first, direction);
+      if (area[0] * direction[0] + area[1] * direction[1] + area[2] * direction[2] < 0.0)
+      {
+        area[0] = -area[0];
+        area[1] = -area[1];
+        area[2] = -area[2];
+      }
+      if (!(std::abs(area[0]) + std::abs(area[1]) + std::abs(area[2]) > 0.0))
+      {
+        continue;
+      }
+      EdgePiece piece;
+      piece.MinVertex = edge.First;
+      piece.MaxVertex = edge.Second;
+      for (int i = 0; i < 3; ++i)
+      {
+        piece.Area[i] = static_cast<float>(area[i]);
+      }
+      pieces.push_back(piece);
+    }
+  }
+
+  // 3. Sum the pieces of one edge into one dual face. Bucketing by the smaller vertex
+  //    keeps both endpoints of an edge in the same bucket, so no global sort is needed.
+  std::vector<int> bucketOffset(static_cast<size_t>(numPoints) + 1, 0);
+  for (const EdgePiece& piece : pieces)
+  {
+    ++bucketOffset[static_cast<size_t>(piece.MinVertex) + 1];
+  }
+  for (size_t i = 1; i < bucketOffset.size(); ++i)
+  {
+    bucketOffset[i] += bucketOffset[i - 1];
+  }
+  std::vector<int> order(pieces.size());
+  {
+    std::vector<int> cursor(bucketOffset.begin(), bucketOffset.end() - 1);
+    for (size_t i = 0; i < pieces.size(); ++i)
+    {
+      order[static_cast<size_t>(cursor[static_cast<size_t>(pieces[i].MinVertex)]++)] =
+        static_cast<int>(i);
+    }
+  }
+  std::vector<int>    edgeVertex; // the smaller endpoint
+  std::vector<int>    edgeOther;  // the larger one
+  std::vector<double> edgeArea;   // 3 per edge, outward from edgeVertex
+  for (vtkIdType vertex = 0; vertex < numPoints; ++vertex)
+  {
+    const size_t start = static_cast<size_t>(bucketOffset[static_cast<size_t>(vertex)]);
+    const size_t end   = static_cast<size_t>(bucketOffset[static_cast<size_t>(vertex) + 1]);
+    if (end <= start)
+    {
+      continue;
+    }
+    std::sort(order.begin() + start, order.begin() + end,
+      [&](int left, int right)
+      {
+        const EdgePiece& a = pieces[static_cast<size_t>(left)];
+        const EdgePiece& b = pieces[static_cast<size_t>(right)];
+        return a.MaxVertex != b.MaxVertex ? a.MaxVertex < b.MaxVertex : left < right;
+      });
+    size_t position = start;
+    while (position < end)
+    {
+      const int    other = pieces[static_cast<size_t>(order[position])].MaxVertex;
+      double       area[3] = { 0.0, 0.0, 0.0 };
+      while (position < end &&
+        pieces[static_cast<size_t>(order[position])].MaxVertex == other)
+      {
+        const EdgePiece& piece = pieces[static_cast<size_t>(order[position])];
+        for (int i = 0; i < 3; ++i)
+        {
+          area[i] += static_cast<double>(piece.Area[i]);
+        }
+        ++position;
+      }
+      if (!(std::abs(area[0]) + std::abs(area[1]) + std::abs(area[2]) > 0.0))
+      {
+        continue;
+      }
+      edgeVertex.push_back(static_cast<int>(vertex));
+      edgeOther.push_back(other);
+      for (int i = 0; i < 3; ++i)
+      {
+        edgeArea.push_back(area[i]);
+      }
+    }
+  }
+  std::vector<EdgePiece>().swap(pieces);
+  std::vector<int>().swap(order);
+
+  // 4. The wall. A boundary face's piece at a vertex is the quad (v, m_prev, G_f, m_next);
+  //    interior faces need nothing here, because their piece is shared by the two cells
+  //    and cancels. A wall dual face carries no flux in the upwind update, exactly like a
+  //    wall cell face does in the finite-volume scheme.
+  struct WallPiece
+  {
+    int    Vertex = -1;
+    double Area[3] = { 0.0, 0.0, 0.0 };
+  };
+  std::vector<WallPiece> wall;
+  for (vtkIdType faceId = 0; faceId < numFaces; ++faceId)
+  {
+    const FaceRecord& face = state.Faces[static_cast<size_t>(faceId)];
+    if (face.Cell[1] >= 0)
+    {
+      continue;
+    }
+    const int    count = faceCount(faceId);
+    const size_t base  = faceBegin(faceId);
+    for (int i = 0; i < count; ++i)
+    {
+      const int     vertex = static_cast<int>(faceVertices[base + static_cast<size_t>(i)]);
+      const int     prev   = static_cast<int>(faceVertices[base + static_cast<size_t>((i + count - 1) % count)]);
+      const int     next   = static_cast<int>(faceVertices[base + static_cast<size_t>((i + 1) % count)]);
+      const double* point  = &coordinates[static_cast<size_t>(3 * vertex)];
+      const double* before = &coordinates[static_cast<size_t>(3 * prev)];
+      const double* after  = &coordinates[static_cast<size_t>(3 * next)];
+      double        midpointBefore[3] = { 0.5 * (point[0] + before[0]),
+               0.5 * (point[1] + before[1]), 0.5 * (point[2] + before[2]) };
+      double        midpointAfter[3]  = { 0.5 * (point[0] + after[0]),
+               0.5 * (point[1] + after[1]), 0.5 * (point[2] + after[2]) };
+      double        toBefore[3];
+      double        toAfter[3];
+      double        toFace[3];
+      difference(midpointBefore, point, toBefore);
+      difference(midpointAfter, point, toAfter);
+      difference(face.Center, point, toFace);
+      double firstTriangle[3];
+      double secondTriangle[3];
+      cross(toBefore, toFace, firstTriangle);
+      cross(toFace, toAfter, secondTriangle);
+      double area[3] = { 0.5 * (firstTriangle[0] + secondTriangle[0]),
+        0.5 * (firstTriangle[1] + secondTriangle[1]),
+        0.5 * (firstTriangle[2] + secondTriangle[2]) };
+      if (area[0] * face.AreaVector[0] + area[1] * face.AreaVector[1] +
+          area[2] * face.AreaVector[2] < 0.0)
+      {
+        area[0] = -area[0];
+        area[1] = -area[1];
+        area[2] = -area[2];
+      }
+      WallPiece piece;
+      piece.Vertex = vertex;
+      for (int k = 0; k < 3; ++k)
+      {
+        piece.Area[k] = area[k];
+      }
+      wall.push_back(piece);
+    }
+  }
+
+  // 5. Vertex-to-vertex CSR. Each edge contributes one entry to each endpoint, with the
+  //    area vector pointing out of that endpoint's dual cell; a wall piece contributes an
+  //    entry with no neighbour, which is how the update knows to take clean fluid.
+  std::vector<vtkIdType> offset(static_cast<size_t>(numPoints) + 1, 0);
+  for (size_t edge = 0; edge < edgeOther.size(); ++edge)
+  {
+    ++offset[static_cast<size_t>(edgeVertex[edge]) + 1];
+    ++offset[static_cast<size_t>(edgeOther[edge]) + 1];
+  }
+  for (const WallPiece& piece : wall)
+  {
+    ++offset[static_cast<size_t>(piece.Vertex) + 1];
+  }
+  for (vtkIdType vertex = 0; vertex < numPoints; ++vertex)
+  {
+    offset[static_cast<size_t>(vertex) + 1] += offset[static_cast<size_t>(vertex)];
+  }
+  const std::size_t entries = static_cast<std::size_t>(offset[static_cast<size_t>(numPoints)]);
+  std::vector<int>   neighbour(entries, -1);
+  std::vector<float> entryArea(entries * 3, 0.0f);
+  {
+    std::vector<vtkIdType> cursor(offset.begin(), offset.end() - 1);
+    auto                   store = [&](int vertex, int other, const double* area, double sign)
+    {
+      const vtkIdType slot = cursor[static_cast<size_t>(vertex)]++;
+      neighbour[static_cast<size_t>(slot)] = other;
+      for (int i = 0; i < 3; ++i)
+      {
+        entryArea[static_cast<size_t>(3 * slot + i)] = static_cast<float>(sign * area[i]);
+      }
+    };
+    for (size_t edge = 0; edge < edgeOther.size(); ++edge)
+    {
+      const double* area = &edgeArea[3 * edge];
+      store(edgeVertex[edge], edgeOther[edge], area, 1.0);
+      store(edgeOther[edge], edgeVertex[edge], area, -1.0);
+    }
+    for (const WallPiece& piece : wall)
+    {
+      store(piece.Vertex, -1, piece.Area, 1.0);
+    }
+  }
+
+  // 6. Closedness of every dual cell. The lateral faces have to add up to zero for a
+  //    closed polyhedron; a large value here means the dual geometry is wrong, and
+  //    nothing downstream would say so. Reported with the topology, like the divergence
+  //    diagnostic of the primal scheme.
+  double closedness = 0.0;
+  for (vtkIdType vertex = 0; vertex < numPoints; ++vertex)
+  {
+    double sum[3]  = { 0.0, 0.0, 0.0 };
+    double total   = 0.0;
+    for (vtkIdType k = offset[static_cast<size_t>(vertex)];
+         k < offset[static_cast<size_t>(vertex) + 1]; ++k)
+    {
+      for (int i = 0; i < 3; ++i)
+      {
+        sum[i] += static_cast<double>(entryArea[static_cast<size_t>(3 * k + i)]);
+      }
+      total += std::abs(static_cast<double>(entryArea[static_cast<size_t>(3 * k)])) +
+        std::abs(static_cast<double>(entryArea[static_cast<size_t>(3 * k + 1)])) +
+        std::abs(static_cast<double>(entryArea[static_cast<size_t>(3 * k + 2)]));
+    }
+    if (total > 0.0)
+    {
+      closedness = std::max(closedness, (std::abs(sum[0]) + std::abs(sum[1]) + std::abs(sum[2])) / total);
+    }
+  }
+
+  // 7. Replace the unknowns: the primal arrays are dead for this scheme.
+  state.NumCells = numPoints;
+  state.CellCenter.assign(static_cast<size_t>(3 * numPoints), 0.0);
+  for (vtkIdType vertex = 0; vertex < numPoints; ++vertex)
+  {
+    for (int i = 0; i < 3; ++i)
+    {
+      state.CellCenter[static_cast<size_t>(3 * vertex + i)] =
+        coordinates[static_cast<size_t>(3 * vertex + i)];
+    }
+  }
+  state.PrimalCellVolume = std::move(state.CellVolume);
+  state.CellVolume = std::move(dualVolume);
+  state.CellFaceOffset = std::move(offset);
+  state.CellFaceNeighbour = std::move(neighbour);
+  state.EntryArea = std::move(entryArea);
+  state.VertexVolume = vertexVolume;
+  std::vector<FaceRecord>().swap(state.Faces);
+  std::vector<int>().swap(state.CellFaces);
+
+  if (this->Precision == PRECISION_FLOAT32)
+  {
+    state.Float.Allocate(numPoints, 0, entries);
+    state.Double = Internals::Field<double>();
+  }
+  else
+  {
+    state.Double.Allocate(numPoints, 0, entries);
+    state.Float = Internals::Field<float>();
+  }
+  state.TopologyPrecision = this->Precision;
+  state.TopologyScheme    = this->SpatialScheme;
+  state.StateValid        = false;
+
+  if (state.Run)
+  {
+    const double relativeVolume = primalVolume > 0.0 ? vertexVolume / primalVolume - 1.0 : 0.0;
+    state.Run->Write("topology done scheme=P1 vertices=" + Num(numPoints) +
+      " entries=" + Num(entries) + " dual_volume=" + Num(vertexVolume) +
+      " mesh_volume=" + Num(primalVolume) +
+      " closedness=" + Num(closedness) +
+      " elapsed_ms=" + Num(MillisecondsSince(buildStart)));
+    if (std::abs(relativeVolume) > 1e-6)
+    {
+      state.Run->Write("the dual cells cover " + Num(vertexVolume) + " against a mesh volume of " +
+          Num(primalVolume) + " (relative " + Num(relativeVolume) + ")",
+        {}, vespa::LogLevel::Warning);
+    }
+  }
   return true;
 }
 
@@ -2236,6 +2823,125 @@ vtkSHYXDyeTransport::VelocitySource vtkSHYXDyeTransport::ResolveVelocityArray(
     }
   }
   return source;
+}
+
+//------------------------------------------------------------------------------
+template <typename Real>
+bool vtkSHYXDyeTransport::ExtractVelocity(
+  vtkUnstructuredGrid* input, std::vector<Real>& velocity)
+{
+  if (!this->IsVertexCentred())
+  {
+    return this->ExtractCellVelocity<Real>(input, velocity);
+  }
+  // P1 scheme: the velocity has to live where the unknowns live. A point array is used
+  // as it is; a cell array is lumped onto the vertices by cell volume, which is the
+  // consistent (L2-projected) companion of the lumped mass matrix.
+  const Internals&     state     = *this->Internal;
+  const vtkIdType      numPoints = input->GetNumberOfPoints();
+  const VelocitySource source    = this->ResolveVelocityArray(input);
+  vtkDataArray* const  array     = source.Array;
+  if (!array)
+  {
+    vtkErrorMacro("The input carries no 3-component array to use as the velocity. Add one "
+                  "(U, Velocity, ...) or set VelocityArrayName to a 3-component array "
+                  "(cell or point data).");
+    return false;
+  }
+  if (array->GetNumberOfComponents() != 3)
+  {
+    vtkErrorMacro("Velocity array '" << array->GetName() << "' has "
+                                     << array->GetNumberOfComponents()
+                                     << " components; exactly 3 are required.");
+    return false;
+  }
+  velocity.assign(static_cast<size_t>(3 * numPoints), 0.0);
+
+  std::atomic<vtkIdType> invalid(-1);
+  if (!source.CellCentered)
+  {
+    if (array->GetNumberOfTuples() < numPoints)
+    {
+      vtkErrorMacro("Point velocity array '" << array->GetName() << "' has only "
+                                             << array->GetNumberOfTuples() << " tuples for "
+                                             << numPoints << " mesh vertices.");
+      return false;
+    }
+    vtkSMPTools::For(0, numPoints,
+      [&](vtkIdType begin, vtkIdType end)
+      {
+        double value[3];
+        for (vtkIdType pointId = begin; pointId < end; ++pointId)
+        {
+          array->GetTuple(pointId, value);
+          if (!std::isfinite(value[0]) || !std::isfinite(value[1]) || !std::isfinite(value[2]))
+          {
+            invalid.store(pointId, std::memory_order_relaxed);
+          }
+          for (size_t i = 0; i < 3; ++i)
+          {
+            velocity[static_cast<size_t>(3 * pointId) + i] = value[i];
+          }
+        }
+      });
+  }
+  else
+  {
+    const vtkIdType cells = input->GetNumberOfCells();
+    if (array->GetNumberOfTuples() < cells)
+    {
+      vtkErrorMacro("Cell velocity array '" << array->GetName() << "' has only "
+                                            << array->GetNumberOfTuples() << " tuples for "
+                                            << cells << " cells.");
+      return false;
+    }
+    const std::vector<double>& cellVolume = state.PrimalCellVolume;
+    if (cellVolume.size() != static_cast<size_t>(cells) ||
+      state.PointCellOffset.size() != static_cast<size_t>(numPoints) + 1)
+    {
+      vtkErrorMacro("The vertex-to-cell map is missing; the P1 scheme cannot lump a "
+                    "cell-centred velocity onto the vertices.");
+      return false;
+    }
+    vtkSMPTools::For(0, numPoints,
+      [&](vtkIdType begin, vtkIdType end)
+      {
+        double value[3];
+        for (vtkIdType pointId = begin; pointId < end; ++pointId)
+        {
+          const vtkIdType first = state.PointCellOffset[static_cast<size_t>(pointId)];
+          const vtkIdType last  = state.PointCellOffset[static_cast<size_t>(pointId) + 1];
+          double          sum[3] = { 0.0, 0.0, 0.0 };
+          double          weight = 0.0;
+          for (vtkIdType k = first; k < last; ++k)
+          {
+            const int  cellId = state.PointCells[static_cast<size_t>(k)];
+            const double w    = cellVolume[static_cast<size_t>(cellId)];
+            array->GetTuple(cellId, value);
+            for (size_t i = 0; i < 3; ++i)
+            {
+              sum[i] += w * value[i];
+            }
+            weight += w;
+          }
+          if (!(weight > 0.0))
+          {
+            invalid.store(pointId, std::memory_order_relaxed);
+            continue;
+          }
+          for (size_t i = 0; i < 3; ++i)
+          {
+            velocity[static_cast<size_t>(3 * pointId) + i] = sum[i] / weight;
+          }
+        }
+      });
+  }
+  if (invalid.load() >= 0)
+  {
+    vtkErrorMacro("Vertex " << invalid.load() << " has a non-finite or missing velocity.");
+    return false;
+  }
+  return true;
 }
 
 //------------------------------------------------------------------------------
@@ -2454,6 +3160,10 @@ bool vtkSHYXDyeTransport::SampleVelocity(double time, std::vector<Real>& velocit
 template <typename Real>
 bool vtkSHYXDyeTransport::ComputeFlux(const std::vector<Real>& velocity)
 {
+  if (this->IsVertexCentred())
+  {
+    return this->ComputeFluxFem<Real>(velocity);
+  }
   Internals&      state     = *this->Internal;
   auto&           field     = Internals::Select<Real>::Get(state);
   const vtkIdType faceCount = static_cast<vtkIdType>(state.Faces.size());
@@ -2542,6 +3252,84 @@ bool vtkSHYXDyeTransport::ComputeFlux(const std::vector<Real>& velocity)
 }
 
 //------------------------------------------------------------------------------
+template <typename Real>
+bool vtkSHYXDyeTransport::ComputeFluxFem(const std::vector<Real>& velocity)
+{
+  Internals&      state = *this->Internal;
+  auto&           field = Internals::Select<Real>::Get(state);
+  const vtkIdType dofs  = state.NumCells;
+  if (velocity.size() != static_cast<size_t>(3 * dofs) || state.EntryArea.size() !=
+      3 * state.CellFaceNeighbour.size())
+  {
+    vtkErrorMacro("The P1 flux needs one velocity per vertex and the dual-face geometry.");
+    return false;
+  }
+  if (field.CellFaceFlux.size() != state.CellFaceNeighbour.size())
+  {
+    field.CellFaceFlux.assign(state.CellFaceNeighbour.size(), Real(0));
+  }
+
+  const vtkIdType                  sampleStride = std::max<vtkIdType>(1, dofs / 8192);
+  vtkSMPThreadLocal<FluxReduction> reductionLocal;
+  vtkSMPTools::For(0, dofs,
+    [&](vtkIdType begin, vtkIdType end)
+    {
+      FluxReduction& reduction = reductionLocal.Local();
+      for (vtkIdType dof = begin; dof < end; ++dof)
+      {
+        const size_t index = static_cast<size_t>(dof);
+        const size_t base  = static_cast<size_t>(3 * dof);
+        double       outFlux = 0.0;
+        double       sum     = 0.0;
+        double       sumAbs  = 0.0;
+        for (vtkIdType k = state.CellFaceOffset[index]; k < state.CellFaceOffset[index + 1]; ++k)
+        {
+          const int    other = state.CellFaceNeighbour[static_cast<size_t>(k)];
+          const float* area  = &state.EntryArea[static_cast<size_t>(3 * k)];
+          double       face[3] = { static_cast<double>(velocity[base]),
+                  static_cast<double>(velocity[base + 1]),
+                  static_cast<double>(velocity[base + 2]) };
+          if (other >= 0)
+          {
+            const size_t otherBase = static_cast<size_t>(3 * other);
+            for (size_t i = 0; i < 3; ++i)
+            {
+              face[i] = 0.5 * (face[i] + static_cast<double>(velocity[otherBase + i]));
+            }
+          }
+          const double flux = static_cast<double>(area[0]) * face[0] +
+            static_cast<double>(area[1]) * face[1] + static_cast<double>(area[2]) * face[2];
+          // The dual-face area vector already points out of this vertex, so the flux is
+          // the outward one: no per-side sign is needed.
+          const Real   stored  = static_cast<Real>(flux);
+          const double outward = static_cast<double>(stored);
+          field.CellFaceFlux[static_cast<size_t>(k)] = stored;
+          if (outward > 0.0)
+          {
+            outFlux += outward;
+          }
+          sum += outward;
+          sumAbs += std::abs(outward);
+        }
+        field.OutFlux[index] = static_cast<Real>(outFlux);
+        reduction.Add(dof, state.CellVolume[index], outFlux, sum, sumAbs);
+        if (outFlux > 0.0 && dof % sampleStride == 0)
+        {
+          reduction.PushSample(state.CellVolume[index] / outFlux, this->CellThickness(dof));
+        }
+      }
+    });
+
+  FluxReduction reduction;
+  for (auto it = reductionLocal.begin(); it != reductionLocal.end(); ++it)
+  {
+    reduction.Merge(*it);
+  }
+  this->template FinishFluxBuild<Real>(reduction, &velocity, nullptr, 0.0);
+  return true;
+}
+
+//------------------------------------------------------------------------------
 double vtkSHYXDyeTransport::CellThickness(vtkIdType cellId) const
 {
   const Internals& state = *this->Internal;
@@ -2549,10 +3337,22 @@ double vtkSHYXDyeTransport::CellThickness(vtkIdType cellId) const
   double           area  = 0.0;
   for (vtkIdType k = state.CellFaceOffset[index]; k < state.CellFaceOffset[index + 1]; ++k)
   {
-    const FaceRecord& face = state.Faces[static_cast<size_t>(
-      FaceOfCellFace(state.CellFaces[static_cast<size_t>(k)]))];
-    area += std::sqrt(face.AreaVector[0] * face.AreaVector[0] +
-      face.AreaVector[1] * face.AreaVector[1] + face.AreaVector[2] * face.AreaVector[2]);
+    if (this->IsVertexCentred())
+    {
+      // A dual cell's boundary is its dual faces, whose area vectors are stored per entry.
+      const size_t base = static_cast<size_t>(3 * k);
+      area += std::sqrt(
+        static_cast<double>(state.EntryArea[base]) * static_cast<double>(state.EntryArea[base]) +
+        static_cast<double>(state.EntryArea[base + 1]) * static_cast<double>(state.EntryArea[base + 1]) +
+        static_cast<double>(state.EntryArea[base + 2]) * static_cast<double>(state.EntryArea[base + 2]));
+    }
+    else
+    {
+      const FaceRecord& face = state.Faces[static_cast<size_t>(
+        FaceOfCellFace(state.CellFaces[static_cast<size_t>(k)]))];
+      area += std::sqrt(face.AreaVector[0] * face.AreaVector[0] +
+        face.AreaVector[1] * face.AreaVector[1] + face.AreaVector[2] * face.AreaVector[2]);
+    }
   }
   return area > 0.0 ? state.CellVolume[index] / area : 0.0;
 }
@@ -2805,6 +3605,13 @@ bool vtkSHYXDyeTransport::ComputeFluxOnGpu(std::uint64_t velocitySignature,
   Internals&      state = *this->Internal;
   auto&           field = Internals::Select<Real>::Get(state);
   const vtkIdType cells = state.NumCells;
+  // The device rebuild is written against the cell-to-face mapping of the finite-volume
+  // scheme; the P1 dual faces have no such array, so that scheme builds on the host and
+  // uploads (its rebuild is cheaper to begin with -- one entry per mesh edge).
+  if (this->IsVertexCentred())
+  {
+    return false;
+  }
   if (cells <= 0 || lower.size() != static_cast<size_t>(3 * cells) ||
     upper.size() != lower.size())
   {
@@ -3639,7 +4446,7 @@ bool vtkSHYXDyeTransport::Advance(vtkUnstructuredGrid* input, double from, doubl
         // avoid. It is one averaging pass per snapshot, far below the integration cost
         // of the frame it belongs to.
         const std::vector<Real>* pointValues = nullptr;
-        if (this->PointDyeArray != 0)
+        if (this->PointDyeArray != 0 && !this->IsVertexCentred())
         {
           this->template ComputePointValues<Real>(input, field.Concentration, pointScratch);
           pointValues = &pointScratch;

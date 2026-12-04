@@ -79,6 +79,31 @@ public:
     PRECISION_FLOAT64 = 1
   };
 
+  /// Where the unknowns live.
+  enum SpatialSchemeType
+  {
+    /// Cell-centred finite volume: one unknown per cell, flux across the mesh faces.
+    /// Output is a cell array (plus an optional point copy).
+    SCHEME_CELL_FVM = 0,
+    /// P1 finite element with lumped mass: one unknown per vertex, advected by upwind
+    /// fluxes across the dual faces (the median dual of the mesh). The lumped mass
+    /// matrix is diagonal -- each vertex's dual volume -- so a substep is the same
+    /// explicit form as the finite-volume one, on roughly 1/5.6 of the unknowns of a
+    /// tetrahedral mesh and with a Courant step that much larger. Output is a point
+    /// array and nothing else: the solution *is* the vertex field.
+    SCHEME_VERTEX_FEM = 1
+  };
+
+  /// Unknowns per cell (finite volume) or per vertex (P1 finite element). Changing it
+  /// rebuilds the topology and restarts the integration -- it is a different
+  /// discretisation, not a display option.
+  vtkSetClampMacro(SpatialScheme, int, SCHEME_CELL_FVM, SCHEME_VERTEX_FEM);
+  vtkGetMacro(SpatialScheme, int);
+  void SetSpatialSchemeToCellFvm() { this->SetSpatialScheme(SCHEME_CELL_FVM); }
+  void SetSpatialSchemeToVertexFem() { this->SetSpatialScheme(SCHEME_VERTEX_FEM); }
+  /// True when the scheme keeps its unknowns on the mesh vertices.
+  bool IsVertexCentred() const { return this->SpatialScheme == SCHEME_VERTEX_FEM; }
+
   /// Storage and arithmetic precision of the dye field. Float halves the working
   /// set (field, fluxes, velocity frames and frame cache) at the cost of roughly
   /// 1e-5 relative mass drift over a long run.
@@ -87,8 +112,7 @@ public:
   void SetPrecisionToFloat32() { this->SetPrecision(PRECISION_FLOAT32); }
   void SetPrecisionToFloat64() { this->SetPrecision(PRECISION_FLOAT64); }
 
-  vtkSetClampMacro(TimeMode, int, TIME_MODE_STATIONARY, TIME_MODE_TIME_VARYING);
-  vtkGetMacro(TimeMode, int);
+  vtkSetClampMacro(TimeMode, int, TIME_MODE_STATIONARY, TIME_MODE_TIME_VARYING);  vtkGetMacro(TimeMode, int);
   void SetTimeModeToStationary() { this->SetTimeMode(TIME_MODE_STATIONARY); }
   void SetTimeModeToTimeVarying() { this->SetTimeMode(TIME_MODE_TIME_VARYING); }
 
@@ -272,6 +296,18 @@ private:
   bool   OutputTimeGrid(vtkInformation* inputInfo, std::vector<double>& times) const;
   bool   BuildTopology(vtkUnstructuredGrid* input);
   bool   BuildSourceRegion(vtkUnstructuredGrid* input);
+  /// Replaces the cell-centred unknowns of the freshly built face topology with the
+  /// vertex unknowns of the P1 scheme: dual volumes, one merged dual face per mesh edge,
+  /// and the vertex-to-vertex CSR the substep loop walks. Called from BuildTopology when
+  /// the scheme is FEM, using the face polygons it kept for this purpose.
+  bool   BuildVertexTopology(const std::vector<double>& coordinates,
+           const std::vector<vtkIdType>& faceVertexOffset,
+           const std::vector<vtkIdType>& faceVertices);
+  /// Vertex to incident cell, in CSR form, in ascending cell order. Built from the
+  /// input's cells rather than from the face walk: a vertex that is never the smallest
+  /// id of one of its faces would get no cells from that walk. Used by the point-data
+  /// copy and, in the P1 scheme, to lump a cell-centred velocity onto the vertices.
+  bool   BuildPointCells(vtkUnstructuredGrid* input);
   /// Volume / total face area of one cell: a length. Shared by the sampled median and
   /// the Courant report so both measure a cell the same way.
   double CellThickness(vtkIdType cellId) const;
@@ -329,10 +365,23 @@ private:
 
   template <typename Real>
   bool ExtractCellVelocity(vtkUnstructuredGrid* input, std::vector<Real>& velocity);
+  /// The velocity of the unknowns: cell values for the finite-volume scheme, vertex
+  /// values for the finite-element one (point-centred input used as it is, cell-centred
+  /// input lumped onto the vertices by volume).
+  template <typename Real>
+  bool ExtractVelocity(vtkUnstructuredGrid* input, std::vector<Real>& velocity);
+  template <typename Real>
+  bool ExtractVertexVelocity(vtkUnstructuredGrid* input, std::vector<Real>& velocity,
+    bool cellCentred, vtkDataArray* array);
   template <typename Real>
   bool SampleVelocity(double time, std::vector<Real>& velocity);
   template <typename Real>
   bool ComputeFlux(const std::vector<Real>& velocity);
+  /// The P1 counterpart of ComputeFlux: one pass over the vertex-to-vertex entries, the
+  /// flux of a dual face being `½(u_i + u_j)·S_ij` (or `u_i·S_ij` on the domain wall).
+  /// No per-face array is involved -- a dual face belongs to exactly one pair.
+  template <typename Real>
+  bool ComputeFluxFem(const std::vector<Real>& velocity);
   /// Rebuilds the flux on the device from the resident geometry and the two velocity
   /// frames, then reports it through the same reduction the host build uses. Returns
   /// false when the device cannot do it, and the caller falls back to the host build;
@@ -381,6 +430,7 @@ private:
   int    TimeMode            = TIME_MODE_STATIONARY;
   int    StationaryTimeIndex = -1;
   int    Precision           = PRECISION_FLOAT32;
+  int    SpatialScheme       = SCHEME_CELL_FVM;
   int    FrameCount          = 60;
   double TimeStep            = 1.0 / 30.0;
   int    SourceMode          = SOURCE_CONTINUOUS;
