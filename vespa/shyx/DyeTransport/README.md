@@ -21,24 +21,102 @@
 $$V_i \frac{dc_i}{dt} = -\sum_{f \in i} \varphi_f \, c_f^{\text{upwind}} + S_i V_i ,\qquad \varphi_f = \mathbf{u}_f \cdot \mathbf{S}_f$$
 
 - **面拓扑**：每次输入几何变化时重建。每个面存一个**从属主单元指向外**的面积向量 $\mathbf{S}_f$；两个单元共享的面只在这两个单元之间输运。
-- **速度**：单元中心优先（与 OpenFOAM 的 `U`、Exodus 的 cell data 一致），点数据取该单元角点平均。
+- **速度**：单元中心优先（与 OpenFOAM 的 `U`、Exodus 的 cell data 一致），点数据取该单元角点平均。**没指定数组时自己找**，和 Stream Tracer 一样只认 3 分量数组：活动矢量 → 名字像速度的（`U` / `V` / `Velocity` / `vel`…）→ 第一个 3 分量数组；同等条件下单元数据优先于点数据。换一个算例不用回来改面板：名字还留着而新输入没有这个数组时，也只告警一次并落到同一套查找，不再让整个更新失败。
 - **迎风**：$\varphi_f > 0$ 取属主值，$\varphi_f < 0$ 取邻居值；边界面上 $\varphi_f < 0$ 取 0（干净流体流入）。
 - **时间**：显式一步欧拉，内部子步按 $\Delta t \le \text{MaxCourant} \cdot \min_i V_i / \sum_{\text{out}} \varphi_f$ 切分。
+
+这个 `min` 是**全网格**的：$\Delta t$ 由最差的那一个单元决定，其余几千万个单元都得跟着它走。于是一个形状退化的薄片单元能把整次推进拖慢几个数量级，而画面和守恒性看上去完全正常——这是大规模网格上最常见的「莫名其妙的慢」。节点把决定者暴露出来：
+
+- 字段数据 `CflLimitedCell` / `CflLimitedStep` / `CflLimitRatio`，脚本和表格都能读；
+- 日志一行 `cfl limit cell=… centre=(…) dt=… median_step=… ratio=… thickness=…`；
+- `ratio` 超过 10 就升级成 WARNING，并按**厚度** $V/\sum|S_f|$ 区分两种成因：厚度也显著偏小是**薄片**（去修网格），厚度正常而速度偏大是**速度尖峰**（去查速度场）。只看速度是分不出来的——薄片自己的速度就是邻居的速度；
+- 紧跟着一行 `cfl spread cells=… below_2x=… below_10x=…`：**决定是「一个单元」还是「一片区域」**。前者合并/删掉就行；后者说明网格与速度在这个分辨率下不匹配，删一个只会把问题挪到下一个。`ratio ≥ 10` 时还会逐行列出最差的几个（`cfl worst rank=… cell=… step=… thickness=… speed=…`）；
+- 速度只有一个快照时（静止流速），子步数在第一步之前就已知，超过 `MaxSubSteps` **立刻失败**并指出那个单元，不会先跑几小时再报。
+
+**子步长（`Substep`）与重置按钮**：一个属性，不再分 Auto/Fixed。空或 `0` 表示按 CFL 自动取（`MaxCourant × 全网格最小值`）；填正数就是固定步长。属性的 Domain 派生自 `vtkSMBoundsDomain`，所以面板用的是 ParaView 标准控件：右侧自带 **Reset 图标**（回路箭头）和 **Scale By** 按钮（0.5X / 2X… 调倍数）。Reset 走 `ResetToDomainDefaults()`，Domain 的默认值来自滤波器发布的 `CflLimitStep`——**全网格精确**的最小单元步长 $V_i/\sum\varphi^{\text{out}}_f$（不是采样），所以点一次就得到当前网格的稳定步长。填得比它大不会被拦，但会过冲，日志里有 `substep … is N times the CFL limit` 的 WARNING。数值刷新时机与 ParaView 拉取 information-only 属性一致（Apply / 面板重建后）。
+
+`MaxSubSteps` 仍然会在预检阶段直接失败，不会静默截断或偷偷放大步长。
+
+用 `MeshChecker` / `AutoMeshRepair` 修掉那个单元，或者把退化区域裁掉，`dt` 就回来了；算法本身不需要改，它一直是守恒有界的，只是要为此多走子步。
 
 ## 并行
 
 每个子步的面循环和单元循环走 `vtkSMPTools`，后端由 VTK 编译时决定（这台机器的 ParaView 是 TBB，32 线程）。**没有加 `VESPA_USE_SMP` 开关**：VTK 若是 Sequential 后端会自动退化成串行，同一份代码两种行为，不会出现两条路径分叉。
 
-关键是**不用锁也不用原子**：每个单元只遍历自己那份面列表（`CellFaceOffset` / `CellFaces` 的 CSR 邻接），所以 `Rhs`、`OutFlux`、`SumFlux`、`SumAbsFlux` 全程没有共享写；两个归约量（`MaxDivergenceError`、`DyeTotal`）用 `vtkSMPThreadLocal` 收集后单线程合并。这意味着**浓度场与线程数无关、逐位可复现**。
+关键是**不用锁也不用原子**：每个单元只遍历自己那份面列表（`CellFaceOffset` / `CellFaces` 的 CSR 邻接），所以 `Rhs`、`OutFlux` 全程没有共享写；两个归约量（`MaxDivergenceError`、`CourantStep`）用 `vtkSMPThreadLocal` 收集后单线程合并。这意味着**浓度场与线程数无关、逐位可复现**。
 
-32 万单元、20 帧的实测（`TestDyeTransportSource -bench`）：
+### GPU（勾选项，默认开）
 
-| 后端 | 线程 | 每帧 |
+`GPU Acceleration` 默认勾选，子步循环跑在显卡上；小网格上传输占主导时取消勾选反而更快。
+
+- **设备常驻**：面拓扑（CSR 邻接、体积）、面通量、两套浓度缓冲一次上传，之后每个子步只有**一次 kernel launch**，没有传输。主机只在一次推进的两端、以及推进途中要落帧的时刻各同步一次（每帧约 `4 × 单元数` 字节）。
+- **通量重建也在设备上**（见「性能」里的那一节）：面几何、两帧速度也常驻，重建不需要主机参与，也不再上传整条通量。设备侧装不下这些（`Precision=Double` 时再加倍）就回退主机重建，子步仍在设备上。
+- **为什么是 OpenCL 而不是 CUDA**：构建时不需要任何 SDK。kernel 以源码提交，由驱动自带的编译器在运行时编译；`OpenCL.dll` 由系统提供，**运行时才加载**，所以没有显卡或没有 ICD 的机器上插件照常加载，只是勾了会回退。
+- **实测**：4M 单元 0.218 ms/子步，等效 807 GB/s，按比例 **49.35M 单元约 2.7 ms/子步**；同一网格 CPU 上是 59 ms/子步（你那次日志），约 **20 倍**。
+- **正确性**：kernel 与 CPU 逐句对应——双精度累加、除以单元体积、钳到 0，并关掉 FP 收缩。验证网格上两条路径的输出**逐位相同**（`max |diff| = 0`），测试里断言的是 ≤1e-5 相对误差这一档。CPU 始终是参考实现。设备重建用 float 面积向量，与主机重建差 ~1e-7（守恒不受影响，因为两边的两份通量来自同一个面积向量）。
+- **失败即回退**：设备内存不够、驱动编译不过、kernel 启动失败，都会写一条 WARNING + 日志，然后**继续用 CPU**；启动失败的子步会在 CPU 上重做，不会出现半推进的状态。读回失败则整次更新报错，不会拿可疑数据继续算。
+- **不改变物理**：它只换执行位置，`dt`、子步数、守恒性都不变。CFL 被一个薄片单元拖住时，GPU 帮不了——那要先修网格。
+- 小网格不值得（传输占主导）；`Precision=Double` 在消费级卡上带宽翻倍，但仍然远快于 CPU。
+
+执行后端写进字段数据 `ComputeBackend`（`CPU` 或 `OpenCL: <设备名>`），**通量重建**由哪个后端做则写在 `FluxBackend`（两者可能不同：驱动拒绝 `flux` 核时子步仍在设备上、重建留在主机）。日志里每次推进的 `advance done … backend=` 也带着子步后端。
+
+## 性能
+
+32 万单元、20 帧的实测（`TestDyeTransportSource -bench`，float，三次取稳定值）：
+
+| 指标 | 之前 | 现在 |
 | --- | --- | --- |
-| Sequential | 1 | 61.8 ms |
-| TBB | 32 | 9.0 ms |
+| 推进（1 线程） | 61.8 ms/帧 | **5.4 ms/帧** |
+| 推进（TBB 32 线程） | 9.0 ms/帧 | **2.8 ms/帧** |
+| 建拓扑（320k 单元） | ~400 ms | **153 ms** |
 
-约 **6.9×**。拓扑重建（一次性、`GetFace` 密集）仍是串行的，不在这条路径上。
+推进路径的四轮改动：
+
+1. **静止流场只算一次通量**。`ComputeFlux` 依赖的只有速度和拓扑；静止输入下每个子步重算通量纯属浪费。现在把面通量、`V/Σφ_out`、每个 cell-face entry 的外法向通量都缓存住，速度不变就一直复用——每帧只剩一次推进。速度每个推进帧仍会重新提取并逐元素比较，变了才失效（不依赖 MTime，避免漏判）。
+2. **面数据摊平成"单元→面"布局**。热循环原来要对每个 entry 随机读一条 56 字节的 `FaceRecord`（32 万单元 = 107 MB，几乎全是 cache miss）。现在建拓扑时额外记录每个 CSR entry 的**邻居单元号**，算通量时把**外法向通量**摊平到同一布局，推进循环只读两个连续数组。这是 30 ms → 9 ms 的来源。
+3. **合并 pass**：推进从"先攒 RHS 再更新"两遍合成一遍 Jacobi（读旧场、写 `Rhs`、交换），Courant 下界归约并进通量循环，删掉两个只写不读的诊断数组。
+4. **拓扑重建**（一次性，改参数不触发）也优化了三处：
+   - 面分组从**全局排序**换成**按最小顶点 id 分桶**（`1.92M` 个 occurrence 排序 → 每个桶内几个元素的排序），相同时长从 ~150 ms 降到 10 ms；
+   - 判"两个 occurrence 是否同一个面"（`sameFace`）不再每次堆分配两个 vector，改用定长栈数组；
+   - **面提取并行**（>1000 万单元自动退回串行，因为按线程分块再合并会把临时内存翻倍），并用"较小单元号当 owner"做规范化，保证结果与线程数和调度顺序无关。
+
+### 第五轮：按真实网格上的实测热点再压一次
+
+一次 6.17M 单元 / 13.0M 面的时变算例的日志把时间花在哪里说得很清楚：**一次通量重建 ≈ 120–166 ms，而一个子步 ≈ 0.2 ms**——一帧 8 次重建就等于 400 个以上子步的开销。所以这一轮改的是重建和建拓扑，不是推进循环（它已经在带宽上限附近）：
+
+| 改动 | 做法 | 效果（同机实测 / 按日志归一化） |
+| --- | --- | --- |
+| 通量重建少一遍、随机读变小 | CSR 项里**打包了"本单元是不是 owner"的方向位**，重建的第 2 遍直接用它把外法向通量摊平，不再为每个 entry 随机读 56 字节 `FaceRecord`，也不再单独跑一遍摊平 | 6.7 ns/entry（你日志里 166 ms / 24.7M entry 的那次，旧代码）→ 本机 5.12M 网格实测 **1.3 ns/entry（40.5 ms/次）**；一遍代替两遍，约 5× |
+| 面分组 | `sameFace` 从"两次 copy + 两次 sort"改成**栈上多重集比较**（≤16 顶点、无分配、无排序） | 每 occurrence 117 ns（6.17M 网格日志 2.90 s）→ **31 ns**（320k 网格 58.9 ms），约 3.8× |
+| 点数据拷贝 | 建拓扑时在面分组循环里顺带记下**顶点→单元 CSR**，拷贝从"逐单元 scatter"（无法并行）变成"逐顶点 gather" | 并行走满线程；命中缓存时的剩余重活基本消失 |
+
+三处都不改变任何数值：方向位只替代了 `Face.Cell[0] == cellId` 这个判断，`CellFaceFlux` 的写入值逐位不变；顶点→单元表只影响点拷贝的求和顺序（同一顶点内的单元号有序，所以仍与线程数无关）。
+
+### 通量重建也跑在显卡上
+
+上面那条只让**主机上**的重建快了一个数量级，可时变算例一帧要重建 8 次，而且主机算完还得把整条 per-entry 通量（6.17M 网格约 99 MB）传上显卡——8 次就是一帧 800 MB。所以把重建本身也搬到了设备上（`UseGPU` 打开时自动生效）：
+
+- **设备常驻三样**：`CellFaces`（每 entry 的面号 + 方向位）、面面积向量（每面 3 个 **float**）、区间两端的两帧速度（3 × 单元数）。额外显存：6.17M 网格约 **+400 MB**（面向量用 double 是 +560 MB，换来与 CPU 逐位一致；现在用 float，通量有 ~1e-7 的相对差，见下），49M 网格约 **+3.2 GB**；装不下就按现有机制回退 CPU 并告警。
+- **新核 `flux`**：一个工作项一个单元，走自己的 CSR 片；`α` 在两帧速度间插值，算 `u_f = ½(u_c+u_n)`、点乘面积向量、按方向位取符号，把**外法向通量直接写进设备上的 `CellFaceFlux`**（不传送），同时累计每单元的 `outflow` / `Σφ` / `Σ|φ|`。
+- **只有那三个 per-cell 量回主机**（6.17M 网格 148 MB），主机照旧算 CFL 最小值、中位、`describe`、tight 计数和日志——诊断只有一份代码，两条路径不会漂。
+- **实测**（`-bench-flux <samples> <across>`，同一网格、同样逐子步重建；"边际成本"是同一个基准在 `samples=1`（几乎不重建）与 `samples=1e6`（逐子步重建）之间做差再除以 88 次重建）：
+
+| 单元数 | entry 数 | CPU 重建 | 设备重建 | 倍数 |
+| --- | --- | --- | --- | --- |
+| 320k | 1.9M | 2.7 ms | 0.70 ms | 3.9× |
+| 2.0M | 12M | 16.2 ms | 5.37 ms | 3.0× |
+| 5.12M | 31M | 40.5 ms | 15.5 ms | 2.6× |
+
+设备侧的下限是那 148 MB 回传（6.17M 网格）加一次内核；本次实测里回传和主机侧归约还占了大头，所以倍数随规模从 3.9× 降到 2.6×——这也是 v2 还能再压的地方（一次回传、或把归约也放到设备上）。CPU 侧受随机访存拖累，规模越大越吃亏。
+
+- **正确性**：几何全程 double、速度按 `Real`、`½(u_c+u_n)` 与点乘在双精度里累加、核里已关 FP 收缩，所以设备重建与 CPU 重建之间只差 float 面积向量那 ~1e-7。而且**一个面的两份通量由同一个面积向量、同一次算术平均算出**，符号相反、绝对值相同：守恒是构造性的，既不受 float 影响，也与工作项顺序无关。字段数据 `FluxBackend`（`CPU` / `OpenCL: <设备名>`）说明这次是谁算的；测试里断言"有设备时必须是设备重建"，避免出现"以为在比 GPU、其实两边都是 CPU"的假通过。
+- **失败即回退**：驱动拒绝 `flux` 核时只是这次走主机重建（子步照旧在设备上）；显存不够或上传失败才整条 GPU 路径回退，和以前一样。
+
+剩下的主要就三件事：
+
+1. **面提取**（你日志里约 1.9 s / 6.17M）：VTK 的 `GetFace` 会为每个面复制 4 个点的坐标，而这里只需要点号。按单元类型查"面-顶点"表可以完全绕开它，32 线程只有 1.6× 收益也来自这里。
+2. **重建次数**：一次重建现在约 15 ms（5.12M 单元、设备）／40 ms（主机），8 次/帧 ≈ 120 ms——仍是时变算例里排第二的项。要让它归零就是"端点混合"：通量对速度是线性的，$\varphi(\alpha)=(1-\alpha)\varphi_0+\alpha\varphi_1$ 是恒等式（不是近似），CFL 取端点 $\max$ 又恰好等于区间最小值。它要改 `FluxSamplesPerFrame` 的语义，所以没有并入这一轮。
+3. **每帧固定开销**：算例第一次推进要把浓度传到显卡（6.17M 单元 float = 25 MB），之后每个 `advance` 两端各同步一次。
 
 ## 保证与不保证
 
@@ -64,8 +142,12 @@ $$V_i \frac{dc_i}{dt} = -\sum_{f \in i} \varphi_f \, c_f^{\text{upwind}} + S_i V
 
 | 输入 | 时间权威 | 输出时间步 | 补帧怎么做 |
 | --- | --- | --- | --- |
-| 静止（0 或 1 帧） | **本节点** | `FrameCount` 个，间距 `TimeStep` 秒 | 改 `FrameCount` |
-| 时变（≥2 帧） | **上游** | 原样透传，一个不多一个不少 | Animation View 切 **Sequence** 模式，帧数自由设 |
+| `Time Mode = Stationary`（输入静止） | **本节点** | `FrameCount` 个，间距 `TimeStep` 秒 | 改 `FrameCount` |
+| `Time Mode = Time Varying`（输入 ≥2 帧） | **上游** | 原样透传，一个不多一个不少 | Animation View 切 **Sequence** 模式，帧数自由设 |
+
+模式由用户显式选择，没有 auto-detect：`Frame Count` / `Time Step` 只在 Stationary 下出现在面板里，Time Varying 下收起；`Time Varying` 遇到静止输入会退回 Stationary（不是报错）。
+
+**Stationary 挑帧**：`Freeze At Time Step`（`StationaryTimeIndex`，0 基）用输入的第 N 个时间步做冻结速度场，-1 保持管道当前给的那一帧。这样"用搏动峰值那一帧跑稳态"不需要在上游加 `Extract Time Steps`；实际冻结到的时间写在日志的 `frozen_input=` 里（越界会明确报错并列出可用范围）。
 
 时变时速度在相邻快照之间**线性插值**（每个 RK/子步取当前物理时刻的值），而不是"先算 N 帧染料再对染料插值"——后者会出现双重轮廓。
 
@@ -73,32 +155,99 @@ $$V_i \frac{dc_i}{dt} = -\sum_{f \in i} \varphi_f \, c_f^{\text{upwind}} + S_i V
 >
 > 属性集来自 XML、在 proxy 创建时就固定：**改完 XML 要重启 ParaView 并重新添加这个节点**，已存在的节点不会自己长出这个属性。
 
-**状态缓存**：向前推进从上次算到的时刻积分；往回拖或任何参数变化（`GetMTime()` 变化）都从第一个输出时刻重算。所以首次加载、倒放和改参数会有一次完整重算。
+**计算是惰性的**：只有管道请求某一时刻才计算，而且只算到那一刻为止（内部按 CFL 分子步），不会预先把整段时间序列算完。相机旋转、改颜色这类不改时间的操作不会触发任何积分。
+
+**状态与帧缓存**：向前推进从上次算到的时刻积分；算过的帧按 `CacheBudgetMB` 预算存下来，回头看是**直接命中、零积分**。推进时**沿途经过的每一个输出时间步都会存一帧**，不只是停下的那一帧——所以一条道走到第 10 帧之后再往回拖第 1..9 帧，也是命中而不是重算。平流不可逆，所以"往前"只能靠积分：往回拖到没缓存的时刻时，从**不晚于它的最近缓存帧**接着往前积，而不是从 0 重来；一个缓存帧都不在范围内（或预算小于一帧）时才从第一个输出时刻重算。第一个输出时刻本身也会存一帧，所以回到开头永远是命中。
+
+沿途落帧的代价是每帧一次场拷贝（float 下 `4 × 单元数` 字节）。如果 `CacheBudgetMB` 装不下两帧，存了马上就会被淘汰，此时自动只存终点帧（日志里 `crossed=0`）。子步会在输出时刻处切断（`dt` 被夹到下一个输出时间），因此存下来的帧**正好**是对应输出时刻的状态，不是差一个子步的近似。
+
+**点数据那份拷贝也缓存在帧里**（`PointDyeArray` 打开时，`<DyeArrayName>Point`）：它是由单元场派生的，重算一次就是全网格"单元→顶点"平均，正是命中时唯一还剩下的重活。缓存帧里带上它之后，命中就是纯拷贝。这份平均走建拓扑时顺带收集的**顶点→单元 CSR**，一个顶点一个线程、没有共享写（旧做法是逐单元 scatter，多个单元写同一个顶点，只能单线程），所以现在是一条并行 pass。代价是每帧多 `4 × 点数` 字节（正四面体网格点数约单元数的 1/5，即 +20% 左右），沿途落帧时每帧也会多一次平均（约 9% 的帧积分时间）。那张表本身每个单元-顶点 incidence 一个 int，四面体网格约为 `4 × 单元数 × 4 B`（6.17M 单元约 100 MB），只在建拓扑时分配一次。
+
+切换 `PointDyeArray` 不会清缓存（它不改变结果），但**在它关着的时候存下的帧没有点拷贝**：命中这种帧会现算一次平均；该帧本身不会被改写（存帧是按时间去的重，不覆盖已有帧），所以它每次被命中都要现算，直到被预算淘汰或改参数清空缓存。
+
+清空缓存的判据是**参数签名**（`ParameterSignature()`：时间模式、精度、源模式、帧数、时间步长、源球、注入率、最大 Courant、两个数组名），不是 `GetMTime()`：ParaView 每个时间步都会把 MTime 往上推，用 MTime 会让缓存活不过一帧。改 `CacheBudgetMB`、`PointDyeArray`、`SourceWidgetVisible` 也不会清缓存（它们不改变结果）。
+
+代价是内存：每帧 `单元数 × 字节宽度`（float 4、double 8）。按默认的 float：
+
+- 100 万单元 = 4 MB/帧，4 GB 预算约存 1024 帧（60 帧的序列怎么都装得下）
+- 1000 万单元 = 40 MB/帧，4 GB 约存 100 帧
+- 4900 万单元 = 197 MB/帧，4 GB 约存 20 帧
+
+超预算时按先进先出淘汰最早的帧——那是重启最便宜的一端。
+
+**缓存时间线**：属性面板「Frame Cache」组里有一条刻度条（CachedFrameTimes 属性上的 shyx_dye_cache_timeline 控件）——刻度是节点声明的时间步，**缓存的帧是绿块**，红线是当前动画时刻，左上角显示 `已缓存 / 总帧数`。拖到绿块上是零积分，灰色区域需要前向积分。控件由 `ParaViewPlugin/widgets/pqSHYXDyeCacheTimelineWidget` 实现，数据由 `vespa/shyx/DyeCacheTimeline/` 的 SI 属性类调用 `vtkSHYXDyeTransport::GetCachedFrameTimes()` 取出。
+
+> **为什么走取值函数、而不是 vtkInformation 键**：`vtkInformation` 的条目表是**按 key 指针**索引的（`vtkInformationInternals` 用 `unordered_map<vtkInformationKey*, …>`，哈希就是指针）。`MakeKey()` 每次都 `new` 一个实例，所以写在一处、读在另一处的两个 `MakeKey("DyeCachedTimes", …)` 是两个不同的 key，`Has()` 永远为 false。滤波器和 SI 属性类是两个独立编译的模块，无法保证拿到同一个实例，因此改用公开取值函数。（同一个 TU 里共享静态实例的写法只在单模块内成立。）
+>
+> **为什么控件必须自己去拉**：`CachedFrameTimes` 是 information-only 属性，ParaView 只在**面板重建**时（切换选中、Apply、Reset）才调用 `vtkSMProxy::UpdatePropertyInformation()` 去刷新它。用时间轴驱动计算——正常用法——不会重建面板，所以客户端那份值会一直是空的，刻度条就永远写 `0 cached`。因此控件在每次 `pqPipelineSource::dataUpdated`（每个时间步执行完的信号）和动画时间变化时，主动拉一次该属性再重画。只改 `CacheBudgetMB` 时管道不会重新执行，刻度条要到下一次时间变化或重新选中节点时才更新。
+
+### 输出帧数与通量采样（仅 Time Varying）
+
+两个旋钮解决"拖一格卡一分钟"和"一帧只挪半毫米"这两件事，它们是正交的：
+
+| 属性 | 默认 | 作用 |
+| --- | --- | --- |
+| `Output Frame Count` | 0 | 0 = 原样透传输入的帧（上例是 80 帧 / 0.8 s）；≥2 = 在输入的同一时间范围上均匀重采样成 N 帧。只改**帧的密度**，不改积分：物理区间、子步数、结果都一样，变的是落帧时刻和缓存占用（每帧一份场拷贝）。它会改变本节点声明的时间步集合，而 ParaView 要把场景里所有 source 的时间步聚合起来，所以做成显式选项、默认关闭。 |
+| `Flux Updates per Input Frame` | 8 | 在两个输入快照之间把区间切成**至多 N 段**，每段起点采样一次速度并重建一次通量，段内速度和通量都保持。N 大于该区间的子步数时退化成逐子步（与旧行为逐位一致）；N=1 表示每个输入帧只取一个速度快照。实际重建次数写在日志 `advance done … rebuilds=`，也能用 `GetFluxRebuilds()` 读。 |
+
+**为什么按输入帧切、而不是按输出帧切**：速度的拐点只出现在输入快照上，输出帧只是显示密度。绑输出帧的话，把帧数从 80 改成 160 会让重建次数平白翻倍；绑输入帧则帧数随便改、成本不变。
+
+成本参考（6.17M 单元、整圈 0.8 s 约 30,700 子步）。重建一次的代价见「性能」：旧代码 166 ms，现在主机约 50 ms、设备约 19 ms，所以下表的绝对耗时按比例缩短（8 次/帧那一行原本 ~2 min，现在约 20–30 s），**但相对关系不变**——重建次数仍然是这张表要权衡的东西：
+
+| 每输入帧采样 | 重建次数（整圈） | 整圈耗时（旧/设备） | 速度误差 |
+| --- | --- | --- | --- |
+| 无穷大（逐子步，旧行为） | 30,731 | ~85 min / ~10 min | 0 |
+| **8（默认）** | 640 | **~2 min / ~30 s** | <1% |
+| 1 | 80 | ~35 s / ~25 s | ~5% |
+
+**代价**：段内速度是阶梯的（零阶保持），不是每子步线性插值的那个精确解；`Precision=Double` 的定量工作（transit time 之类）请把它调大。另外 `Substep = 0`（自动 CFL）时，段内沿用上一次重建算出的 `dt`，而速度在一帧内通常只变几个百分点——想更保守就把 `Max Courant` 降到 0.8。
+
+两个属性都在参数签名里：改任一个都会清空帧缓存、从头积分（它们确实改变结果，不能让新旧采样混在一个场里）。
+
+## 精度
+
+`Precision`（默认 **Float**）同时决定**存储和算术**精度：染料场、通量、单元流出量、速度快照、帧缓存都跟着切换，输出数组也相应是 `vtkFloatArray` / `vtkDoubleArray`。几何量（单元中心、单元体积、面面积向量）、时间、CFL 估计始终是 double——它们只算一次，且直接影响稳定性判断。
+
+选 float 的代价是守恒性从"舍入位级"退化到约 **1e-5 相对漂移**（长跑、十万级子步的估计），这个量级远小于一阶迎风本身的数值扩散，看图完全无感；要做定量（比如算 transit time 分布）就用 Double。
+
+实测两种精度都跑同一套断言：float 守恒 ≤1e-4、double ≤1e-12，其余（有界、随流、散度、缓存命中/续算）完全一致。
 
 ## 参数
 
 | SM 键 | 默认值 | 含义 |
 | --- | --- | --- |
-| `TimeMode` | 0（Auto） | Auto / Stationary / Time Varying |
+| `TimeMode` | 1（Stationary） | Stationary / Time Varying（无 auto） |
+| `StationaryTimeIndex` | -1 | Stationary 下冻结到第几个输入时间步（0 基）；-1 = 用管道当前给的那一帧 |
 | `FrameCount` | 60 | 静止输入的合成步数（≥2） |
 | `TimeStep` | 1/30 | 合成步的物理间距（秒） |
-| `VelocityArrayName` | 空 | 先单元后点；空用活动矢量。必须 3 分量 |
+| `OutputFrameCount` | 0 | Time Varying 下的输出帧数；0 跟随输入，≥2 在输入时间范围上均匀重采样 |
+| `FluxSamplesPerFrame` | 8 | 每个输入帧区间最多重建几次通量；段内速度与通量保持 |
+| `VelocityArrayName` | 空（自动找） | 只能是 3 分量数组，先单元后点；空、或名字在新输入上不存在时，按「活动矢量 → 速度名 → 第一个 3 分量」自动找 |
 | `SourceMode` | 0（Continuous） | Continuous / Bolus / Initial Blob |
 | `SourceCenter` | (0,0,0) | 注入球心（网格坐标） |
 | `SourceRadius` | 2.0 | 注入球半径（网格长度单位） |
-| `InjectionRate` | 1e-6 | 每秒注入的物理体积；浓度增量 = `InjectionRate·dt` / 源区物理体积 |
+| `InjectionRate` | 1e-6 | 每秒注入的网格体积；浓度增量 = `InjectionRate·dt` / 源区网格体积 |
 | `BolusDuration` | 1.0 | Bolus 的注入窗口（秒，从第一个输出时刻起） |
 | `MaxCourant` | 0.9 | 显式子步上限，取值 (0, 1] |
+| `Substep` | 0 | 子步长（输入的时间单位）；0 = 按 CFL 自动取，正数 = 固定；右侧 Refresh 按 Domain 重置到当前 CFL 最小值 |
+| `UseGPU` | 1（开） | 子步循环和通量重建走 GPU（OpenCL）；重建装不下或核被拒时只有重建回退主机，子步仍在设备上；整条不可用时回退 CPU 并告警 |
 | `MaxSubSteps` | 200000 | 安全阀：超出明确失败，不静默截断 |
-| `MeshLengthUnit` | 1.0 | 1 个网格长度单位等于多少米（mm 网格填 0.001） |
 | `DyeArrayName` | `DyeConcentration` | 输出单元标量名 |
+| `PointDyeArray` | 1（开） | 额外写出点数据拷贝 `<DyeArrayName>Point`（顶点平均，随帧缓存）；关掉可省约 20% 缓存内存 |
+| `CacheBudgetMB` | 4096 | 帧缓存预算（MB）；0 关闭，小于一帧时自动关闭 |
+| `Precision` | 0（Float） | 存储与算术精度；1 = Double，用于定量 |
 
-`MeshLengthUnit` 只用来把速度换算成"网格单位/秒"并缩放报告体积，**不改几何**。忘了它会让子步数差 10³ 量级，直接撞 `MaxSubSteps`。
+速度、几何、`InjectionRate` 全部按网格自身单位（无量纲化）：速度是"网格单位/秒"，注入率是"网格单位³/秒"，报告体积也是网格单位³。节点不做任何物理单位换算。
 
 ## 输出
 
-- `DyeConcentration`（`vtkDoubleArray`，单元数据，并设为活动标量）。
-- 字段数据：`DyeTime`、`DyeTotal`（物理体积单位）、`MaxDivergenceError`。
+- `DyeConcentration`（默认 `vtkFloatArray`，`Precision=Double` 时是 `vtkDoubleArray`；单元数据，并设为活动标量）。
+- `DyeConcentrationPoint`（`PointDyeArray` 打开时，默认开；名字随 `DyeArrayName`）：同样的场平均到顶点的点数据拷贝，供 Contour / Volume 用。它由单元场派生，**随帧一起缓存**，命中时不重算。
+- 字段数据：`DyeTime`、`DyeTotal`（网格体积单位）、`MaxDivergenceError`。
+- 字段数据：`CflLimitedCell`（决定全局时间步的单元号）、`CflLimitedStep`（它的 $V/\sum\varphi_{\text{out}}$，秒）、`CflLimitRatio`（全网格 `V/Σφ_out` 中位数与它的比值）。比值接近 1 说明网格健康；到几十以上就是有单元在拖累整次推进。
+- 字段数据：`ComputeBackend`（字符串，`CPU` 或 `OpenCL: <设备名>`），说明这一次的子步是谁算的；`FluxBackend` 说明通量重建是谁算的（两者可能不同）。
+- 字段数据：`VelocityArray`（这次真正用的速度数组名）、`VelocityArrayGuessed`（1 = 节点自己挑的，0 = 名字命中）。换算例后染料走错方向，先看这两个。
+- 字段数据：`CflTightCells`（落在 `dt` 极限 10 倍以内的单元数）。1 表示单个坏单元，成千上万表示一片问题区域。
 - 输入的点/单元/字段数据保留，输入本身不被改写。
 
 不受支持而**明确失败**（不外推、不猜测）：
@@ -135,31 +284,54 @@ $$V_i \frac{dc_i}{dt} = -\sum_{f \in i} \varphi_f \, c_f^{\text{upwind}} + S_i V
 | `topology done cells=… faces=… boundary=…` | 面数是否合理（四面体约 2×cells 个内部面） |
 | `topology reuse cells=… faces=…` | 复用缓存，没有重建 |
 | `request time=… advance=… reset=…` | 这次调用是否在推进、是否重置了状态 |
+| `velocity array="…" field=… source=…` | 这次用的速度数组、在单元还是点数据上，以及是面板指定的（`name`）还是自己找的（`auto` / `auto-stale`）。解析结果变化时才写 |
 | `state reset at=…` | 为什么又从头算了 |
-| `source cells=… volume_m3=… mode=…` | 注射球命中了几个单元（`mode`：0 连续 / 1 团注 / 2 初始团块） |
-| `advance start from=… to=… frames=…` | 开始推进 |
+| `source cells=… volume=… mode=…` | 注射球命中了几个单元、源区网格体积（`mode`：0 连续 / 1 团注 / 2 初始团块） |
+| `advance start from=… to=… frames=… store_times=…` | 开始推进；`store_times` 是这一段里要落帧的输出时间个数 |
+| `advance estimate substeps=… dt=…` | 速度只有一个快照时，开始推进前给出的子步数估计 |
+| `cfl limit cell=… centre=(…) dt=… median_step=… ratio=…` | **哪一格决定了全局 `dt`**；`ratio` 是相对中位单元格的倍数，大就是它在拖慢整次推进 |
+| `cfl spread cells=… below_2x=… below_10x=… below_100x=…` | 有多少格挨着这个极限：`below_10x=1` 是一个坏单元，成百上千是一片区域 |
+| `cfl worst rank=… cell=… step=… thickness=… speed=…` | `ratio ≥ 10` 时列出最差的几格，带坐标和形状/速度，直接定位 |
+| `substep … is N times the CFL limit …`（WARNING） | pin 的 `Substep` 超过 CFL 上限时提示会过冲 |
 | `advance substeps=k t=… dt=…` | **心跳，每 500 ms 一条**；`dt` 突然掉到 1e-7 就是尺度问题 |
-| `stage="advance" duration_ms=…`、`advance done substeps=… dt_first=… dt_last=… divergence=…` | 每帧真实子步数与散度诊断 |
+| `advance sampling input_frames=… samples_per_frame=…` | Time Varying 下这一次推进的采样策略：几个速度快照、每个输入帧最多切几段 |
+| `stage="advance" duration_ms=…`、`advance done substeps=… dt_first=… dt_last=… rebuilds=… samples_per_frame=… divergence=… backend=…` | 每帧真实子步数、**通量实际重建了几次**、散度诊断与实际执行后端 |
+| `gpu state uploaded backend=OpenCL device="…"` | 第一次把状态搬上显卡；之后同一帧内不再上传 |
+| `gpu disabled: …`（WARNING） | 请求了 GPU 但用不了（原因写在后面），本次运行余下部分走 CPU |
+| `cache hit at=…` | 命中缓存，**没有积分**（回头拖） |
+| `cache restore at=… target=…` | 从最近缓存帧接着往前积 |
+| `cache store at=… frames=… mb=… crossed=…` | 本次存帧后的缓存规模；`crossed` 是沿途额外存下的输出帧数 |
 
 建拓扑的每个阶段都有记录，**不存在没有日志的黑洞**。
 
 **按现象对号：**
 
-- `substeps` 一直涨、`t` 几乎不动、`dt` 很小 → CFL 卡死。最常见是 `MeshLengthUnit` 没设（mm 网格当 m 用），或网格里有远小于平均尺寸的单元。
+- `substeps` 一直涨、`t` 几乎不动、`dt` 很小 → CFL 卡死。**先看 `cfl limit cell=` 那行的 `ratio`**：几十以上就是有单元在拖累全网格，日志里的 WARNING 会说是薄片还是速度尖峰；`ratio` 接近 1 才轮到怀疑尺度。
 - 停在 `topology build cells=…` 不动 → 对着最后一条 cells 值和总 cells 数，看是不是卡在某个单元上；超大面（>16 点）和退化单元会走失败路径并写 `vtkErrorMacro`。
-- `advance aborted substeps=… dt=…`（ERROR 级）→ 撞 `MaxSubSteps`，原因同上。
+- `advance aborted substeps=…`（ERROR 级）→ 撞 `MaxSubSteps`。速度只有一个快照时这条会在**第一步之前**就报出来，并指出是哪个单元，不用等几小时。
 - 没有 `dye.log` → 被 `VESPA_LOG_ENABLED=0` 关了，或管道根本没执行到本节点。
 - `divergence=` 明显非 0 → 速度场与网格不匹配，先修速度再看画面。
+- 勾了 `GPU Acceleration` 但 `advance done … backend=CPU` → 看 `gpu disabled: …` 那行的原因（没有 ICD、显存不够、驱动编译失败），没有那行说明这次没有推进（例如命中缓存）。
 - `request time=` 全是同一个值 → 动画没有在推进（时间轴没接上本节点，见"时间语义"里的那段说明），不是求解卡住。
 
 日志本身不影响计算：关掉时 `LogRun` 的 `RunId` 为 0，所有写入都是空操作。
 
 ## 显示
 
-默认表示法给的是 `Volume`，因为染料是体标量。需要注意：
+**注入球**（`SourceWidgetVisible`）只是编辑源区的控件，不参与计算，也不清缓存。画面上只有球本身（没有手柄小球、没有半径线、也没有 `R / θ / φ` 那串数字标签），左键拖动是移动、右键拖动是缩放。
 
-- **非结构网格的体渲染走 OSPRay**。把渲染后端切到 OSPRay（`View` 属性里的 `Backend` / 渲染器选 `OSPRay` 的 path tracer 或 scivis）可以直接体渲染这套网格；OpenGL 后端对非结构体数据通常不支持体渲染，会报错或退回表面。
-- 不想折腾后端时：`Threshold`（`DyeConcentration > 0.05`）看团块实体，或 `Contour` 取一个等值面，都比表面渲染能说明问题。
+**拖动只暂存，Apply 才重算**：松手时球的新位置和半径写进 `SourceCenter` / `SourceRadius` 的**待应用值**（面板里 Source Center / Source Radius 两行也会同步显示），并让 **Apply 亮起**；输运在点 Apply 之后才跑一次（开着 Auto Apply 时由它代替）。这样摆注入点、反复调位置都只是移动那个球，不会每松一次手就把帧缓存清掉、从头积一遍。拖完点 Reset 会丢掉暂存值，球回到上一次 Apply 的位置。
+
+同一时刻还会把这个视图的**旋转中心**移到球心——之后转视角是绕注入点转，而不是绕原来那个中心（相机本身不动，所以视口不会跳）。
+
+它的显隐和 ParaView 官方 3D widget 一个规则（`pqInteractivePropertyWidgetAbstract`：`isSelected() && isWidgetVisible() && view()`）：**只要这个节点在 Pipeline Browser 里被选中**（属性面板是它）且勾着这个开关，球就显示，**跟节点的眼睛无关**——把染料输出关掉再摆注入点，正是它最有用的场景。改选别的节点时球会跟着隐藏，选回来再出现。属性值全程不变，所以关掉再打开不会重启输运。
+
+本节点**不预设表示法**：输出首次显示时用视图的默认（`Surface`），由使用者自己选。原因是非结构网格的体渲染有条件（见下），在大网格上自动切过去只会看起来像卡死。
+
+想看染料本身：
+
+- **体渲染走 OSPRay**。把渲染后端切到 OSPRay（`View` 属性里的 `Backend` / 渲染器选 `OSPRay` 的 path tracer 或 scivis）可以直接体渲染这套网格；OpenGL 后端对非结构体数据通常不支持体渲染。
+- 不想折腾后端时：`Threshold`（`DyeConcentration > 0.05`）看团块实体，或 `Contour` 取一个等值面，都比不透明的表面渲染能说明问题。
 - 要 X 光那种透视感：`Resample To Image` 之后用 `Volume` + **Maximum Intensity Projection** 混合模式，再把血管壁做成低不透明度的 `Surface` 叠在后面。
 
 ## 验证
@@ -188,7 +360,9 @@ cmake --build build/dye-transport-test --config Release
 build/dye-transport-test/Release/TestDyeTransportSource.exe
 ```
 
-`TestDyeTransportSource.exe -bench` 额外跑一次 32 万单元的后端对比（Sequential vs TBB），不计入 ctest 的通过/失败判定。
+`TestDyeTransportSource.exe -bench` 额外跑一次 32 万单元的后端对比（Sequential vs TBB），不计入 ctest 的通过/失败判定。`TestDyeTransportSource.exe -bench-flux [samples] [across]` 单独量一次**通量重建**：时变输入 + 逐子步采样（`samples` 默认 1000000，即比子步数还大，每个子步重建一次），`across` 给基准网格的横截面（默认 40，即 320k 单元；100 → 2.0M，160 → 5.12M）。它把"几乎不重建"（`samples=1`）和"逐子步重建"跑两遍，两者之差除以重建次数就是一次重建的边际成本；两次都会打印 `FluxBackend`，可以用它确认设备侧的路径真的在跑。
+
+**注入球控件**：`ParaViewPlugin/Testing/DyeSource` 是独立 Qt/ParaView 程序（加载实际 `VESPAPlugin`，见该目录 README），用**真实鼠标事件**拖动里面的小球，断言松手只暂存（勾选值、节点 MTime 都不动）、Apply 才推给节点、Reset 丢掉暂存。改这个控件的“拖动 / Apply”语义后跑它。
 
 **踩过的两个坑**（改测试前先看）：
 - **单元体积按输入坐标算**。`vtkPoints` 默认是 `VTK_FLOAT`，0.1 存成 0.100000001490…，体积于是不等于解析的 0.001。测试若要按体积加权判守恒，要么把点设成 double，要么比较等体积单元的 `Σc`。这也意味着实际数据里 `DyeTotal` 的绝对值只取决于网格给出的几何，不要拿解析体积去对。

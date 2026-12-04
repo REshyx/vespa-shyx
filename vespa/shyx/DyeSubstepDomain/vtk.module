@@ -1,0 +1,12 @@
+NAME
+  vtkSMDyeSubstepDomain
+DESCRIPTION
+  "Server-manager domain that offers the dye transport's exact CFL step to FixedSubstep."
+GROUPS
+  ParaView
+DEPENDS
+  ParaView::RemotingServerManager
+  vtkSHYXDyeTransport
+PRIVATE_DEPENDS
+  ParaView::RemotingCore
+  VTK::CommonCore

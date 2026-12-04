@@ -1,0 +1,12 @@
+NAME
+  vtkSIDyeCacheTimeline
+DESCRIPTION
+  "Server-manager information property that exposes the dye frame cache timeline."
+GROUPS
+  ParaView
+DEPENDS
+  ParaView::RemotingServerManager
+  vtkSHYXDyeTransport
+PRIVATE_DEPENDS
+  ParaView::RemotingCore
+  VTK::CommonCore

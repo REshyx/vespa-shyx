@@ -12,6 +12,7 @@ if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/vtkVESPACoreModule.h"
     "#pragma once\n#define VTKVESPACORE_EXPORT\n")
   add_executable(TestDyeTransportSource TestDyeTransport.cxx ../vtkSHYXDyeTransport.cxx
+    ../vtkSHYXDyeGpuBackend.cxx
     ../../../Core/vespaLog.cxx)
   target_include_directories(TestDyeTransportSource PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/.."

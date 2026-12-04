@@ -1,7 +1,9 @@
 #include "vtkSHYXDyeTransport.h"
+#include "vtkSHYXDyeGpuBackend.h"
 
 #include "vespaLog.h"
 
+#include "vtkAOSDataArrayTemplate.h"
 #include "vtkCell.h"
 #include "vtkCellArray.h"
 #include "vtkCellData.h"
@@ -9,7 +11,10 @@
 #include "vtkDoubleArray.h"
 #include "vtkFieldData.h"
 #include "vtkGenericCell.h"
+#include "vtkIdList.h"
+#include "vtkIdTypeArray.h"
 #include "vtkInformation.h"
+#include "vtkIntArray.h"
 #include "vtkInformationVector.h"
 #include "vtkNew.h"
 #include "vtkObjectFactory.h"
@@ -19,20 +24,26 @@
 #include "vtkSMPThreadLocalObject.h"
 #include "vtkSMPTools.h"
 #include "vtkStreamingDemandDrivenPipeline.h"
+#include "vtkStringArray.h"
 #include "vtkUnstructuredGrid.h"
 #include "vtkUnsignedCharArray.h"
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <iomanip>
 #include <limits>
+#include <locale>
 #include <memory>
 #include <numeric>
 #include <sstream>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -59,12 +70,26 @@ struct FaceRecord
   double    Center[3]     = { 0.0, 0.0, 0.0 };
 };
 
-/// Velocity of every cell at one physical time, in mesh length units per second.
-struct VelocityFrame
+/// A cell-to-face entry names the face the cell reaches through and whether the cell
+/// owns it (i.e. the face's area vector points out of the cell). Packing the direction
+/// into the id costs nothing and removes a random 56-byte FaceRecord read per entry
+/// from the two passes that build the flux: on a 6M-cell mesh those two passes are most
+/// of a time-varying run, because the flux is rebuilt once per velocity sample while a
+/// substep is two orders of magnitude cheaper.
+inline int EncodeCellFace(vtkIdType face, bool owner)
 {
-  double              Time = 0.0;
-  std::vector<double> CellVelocity;
-};
+  return owner ? static_cast<int>(face) : -static_cast<int>(face) - 1;
+}
+/// Face id of a cell-to-face entry, without the direction bit.
+inline int FaceOfCellFace(int entry)
+{
+  return entry >= 0 ? entry : -entry - 1;
+}
+/// True when the cell owns the face, so the face's area vector points out of it.
+inline bool OwnsCellFace(int entry)
+{
+  return entry >= 0;
+}
 
 /// Order independent hash of a sorted id list.
 std::uint64_t HashIds(const vtkIdType* ids, int count)
@@ -102,6 +127,113 @@ std::string Num(vtkIdType value)
   return std::to_string(value);
 }
 
+/// The handful of ways solvers and readers name a velocity field: U (OpenFOAM),
+/// V (Fluent), velocity / Velocity (CGNS, EnSight, most VTK writers). Only ever a
+/// tiebreak against other 3-component arrays, so a miss costs nothing but a slightly
+/// less lucky guess.
+bool LooksLikeVelocityName(const char* name)
+{
+  if (!name || name[0] == '\0')
+  {
+    return false;
+  }
+  std::string lower(name);
+  for (char& c : lower)
+  {
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  for (const char* candidate : { "u", "v", "vel", "velocity", "vectors" })
+  {
+    if (lower == candidate)
+    {
+      return true;
+    }
+  }
+  return lower.rfind("velocity", 0) == 0;
+}
+
+/// A 3-component array under `attributes` whose name reads like a velocity, or nullptr.
+vtkDataArray* FindNamedVelocity(vtkDataSetAttributes* attributes)
+{
+  const int count = attributes->GetNumberOfArrays();
+  for (int index = 0; index < count; ++index)
+  {
+    vtkDataArray* array = attributes->GetArray(index);
+    if (array && array->GetNumberOfComponents() == 3 && LooksLikeVelocityName(array->GetName()))
+    {
+      return array;
+    }
+  }
+  return nullptr;
+}
+
+/// First 3-component array under `attributes` in the order the input stores them, or
+/// nullptr. The only candidate is the velocity by elimination; several make it a bet.
+vtkDataArray* FindTripleArray(vtkDataSetAttributes* attributes)
+{
+  const int count = attributes->GetNumberOfArrays();
+  for (int index = 0; index < count; ++index)
+  {
+    vtkDataArray* array = attributes->GetArray(index);
+    if (array && array->GetNumberOfComponents() == 3)
+    {
+      return array;
+    }
+  }
+  return nullptr;
+}
+
+
+/// Signature of the mesh content actually used by the solver. Upstream filters may
+/// republish the same geometry with new timestamps on every execute (a resample or
+/// reader rewrite bumps the points/cells MTime without changing anything), and
+/// keying a rebuild on MTime then discards the face topology and the frame cache
+/// on every time step. Sampling the connectivity keeps a rebuild tied to a real
+/// change at negligible cost.
+unsigned long long ContentSignature(vtkUnstructuredGrid* input)
+{
+  std::uint64_t hash = 1469598103934665603ull;
+  auto          mixBits = [&hash](std::uint64_t bits)
+  {
+    hash ^= bits;
+    hash *= 1099511628211ull;
+  };
+  auto mixDouble = [&mixBits](double value)
+  {
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    mixBits(bits);
+  };
+
+  const vtkIdType cells = input->GetNumberOfCells();
+  mixBits(static_cast<std::uint64_t>(cells));
+  mixBits(static_cast<std::uint64_t>(input->GetNumberOfPoints()));
+  if (cells <= 0)
+  {
+    return static_cast<unsigned long long>(hash);
+  }
+
+  const vtkIdType samples = std::min<vtkIdType>(cells, 32);
+  const vtkIdType stride  = std::max<vtkIdType>(1, cells / samples);
+  vtkNew<vtkGenericCell> cell;
+  for (vtkIdType cellId = 0; cellId < cells; cellId += stride)
+  {
+    input->GetCell(cellId, cell);
+    const vtkIdType count = cell->GetNumberOfPoints();
+    mixBits(static_cast<std::uint64_t>(count));
+    for (vtkIdType k = 0; k < count; ++k)
+    {
+      const vtkIdType pointId = cell->GetPointId(k);
+      mixBits(static_cast<std::uint64_t>(pointId));
+      double coordinates[3];
+      input->GetPoint(pointId, coordinates);
+      mixDouble(coordinates[0]);
+      mixDouble(coordinates[1]);
+      mixDouble(coordinates[2]);
+    }
+  }
+  return static_cast<unsigned long long>(hash);
+}
 double MillisecondsSince(const std::chrono::steady_clock::time_point& start)
 {
   return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
@@ -119,24 +251,92 @@ public:
 
   // Face topology, rebuilt only when the input geometry changes.
   bool                    TopologyValid     = false;
-  unsigned long           TopologySignature = 0;
+  unsigned long long      TopologySignature = 0;
+  int                     TopologyPrecision = -1;
+  /// One CFL warning per offending cell: the limiting cell is usually a property of
+  /// the mesh, so repeating it on every execute of a time-varying input would only
+  /// bury the log. A different cell, or a much larger ratio, warns again.
+  bool                    CourantReported   = false;
+  vtkIdType               CourantWarnedCell  = -1;
+  double                  CourantWarnedRatio = 0.0;
+  /// What the last written CFL report said, so a time-varying run (a flux rebuild per
+  /// substep) does not repeat the same 14 lines into the log over and over.
+  vtkIdType               CourantReportedCell  = -1;
+  double                  CourantReportedRatio = 0.0;
+
+  /// The largest flux imbalance in the mesh. A cell with net inflow is where the
+  /// update stops being a convex combination, so it is also where dye piles up; the
+  /// coordinates let the patch be found in the view.
+  vtkIdType SinkCell        = -1;
+  double    SinkNet         = 0.0;
+  double    SinkRelative    = 0.0;
+  double    SinkAmplification = 0.0;
+  vtkIdType ImbalancedCells = 0;
   vtkIdType               NumCells          = 0;
   std::vector<double>     CellCenter; // 3 * NumCells, mesh units
   std::vector<double>     CellVolume; // NumCells, mesh units^3
   std::vector<FaceRecord> Faces;
   std::vector<vtkIdType>  CellFaceOffset; // NumCells + 1
   std::vector<int>        CellFaces;
+  std::vector<int>        CellFaceNeighbour; // per CSR entry, -1 on a boundary
+  /// Vertex to incident cell, in CSR form, in increasing cell order. Only the
+  /// point-data copy uses it: it turns that average from a scatter over the cells
+  /// (single threaded, because two cells write the same vertex) into a gather over
+  /// the vertices. Costs one int per cell-vertex incidence.
+  std::vector<vtkIdType> PointCellOffset; // NumPoints + 1
+  std::vector<int>       PointCells;
 
   // Source region, rebuilt on reset.
   std::vector<int> SourceCells;
-  double           SourceVolumePhysical = 0.0;
+  double           SourceVolume = 0.0;
+
+  // Optional GPU mirror of the substep loop. The counters say when the device copy
+  // of the flux, the source region or the state is stale; the backend itself only
+  // compares sizes, which cannot see a new mesh with the same cell count.
+  std::unique_ptr<vespa::DyeGpuBackend> Gpu;
+  bool          GpuFailed        = false; // do not retry until the next rebuild
+  bool          GpuStateOnDevice = false; // the device holds the newest concentration
+  std::string   GpuMessage;               // why it is not in use, logged once
+  unsigned long long FluxEpoch      = 0;
+  unsigned long long SourceEpoch    = 0;
+  unsigned long long GpuFluxEpoch   = 0;
+  unsigned long long GpuSourceEpoch = 0;
+  /// Bumped whenever the collected velocity frames change, so the device knows its
+  /// copy of the two frames that bracket the interval is stale.
+  unsigned long long FramesEpoch = 0;
+  /// Readback of the device flux rebuild: the outflow in double because the CFL step is
+  /// built from it, the two sums in float because they only feed the divergence report.
+  std::vector<double> GpuOutflow;
+  std::vector<float>  GpuFluxSum;
+  std::vector<float>  GpuFluxSumAbs;
+  /// Backend of the last execute, for the field-data report and the tests.
+  std::string LastBackend = "CPU";
+  /// Where the last flux rebuild ran: "CPU" or "OpenCL: <device>". The rebuild and the
+  /// substep loop are separate paths and the rebuild is the expensive one on a
+  /// time-varying run, so which of them did it is worth publishing.
+  std::string LastFluxBackend = "CPU";
+
+  /// Velocity array the last resolution settled on, whether the filter picked it
+  /// itself, and where it lives. Reported as field data: a guessed array is the usual
+  /// reason the dye travels the wrong way, and nothing else on the output says so.
+  std::string LastVelocityArray;
+  int         LastVelocityArrayAuto = 0;
+  /// One warning per distinct stale array name, one log line per resolution change:
+  /// repeating either on every executed frame would bury the rest of the log.
+  std::string VelocityNameWarned;
+  std::string VelocityResolutionLogged;
 
   // Temporal collection across CONTINUE_EXECUTING re-entries.
-  bool                       Collecting      = false;
-  bool                       HadUpdateTime   = false;
-  double                     SavedUpdateTime = 0.0;
-  std::vector<double>        RequestedTimes;
-  std::vector<VelocityFrame> Frames;
+  bool                Collecting      = false;
+  bool                HadUpdateTime   = false;
+  double              SavedUpdateTime = 0.0;
+  std::vector<double> RequestedTimes;
+  std::size_t         CollectedFrames = 0;
+
+  /// The input time step a stationary run pinned through StationaryTimeIndex, for the
+  /// log: without it the panel gives no sign of which frame supplied the velocity.
+  double FrozenInputTime      = 0.0;
+  bool   FrozenInputTimeValid = false;
 
   // Plan agreed between RequestUpdateExtent and RequestData.
   bool   PlanValid   = false;
@@ -145,32 +345,204 @@ public:
   double PlanFrom    = 0.0;
   double PlanTo      = 0.0;
 
-  // Dye state carried between updates.
-  bool                StateValid = false;
-  double              StateTime  = 0.0;
-  unsigned long       StateMTime = 0;
-  std::vector<double> Concentration;
+  // How this execute was served: 0 integrated, 1 cache hit, 2 resumed from cache.
+  int CacheServing = 0;
 
-  // Scratch.
-  std::vector<double> Flux;
-  std::vector<double> OutFlux;
-  std::vector<double> SumFlux;
-  std::vector<double> SumAbsFlux;
-  std::vector<double> Rhs;
-  std::vector<double> Blended;
+  // Output times the current advance snapshots as it passes them (ascending), the
+  // next one to take, and the budget those snapshots share with the endpoint frame.
+  std::vector<double> StoreTimes;
+  std::size_t         StoreNext        = 0;
+  std::size_t         StoreBudgetBytes = 0;
+
+  // Hash of the parameter values that affect the result. Comparing this instead of
+  // GetMTime() keeps the cache alive when the pipeline merely re-pushes or re-runs
+  // without changing any value.
+  unsigned long long StateSignature = 0;
+
+  // Dye state carried between updates.
+  bool          StateValid = false;
+  double        StateTime  = 0.0;
+  unsigned long StateMTime = 0;
+
+  // Everything whose precision follows Precision: the field itself, its fluxes,
+  // the velocity snapshots and the frame cache. Only one of the two instances is
+  // ever allocated, so the other costs nothing.
+  template <typename Real>
+  struct Field
+  {
+    struct Frame
+    {
+      double            Time = 0.0;
+      std::vector<Real> CellVelocity;
+    };
+    struct Cached
+    {
+      double            Time = 0.0;
+      std::vector<Real> Concentration;
+      /// Point-data copy of Concentration. Empty when the frame was stored with
+      /// PointDyeArray off; such a frame still serves its cells and only has to
+      /// rebuild the point average.
+      std::vector<Real> PointConcentration;
+      std::size_t       Bytes = 0;
+    };
+
+    std::vector<Real> Concentration;
+    std::vector<Real> Rhs;
+    std::vector<Real> Flux;         // per face
+    std::vector<Real> CellFaceFlux; // outward flux per CSR entry
+    std::vector<Real> OutFlux;
+    std::vector<Real> Blended;
+    // Flux and Courant step of the current velocity, reused by every substep while
+    // the velocity stays the same (that is the whole stationary case).
+    bool                FluxValid   = false;
+    /// The current flux lives only on the device, so the host has none to advect with.
+    /// Set by the device rebuild, cleared by the host build and by Allocate.
+    bool                FluxOnDevice = false;
+    double              CourantStep = 0.0;
+    // What the Courant step looks like away from its minimum: the median over a
+    // stride sample of the cells, and the geometry of the limiting cell. Written by
+    // ComputeFlux and reported by ReportCourantLimit; they never feed the update.
+    double              CourantMedian          = 0.0;
+    double              CourantMedianThickness = 0.0;
+    double              CourantThickness       = 0.0;
+    double              CourantVolume          = 0.0;
+    double              CourantSpeed           = 0.0;
+    double              CourantOutFlux         = 0.0;
+    vtkIdType           CourantCell            = -1;
+    /// The worst few cells, so the report can say whether the step is held hostage by
+    /// one cell or by a region: removing one cell and remeshing a region are
+    /// different jobs. `CourantTight*` counts how many cells sit within 2x / 10x /
+    /// 100x of the limit, which is what decides between them.
+    struct Limiter
+    {
+      vtkIdType Cell      = -1;
+      double    Step      = 0.0;
+      double    Thickness = 0.0;
+      double    Speed     = 0.0;
+    };
+    std::vector<Limiter> CourantWorst;
+    vtkIdType            CourantTight2   = 0;
+    vtkIdType            CourantTight10  = 0;
+    vtkIdType            CourantTight100 = 0;
+    std::vector<Frame>  Frames;
+    std::vector<Cached> Cache;
+    std::size_t         CacheBytes = 0;
+    /// `faces` is the face count, `entries` the cell-to-face CSR length. Both are
+    /// allocated here rather than lazily so the device mirror has them even when the
+    /// flux is only ever built on the device.
+    void Allocate(vtkIdType cells, std::size_t faces, std::size_t entries)
+    {
+      this->Concentration.assign(static_cast<size_t>(cells), Real(0));
+      this->Rhs.assign(static_cast<size_t>(cells), Real(0));
+      this->OutFlux.assign(static_cast<size_t>(cells), Real(0));
+      this->Blended.assign(static_cast<size_t>(cells) * 3, Real(0));
+      this->Flux.assign(faces, Real(0));
+      this->CellFaceFlux.assign(entries, Real(0));
+      this->FluxValid    = false;
+      this->FluxOnDevice = false;
+      this->CourantStep  = 0.0;
+      this->Frames.clear();
+      this->ClearCache();
+    }
+
+    void ClearCache()
+    {
+      this->Cache.clear();
+      this->CacheBytes = 0;
+    }
+
+    const Cached* FindExact(double time) const
+    {
+      const double tolerance = 1e-9 * std::max(1.0, std::abs(time));
+      for (const Cached& frame : this->Cache)
+      {
+        if (std::abs(frame.Time - time) <= tolerance)
+        {
+          return &frame;
+        }
+      }
+      return nullptr;
+    }
+
+    const Cached* FindAtOrBelow(double time) const
+    {
+      const Cached* best = nullptr;
+      for (const Cached& frame : this->Cache)
+      {
+        if (frame.Time <= time && (!best || frame.Time > best->Time))
+        {
+          best = &frame;
+        }
+      }
+      return best;
+    }
+
+    void StoreFrame(double time, const std::vector<Real>& concentration, std::size_t budgetBytes,
+      const std::vector<Real>* pointValues = nullptr)
+    {
+      const std::size_t frameBytes = concentration.size() * sizeof(Real) +
+        (pointValues ? pointValues->size() * sizeof(Real) : 0);
+      if (budgetBytes == 0 || frameBytes == 0 || frameBytes > budgetBytes)
+      {
+        return;
+      }
+      if (this->FindExact(time))
+      {
+        // Already held. Re-storing it would only add a duplicate the lookup then has
+        // to skip, and would churn the budget for nothing.
+        return;
+      }
+      // Oldest first: the expensive restarts are the late frames, and an early
+      // frame only needs a short forward run from the initial state.
+      while (!this->Cache.empty() && this->CacheBytes + frameBytes > budgetBytes)
+      {
+        this->CacheBytes -= this->Cache.front().Bytes;
+        this->Cache.erase(this->Cache.begin());
+      }
+      Cached frame;
+      frame.Time          = time;
+      frame.Concentration = concentration;
+      if (pointValues)
+      {
+        frame.PointConcentration = *pointValues;
+      }
+      frame.Bytes = frameBytes;
+      this->Cache.push_back(std::move(frame));
+      this->CacheBytes += frameBytes;
+    }
+  };
+
+  Field<float>  Float;
+  Field<double> Double;
+
+  // Exact whole-mesh smallest cell step of the last flux build. The Substep domain
+  // resets to it, so the panel can follow the mesh instead of asking the user to guess
+  // a number.
+  double CflLimit = 0.0;
+
+  // Picks the allocated field for Real. Defined here so the member templates can
+  // stay type agnostic.
+  template <typename Real>
+  struct Select
+  {
+    static auto& Get(Internals& state)
+    {
+      if constexpr (std::is_same_v<Real, float>)
+      {
+        return state.Float;
+      }
+      else
+      {
+        return state.Double;
+      }
+    }
+  };
 
   void ClearCollection()
   {
-    this->Collecting = false;
+    this->Collecting      = false;
+    this->CollectedFrames = 0;
     this->RequestedTimes.clear();
-    this->Frames.clear();
-  }
-
-  void ResetState(double startTime)
-  {
-    this->Concentration.assign(this->NumCells, 0.0);
-    this->StateTime  = startTime;
-    this->StateValid = true;
   }
 };
 
@@ -194,8 +566,12 @@ void vtkSHYXDyeTransport::PrintSelf(ostream& os, vtkIndent indent)
 {
   this->Superclass::PrintSelf(os, indent);
   os << indent << "Time Mode: " << this->TimeMode << "\n";
+  os << indent << "Stationary Time Index: " << this->StationaryTimeIndex << "\n";
   os << indent << "Frame Count: " << this->FrameCount << "\n";
   os << indent << "Time Step: " << this->TimeStep << "\n";
+  os << indent << "Output Frame Count: " << this->OutputFrameCount << "\n";
+  os << indent << "Flux Samples Per Frame: " << this->FluxSamplesPerFrame << "\n";
+  os << indent << "Flux Rebuilds: " << this->FluxRebuilds << "\n";
   os << indent << "Source Mode: " << this->SourceMode << "\n";
   os << indent << "Source Center: " << this->SourceCenter[0] << " " << this->SourceCenter[1] << " "
      << this->SourceCenter[2] << "\n";
@@ -204,14 +580,65 @@ void vtkSHYXDyeTransport::PrintSelf(ostream& os, vtkIndent indent)
   os << indent << "Bolus Duration: " << this->BolusDuration << "\n";
   os << indent << "Max Courant: " << this->MaxCourant << "\n";
   os << indent << "Max Sub Steps: " << this->MaxSubSteps << "\n";
-  os << indent << "Mesh Length Unit: " << this->MeshLengthUnit << "\n";
+  os << indent << "Substep: " << this->Substep << "\n";
+
   os << indent << "Dye Array Name: " << (this->DyeArrayName ? this->DyeArrayName : "(none)")
      << "\n";
   os << indent
-     << "Velocity Array Name: " << (this->VelocityArrayName ? this->VelocityArrayName : "(active)")
-     << "\n";
+     << "Velocity Array Name: "
+     << (this->VelocityArrayName ? this->VelocityArrayName : "(auto-detect)") << "\n";
 }
 
+//------------------------------------------------------------------------------
+unsigned long long vtkSHYXDyeTransport::ParameterSignature() const
+{
+  std::uint64_t hash = 1469598103934665603ull;
+  auto mixBits = [&hash](std::uint64_t bits)
+  {
+    hash ^= bits;
+    hash *= 1099511628211ull;
+  };
+  auto mixDouble = [&mixBits](double value)
+  {
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    mixBits(bits);
+  };
+  auto mixInt = [&mixBits](long long value) { mixBits(static_cast<std::uint64_t>(value)); };
+  auto mixText = [&mixBits](const char* text)
+  {
+    for (const char* p = text; p && *p; ++p)
+    {
+      mixBits(static_cast<std::uint64_t>(static_cast<unsigned char>(*p)));
+    }
+  };
+
+  // CacheBudgetMB is intentionally absent: changing the budget must not restart
+  // the physics, it only changes how many frames are retained.
+  mixInt(this->TimeMode);
+  mixInt(this->StationaryTimeIndex);
+  mixDouble(this->Substep);
+  mixInt(this->Precision);
+  mixInt(this->SourceMode);
+  mixInt(this->FrameCount);
+  // Both change the numbers this node produces, so they belong in the signature: editing
+  // either one has to restart the integration rather than mix two samplings in one field.
+  mixInt(this->OutputFrameCount);
+  mixInt(this->FluxSamplesPerFrame);
+  mixInt(this->MaxSubSteps);
+  mixDouble(this->TimeStep);
+  mixDouble(this->SourceCenter[0]);
+  mixDouble(this->SourceCenter[1]);
+  mixDouble(this->SourceCenter[2]);
+  mixDouble(this->SourceRadius);
+  mixDouble(this->InjectionRate);
+  mixDouble(this->BolusDuration);
+  mixDouble(this->MaxCourant);
+
+  mixText(this->VelocityArrayName);
+  mixText(this->DyeArrayName);
+  return static_cast<unsigned long long>(hash);
+}
 //------------------------------------------------------------------------------
 bool vtkSHYXDyeTransport::ValidateParameters()
 {
@@ -226,9 +653,20 @@ bool vtkSHYXDyeTransport::ValidateParameters()
                   "scheme and are rejected.");
     return false;
   }
-  if (!std::isfinite(this->MeshLengthUnit) || this->MeshLengthUnit <= 0.0)
+  if (!std::isfinite(this->Substep) || this->Substep < 0.0)
   {
-    vtkErrorMacro("MeshLengthUnit must be finite and positive (metres per mesh length unit).");
+    vtkErrorMacro("Substep must be finite and non-negative; 0 means the CFL choice.");
+    return false;
+  }
+  if (this->OutputFrameCount == 1)
+  {
+    vtkErrorMacro("OutputFrameCount must be 0 (follow the input) or at least 2; a single "
+                  "output frame cannot describe an interval.");
+    return false;
+  }
+  if (this->FluxSamplesPerFrame < 1)
+  {
+    vtkErrorMacro("FluxSamplesPerFrame must be at least 1.");
     return false;
   }
   if (!std::isfinite(this->SourceRadius) || this->SourceRadius <= 0.0)
@@ -258,39 +696,33 @@ bool vtkSHYXDyeTransport::ValidateParameters()
 //------------------------------------------------------------------------------
 bool vtkSHYXDyeTransport::ResolveTimeVarying(vtkInformation* inputInfo)
 {
-  const int stepCount =
-    inputInfo ? inputInfo->Length(vtkStreamingDemandDrivenPipeline::TIME_STEPS()) : 0;
-  const bool hasRange = inputInfo && inputInfo->Has(vtkStreamingDemandDrivenPipeline::TIME_RANGE());
-  bool       continuousOnly = false;
-  if (hasRange && stepCount == 0)
+  if (this->TimeMode == TIME_MODE_STATIONARY)
   {
-    const double* range = inputInfo->Get(vtkStreamingDemandDrivenPipeline::TIME_RANGE());
-    continuousOnly      = range[0] != range[1];
-  }
-
-  switch (this->TimeMode)
-  {
-    case TIME_MODE_STATIONARY:
-      return false;
-    case TIME_MODE_TIME_VARYING:
-      if (stepCount <= 1)
-      {
-        // A static input cannot drive a time-varying advection; fall back to
-        // synthesized steps instead of failing the pipeline.
-        return false;
-      }
-      return true;
-    default:
-      break;
-  }
-
-  if (continuousOnly)
-  {
-    vtkErrorMacro("A continuous TIME_RANGE without discrete TIME_STEPS is not supported. Load a "
-                  "dataset with explicit time steps.");
+    // The input is frozen and the dye advances over the node's own time steps.
     return false;
   }
-  return stepCount > 1;
+
+  const int stepCount =
+    inputInfo ? inputInfo->Length(vtkStreamingDemandDrivenPipeline::TIME_STEPS()) : 0;
+  if (inputInfo && stepCount == 0 &&
+    inputInfo->Has(vtkStreamingDemandDrivenPipeline::TIME_RANGE()))
+  {
+    const double* range = inputInfo->Get(vtkStreamingDemandDrivenPipeline::TIME_RANGE());
+    if (range[0] != range[1])
+    {
+      // Time Varying was chosen explicitly, so a reader that only offers a continuous
+      // range cannot be papered over with synthesized steps.
+      vtkErrorMacro("A continuous TIME_RANGE without discrete TIME_STEPS is not supported. Load a "
+                    "dataset with explicit time steps.");
+    }
+  }
+  if (stepCount <= 1)
+  {
+    // A static input cannot drive a time-varying advection; fall back to the synthesized
+    // steps instead of failing the pipeline on every update.
+    return false;
+  }
+  return true;
 }
 
 //------------------------------------------------------------------------------
@@ -311,6 +743,106 @@ double vtkSHYXDyeTransport::OutputStartTime(vtkInformation* inputInfo)
 }
 
 //------------------------------------------------------------------------------
+bool vtkSHYXDyeTransport::OutputTimeGrid(
+  vtkInformation* inputInfo, std::vector<double>& times) const
+{
+  times.clear();
+  if (!inputInfo)
+  {
+    return false;
+  }
+  const int count = inputInfo->Length(vtkStreamingDemandDrivenPipeline::TIME_STEPS());
+  if (count <= 0)
+  {
+    return false;
+  }
+  const double* values = inputInfo->Get(vtkStreamingDemandDrivenPipeline::TIME_STEPS());
+  double        first  = values[0];
+  double        last   = values[0];
+  for (int i = 1; i < count; ++i)
+  {
+    first = std::min(first, values[i]);
+    last  = std::max(last, values[i]);
+  }
+  if (this->OutputFrameCount >= 2)
+  {
+    const int frames = this->OutputFrameCount;
+    times.resize(static_cast<std::size_t>(frames));
+    for (int i = 0; i < frames; ++i)
+    {
+      times[static_cast<std::size_t>(i)] =
+        first + (last - first) * static_cast<double>(i) / static_cast<double>(frames - 1);
+    }
+    // The endpoints stay the input's own range rather than a rounding of it: the
+    // interval check in RequestUpdateExtent compares a requested time against exactly
+    // these values.
+    times.front() = first;
+    times.back()  = last;
+    return true;
+  }
+  times.assign(values, values + count);
+  std::sort(times.begin(), times.end());
+  times.erase(std::unique(times.begin(), times.end()), times.end());
+  return true;
+}
+
+//------------------------------------------------------------------------------
+void vtkSHYXDyeTransport::CollectStoreTimes(
+  vtkInformation* inputInfo, bool timeVarying, double from, double to)
+{
+  Internals& state = *this->Internal;
+  state.StoreTimes.clear();
+  state.StoreNext = 0;
+  if (!(to > from))
+  {
+    return;
+  }
+
+  // Only frames strictly between the endpoints: the one at `from` is already in the
+  // cache (or is the state we start from) and `to` is stored by the caller.
+  const double tolerance = TimeTolerance(from, to);
+  auto         keep      = [&](double time)
+  {
+    if (time > from + tolerance && time < to - tolerance)
+    {
+      state.StoreTimes.push_back(time);
+    }
+  };
+
+  if (timeVarying)
+  {
+    // The advertised grid, which is the input's own steps unless OutputFrameCount asked
+    // for a different set of output frames.
+    std::vector<double> times;
+    if (this->OutputTimeGrid(inputInfo, times) && times.size() > 1)
+    {
+      for (const double time : times)
+      {
+        keep(time);
+      }
+      return;
+    }
+  }
+
+  // Stationary: the advertised grid is TimeStep * i for i in [0, FrameCount).
+  const double step = this->TimeStep;
+  if (!(step > 0.0))
+  {
+    return;
+  }
+  const long long frames = std::max(this->FrameCount, 2);
+  // The 1e-6 nudge keeps an endpoint that sits exactly on the grid on the side that
+  // excludes it, whichever way the division rounds.
+  const long long first = static_cast<long long>(std::floor(from / step + 1e-6)) + 1;
+  const long long last  = static_cast<long long>(std::ceil(to / step - 1e-6)) - 1;
+  for (long long i = std::max<long long>(first, 1); i <= std::min<long long>(last, frames - 1);
+       ++i)
+  {
+    keep(step * static_cast<double>(i));
+  }
+}
+
+//------------------------------------------------------------------------------
 int vtkSHYXDyeTransport::FillInputPortInformation(int, vtkInformation* info)
 {
   info->Set(vtkAlgorithm::INPUT_REQUIRED_DATA_TYPE(), "vtkUnstructuredGrid");
@@ -328,6 +860,10 @@ int vtkSHYXDyeTransport::RequestInformation(
     return 0;
   }
 
+  if (this->Internal->Run)
+  {
+    this->Internal->Run->Write("request information");
+  }
   this->Internal->ClearCollection();
   this->Internal->PlanValid = false;
 
@@ -336,20 +872,16 @@ int vtkSHYXDyeTransport::RequestInformation(
 
   if (this->ResolveTimeVarying(inputInfo))
   {
-    // Pass the input time steps through untouched. Widening the set here would
-    // poison the time keeper aggregated from every registered source and break
-    // "Snap to TimeSteps" for the rest of the scene.
-    const int count = inputInfo->Length(vtkStreamingDemandDrivenPipeline::TIME_STEPS());
-    if (count > 0)
+    // Pass the input time steps through untouched unless OutputFrameCount asks for a
+    // different grid. Widening the set silently would poison the time keeper aggregated
+    // from every registered source and break "Snap to TimeSteps" for the rest of the
+    // scene, so the resampling is an explicit, off-by-default choice.
+    std::vector<double> times;
+    if (this->OutputTimeGrid(inputInfo, times))
     {
-      const double* steps = inputInfo->Get(vtkStreamingDemandDrivenPipeline::TIME_STEPS());
-      outputInfo->Set(vtkStreamingDemandDrivenPipeline::TIME_STEPS(), steps, count);
-      double range[2] = { steps[0], steps[0] };
-      for (int i = 1; i < count; ++i)
-      {
-        range[0] = std::min(range[0], steps[i]);
-        range[1] = std::max(range[1], steps[i]);
-      }
+      outputInfo->Set(vtkStreamingDemandDrivenPipeline::TIME_STEPS(), times.data(),
+        static_cast<int>(times.size()));
+      const double range[2] = { times.front(), times.back() };
       outputInfo->Set(vtkStreamingDemandDrivenPipeline::TIME_RANGE(), range, 2);
     }
     return 1;
@@ -379,10 +911,45 @@ int vtkSHYXDyeTransport::RequestUpdateExtent(
   }
 
   Internals& state = *this->Internal;
+  if (state.Run)
+  {
+    state.Run->Write("request update extent collecting=" + Num(state.Collecting ? 1 : 0) +
+      " collected=" + Num(state.CollectedFrames));
+  }
   if (!this->ValidateParameters())
   {
     state.PlanValid = false;
     return 0;
+  }
+
+  // Stationary: optionally freeze the velocity field at one chosen input time step
+  // instead of whatever slice the pipeline happens to deliver. The request is constant,
+  // so the reader executes once and keeps that frame; an upstream Extract Time Steps
+  // filter is then unnecessary.
+  if (this->TimeMode == TIME_MODE_STATIONARY && this->StationaryTimeIndex >= 0)
+  {
+    const int count = inputInfo->Length(vtkStreamingDemandDrivenPipeline::TIME_STEPS());
+    if (count > 0)
+    {
+      if (this->StationaryTimeIndex >= count)
+      {
+        vtkErrorMacro("Freeze At Time Step is " << this->StationaryTimeIndex
+                                                << " but the input has only " << count
+                                                << " time steps (0-based indices, so the last is "
+                                                << count - 1 << ").");
+        state.PlanValid = false;
+        return 0;
+      }
+      const double* values = inputInfo->Get(vtkStreamingDemandDrivenPipeline::TIME_STEPS());
+      inputInfo->Set(vtkStreamingDemandDrivenPipeline::UPDATE_TIME_STEP(),
+        values[this->StationaryTimeIndex]);
+      state.FrozenInputTime      = values[this->StationaryTimeIndex];
+      state.FrozenInputTimeValid = true;
+    }
+  }
+  else
+  {
+    state.FrozenInputTimeValid = false;
   }
 
   if (!state.Collecting)
@@ -394,8 +961,11 @@ int vtkSHYXDyeTransport::RequestUpdateExtent(
                : start;
 
     const double tolerance = TimeTolerance(to, state.StateTime);
-    const bool   reset =
-      !state.StateValid || state.StateMTime != this->GetMTime() || to < state.StateTime - tolerance;
+    // GetMTime() is not usable here: ParaView bumps it on every pipeline run, which
+    // would restart the integration on each time step. The parameter signature only
+    // changes when a value actually changes.
+    const bool reset = !state.StateValid ||
+      state.StateSignature != this->ParameterSignature() || to < state.StateTime - tolerance;
     const double from = reset ? start : state.StateTime;
 
     state.PlanValid   = true;
@@ -438,9 +1008,19 @@ int vtkSHYXDyeTransport::RequestUpdateExtent(
       {
         --first;
       }
+      // A frame the cache already holds is served by RequestData without touching the
+      // input. Collecting for it would cost one velocity extraction per execute and, worse,
+      // leave a snapshot behind that the next advance has to get past.
+      const bool cached = this->Internal->Float.FindExact(to) != nullptr ||
+        this->Internal->Double.FindExact(to) != nullptr;
+      if (cached)
+      {
+        return 1;
+      }
+
       state.RequestedTimes.assign(first, last + 1);
-      state.Frames.clear();
-      state.HadUpdateTime = inputInfo->Has(vtkStreamingDemandDrivenPipeline::UPDATE_TIME_STEP());
+      state.CollectedFrames = 0;
+      state.HadUpdateTime   = inputInfo->Has(vtkStreamingDemandDrivenPipeline::UPDATE_TIME_STEP());
       if (state.HadUpdateTime)
       {
         state.SavedUpdateTime =
@@ -450,10 +1030,18 @@ int vtkSHYXDyeTransport::RequestUpdateExtent(
     }
   }
 
-  if (state.Collecting && state.Frames.size() < state.RequestedTimes.size())
+  if (state.Collecting && state.CollectedFrames < state.RequestedTimes.size())
   {
+    if (state.Run)
+    {
+      // Proves the executive came back for the next snapshot, and which input time it is
+      // about to be asked for.
+      state.Run->Write("collect request input_time=" +
+        Num(state.RequestedTimes[state.CollectedFrames]) + " frame=" +
+        Num(state.CollectedFrames + 1));
+    }
     inputInfo->Set(vtkStreamingDemandDrivenPipeline::UPDATE_TIME_STEP(),
-      state.RequestedTimes[state.Frames.size()]);
+      state.RequestedTimes[state.CollectedFrames]);
   }
   return 1;
 }
@@ -462,11 +1050,26 @@ int vtkSHYXDyeTransport::RequestUpdateExtent(
 int vtkSHYXDyeTransport::RequestData(
   vtkInformation* request, vtkInformationVector** inputVector, vtkInformationVector* outputVector)
 {
+  // A cache hit performs no advance, so the counter has to start at zero here rather
+  // than carry the previous interval's number into this report.
+  this->FluxRebuilds = 0;
+  if (this->Precision == PRECISION_FLOAT32)
+  {
+    return this->RequestDataImpl<float>(request, inputVector, outputVector);
+  }
+  return this->RequestDataImpl<double>(request, inputVector, outputVector);
+}
+
+//------------------------------------------------------------------------------
+template <typename Real>
+int vtkSHYXDyeTransport::RequestDataImpl(
+  vtkInformation* request, vtkInformationVector** inputVector, vtkInformationVector* outputVector)
+{
   vtkInformation*      inputInfo  = inputVector[0]->GetInformationObject(0);
-  vtkInformation*      outputInfo = outputVector->GetInformationObject(0);
   vtkUnstructuredGrid* input      = vtkUnstructuredGrid::GetData(inputVector[0], 0);
   vtkUnstructuredGrid* output     = vtkUnstructuredGrid::GetData(outputVector, 0);
   Internals&           state      = *this->Internal;
+  auto&                field      = Internals::Select<Real>::Get(state);
 
   // One diagnostic run per execute, so a stalled update leaves the phase it was in.
   state.Run = std::make_unique<vespa::LogRun>(vespa::LogChannel::Dye, "Dye Transport");
@@ -501,6 +1104,12 @@ int vtkSHYXDyeTransport::RequestData(
     vtkErrorMacro("The input contains no cells; a volume mesh is required.");
     return finish(0);
   }
+
+  // Resolve the velocity before anything else. The first execute of a stationary input and
+  // every cached one never read it, and the field-data report would otherwise name no
+  // array at exactly the frames a user looks at first.
+  this->ResolveVelocityArray(input);
+
   if (this->CheckAbort())
   {
     return finish(0);
@@ -514,74 +1123,274 @@ int vtkSHYXDyeTransport::RequestData(
   const bool timeVarying = this->ResolveTimeVarying(inputInfo);
   if (state.Run)
   {
-    state.Run->Write("request time=" + Num(state.PlanTo) + " from=" + Num(state.PlanFrom) +
+    std::string request = "request time=" + Num(state.PlanTo) + " from=" + Num(state.PlanFrom) +
       " advance=" + (state.PlanAdvance ? "1" : "0") + " reset=" + (state.PlanReset ? "1" : "0") +
       " time_varying=" + (timeVarying ? "1" : "0") +
-      " collecting=" + (state.Collecting ? "1" : "0"));
+      " collecting=" + (state.Collecting ? "1" : "0");
+    if (state.FrozenInputTimeValid)
+    {
+      // Which input frame a stationary run pinned: the panel only shows the index, and
+      // the time it resolved to is what the reader actually delivered.
+      request += " frozen_input=" + Num(state.FrozenInputTime);
+    }
+    if (timeVarying && this->OutputFrameCount >= 2)
+    {
+      // The advertised grid is no longer the input's own: say so, because the scene's
+      // aggregated time keeper now carries both sets.
+      request += " output_frames=" + Num(this->OutputFrameCount);
+    }
+    state.Run->Write(request);
   }
 
   // Collection phase: one input snapshot per execute, as in vtkFTLEFilter.
   if (state.Collecting)
   {
-    std::vector<double> velocity;
+    if (state.CollectedFrames == 0)
+    {
+      // A new collection supersedes the snapshots the previous advance left in place.
+      // Keeping them would both grow without bound and leave SampleVelocity walking a
+      // list whose times no longer sort, so the velocity would come from a stale frame.
+      field.Frames.clear();
+      // The device mirror of the two bracketing frames is stale from here on; the epoch
+      // is what its signature is built from.
+      ++state.FramesEpoch;
+    }
+    if (state.Run)
+    {
+      // One line per snapshot. The collection runs as a chain of re-executes, so a chain
+      // that never comes back is otherwise a log that simply stops: these lines say which
+      // requested input time it was asking the reader for.
+      state.Run->Write("collect frame=" + Num(state.CollectedFrames + 1) + "/" +
+        Num(state.RequestedTimes.size()) + " time=" +
+        Num(state.RequestedTimes[state.CollectedFrames]));
+    }
+    const auto        collectStart = std::chrono::steady_clock::now();
+    std::vector<Real> velocity;
     if (!this->ExtractCellVelocity(input, velocity))
     {
       return finish(0);
     }
-    VelocityFrame frame;
-    frame.Time         = state.RequestedTimes[state.Frames.size()];
-    frame.CellVelocity = std::move(velocity);
-    state.Frames.push_back(std::move(frame));
-    if (state.Frames.size() < state.RequestedTimes.size())
+    if (state.Run)
     {
+      state.Run->Timing("collect velocity",
+        std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - collectStart)
+          .count());
+    }
+    typename Internals::Field<Real>::Frame frame;
+    frame.Time         = state.RequestedTimes[state.CollectedFrames];
+    frame.CellVelocity = std::move(velocity);
+    field.Frames.push_back(std::move(frame));
+    ++state.FramesEpoch;
+    // RequestUpdateExtent asks the input for the next snapshot while this counter is
+    // still below the size of the list; advancing it here is what makes the next ask a
+    // different time step instead of the same one again.
+    if (++state.CollectedFrames < state.RequestedTimes.size())
+    {
+      if (state.Run)
+      {
+        state.Run->Write("collect continue next=" + Num(state.CollectedFrames) + "/" +
+          Num(state.RequestedTimes.size()));
+      }
       request->Set(vtkStreamingDemandDrivenPipeline::CONTINUE_EXECUTING(), 1);
       return 1;
     }
-  }
-
-  if (state.PlanAdvance && !timeVarying)
-  {
-    std::vector<double> velocity;
-    if (!this->ExtractCellVelocity(input, velocity))
-    {
-      return finish(0);
-    }
-    VelocityFrame frame;
-    frame.Time         = state.PlanFrom;
-    frame.CellVelocity = std::move(velocity);
-    state.Frames.clear();
-    state.Frames.push_back(std::move(frame));
-  }
-
-  const double start = this->OutputStartTime(inputInfo);
-  if (state.PlanReset)
-  {
-    if (!this->BuildSourceRegion(input))
-    {
-      return finish(0);
-    }
-    state.ResetState(start);
-    state.StateMTime = this->GetMTime();
     if (state.Run)
     {
-      state.Run->Write("state reset at=" + Num(start));
+      state.Run->Write("collect done frames=" + Num(state.CollectedFrames));
     }
-    if (this->SourceMode == SOURCE_INITIAL_BLOB)
+  }
+
+  if (!state.StateValid)
+  {
+    // A topology rebuild wipes the carried state; RequestUpdateExtent planned
+    // before that happened, so force the reset here.
+    state.PlanReset = true;
+  }
+
+  const double      start = this->OutputStartTime(inputInfo);
+  const std::size_t budgetBytes =
+    static_cast<std::size_t>(std::max(0.0, this->CacheBudgetMB) * 1024.0 * 1024.0);
+
+  // A parameter change invalidates both the carried state and every cached frame.
+  // GetMTime() is deliberately not used here: ParaView re-runs the pipeline on every
+  // time change and bumps it for reasons unrelated to the parameters, which would
+  // clear the cache and restart the integration on every frame.
+  {
+    const unsigned long long signature = this->ParameterSignature();
+    if (state.StateSignature != signature)
     {
-      for (int cell : state.SourceCells)
+      field.ClearCache();
+      state.StateSignature = signature;
+      state.PlanReset       = true;
+      if (state.Run)
       {
-        state.Concentration[static_cast<size_t>(cell)] = 1.0;
+        state.Run->Write("cache clear reason=parameters");
       }
     }
   }
 
-  if (state.PlanAdvance)
+  bool willAdvance   = false;
+  // Reset per execute: an execute that only serves a cached frame computes nothing,
+  // and Advance sets this again when it does run.
+  state.LastBackend  = "CPU";
+  state.CacheServing = 0;
+  vtkIdType crossed  = 0;
+  const typename Internals::Field<Real>::Cached* servedFrame = nullptr;
+  if (const auto* hit = field.FindExact(state.PlanTo))
   {
-    if (!this->Advance(state.StateTime, state.PlanTo))
+    // Revisiting a frame that is still cached: no integration at all.
+    field.Concentration = hit->Concentration;
+    state.StateTime     = hit->Time;
+    state.StateValid    = true;
+    state.CacheServing  = 1;
+    servedFrame         = hit;
+    if (state.Run)
+    {
+      state.Run->Write("cache hit at=" + Num(state.PlanTo));
+    }
+  }
+  else
+  {
+    if (state.PlanReset)
+    {
+      // Start from the latest cached frame that is still earlier, which is the
+      // shortest forward run available; otherwise restart from the initial state.
+      const auto* base = field.FindAtOrBelow(state.PlanTo);
+      if (base && base->Time > start + TimeTolerance(start, base->Time))
+      {
+        field.Concentration = base->Concentration;
+        state.StateTime     = base->Time;
+        state.StateValid    = true;
+        state.CacheServing  = 2;
+        if (state.Run)
+        {
+          state.Run->Write("cache restore at=" + Num(base->Time) + " target=" + Num(state.PlanTo));
+        }
+      }
+      else
+      {
+        if (!this->BuildSourceRegion(input))
+        {
+          return finish(0);
+        }
+        field.Concentration.assign(static_cast<size_t>(state.NumCells), Real(0));
+        state.StateTime  = start;
+        state.StateValid = true;
+        state.StateMTime = this->GetMTime();
+        if (state.Run)
+        {
+          state.Run->Write("state reset at=" + Num(start));
+        }
+        if (this->SourceMode == SOURCE_INITIAL_BLOB)
+        {
+          for (int cell : state.SourceCells)
+          {
+            field.Concentration[static_cast<size_t>(cell)] = 1.0;
+          }
+        }
+        // Keep the initial state as well. It is the cheapest frame there is (one
+        // copy, no integration), and without it the very first frame is the one
+        // time step that can never be served from the cache.
+        if (!field.FindExact(start))
+        {
+          std::vector<Real> initialPoints;
+          const bool        wantInitialPoints = this->PointDyeArray != 0 && state.NumCells > 0;
+          if (wantInitialPoints)
+          {
+            this->template ComputePointValues<Real>(input, field.Concentration, initialPoints);
+          }
+          field.StoreFrame(start, field.Concentration, budgetBytes,
+            wantInitialPoints ? &initialPoints : nullptr);
+          if (state.Run)
+          {
+            state.Run->Write("cache store at=" + Num(start) + " frames=" +
+              Num(field.Cache.size()) +
+              " mb=" + Num(static_cast<double>(field.CacheBytes) / (1024.0 * 1024.0)) +
+              " initial=1");
+          }
+        }
+      }
+    }
+
+    willAdvance = state.StateValid &&
+      state.PlanTo > state.StateTime + TimeTolerance(state.PlanTo, state.StateTime);
+  }
+
+  if (willAdvance && !timeVarying)
+  {
+    std::vector<Real> velocity;
+    if (!this->ExtractCellVelocity(input, velocity))
+    {
+      return finish(0);
+    }
+    if (field.Frames.size() == 1 && field.Frames.front().CellVelocity == velocity)
+    {
+      // Same velocity as the cached flux was built from: keep both, so the whole
+      // per-substep flux and Courant pass is skipped for the rest of the run.
+      field.Frames.front().Time = state.StateTime;
+    }
+    else
+    {
+      typename Internals::Field<Real>::Frame frame;
+      frame.Time         = state.StateTime;
+      frame.CellVelocity = std::move(velocity);
+      field.Frames.clear();
+      field.Frames.push_back(std::move(frame));
+      ++state.FramesEpoch;
+      field.FluxValid = false;
+    }
+  }
+
+  if (willAdvance)
+  {
+    // Snapshot the output frames the integration passes through, not only the one it
+    // stops on: jumping straight to frame 10 then scrubbing back over 1..9 would
+    // otherwise integrate again for every one of them.
+    state.StoreBudgetBytes = budgetBytes;
+    this->CollectStoreTimes(inputInfo, timeVarying, state.StateTime, state.PlanTo);
+    const bool advanced = this->template Advance<Real>(input, state.StateTime, state.PlanTo);
+    crossed             = static_cast<vtkIdType>(state.StoreNext);
+    state.StoreTimes.clear();
+    state.StoreNext = 0;
+    if (!advanced)
     {
       return finish(0);
     }
     state.StateTime = state.PlanTo;
+  }
+
+  // The point-data copy belongs to the frame: it is derived from the cell field, and
+  // rebuilding it on every execute is a full cell -> vertex pass over the mesh -- the
+  // one thing a cache hit could not avoid. Take the stored copy when the frame we are
+  // serving has one, otherwise compute it (and the stored frame gains it on the next
+  // advance).
+  std::vector<Real> pointValues;
+  const bool        wantPoints = this->PointDyeArray != 0 && state.NumCells > 0;
+  if (wantPoints)
+  {
+    const auto pointCount = static_cast<std::size_t>(input->GetNumberOfPoints());
+    if (servedFrame && servedFrame->PointConcentration.size() == pointCount)
+    {
+      pointValues = servedFrame->PointConcentration;
+    }
+    else
+    {
+      this->template ComputePointValues<Real>(input, field.Concentration, pointValues);
+    }
+  }
+
+  if (willAdvance)
+  {
+    field.StoreFrame(
+      state.PlanTo, field.Concentration, budgetBytes, wantPoints ? &pointValues : nullptr);
+    if (state.Run)
+    {
+      state.Run->Write("cache store at=" + Num(state.PlanTo) +
+        " frames=" + Num(field.Cache.size()) +
+        " mb=" + Num(static_cast<double>(field.CacheBytes) / (1024.0 * 1024.0)) +
+        " crossed=" + Num(crossed));
+    }
   }
 
   // Emit the mesh unchanged, plus the dye as a cell array.
@@ -590,21 +1399,74 @@ int vtkSHYXDyeTransport::RequestData(
   output->GetCellData()->ShallowCopy(input->GetCellData());
   output->GetFieldData()->Initialize();
 
-  vtkNew<vtkDoubleArray> dye;
+  vtkNew<vtkAOSDataArrayTemplate<Real>> dye;
   dye->SetName(this->DyeArrayName);
   dye->SetNumberOfComponents(1);
   dye->SetNumberOfTuples(state.NumCells);
   if (state.NumCells > 0)
   {
-    std::copy(state.Concentration.begin(), state.Concentration.end(), dye->GetPointer(0));
+    std::copy(field.Concentration.begin(), field.Concentration.end(), dye->GetPointer(0));
   }
   output->GetCellData()->AddArray(dye);
   output->GetCellData()->SetActiveScalars(this->DyeArrayName);
 
+  // Optional point-data copy: the solve stays cell centred, this is an average onto
+  // the vertices so contours and volume rendering interpolate smoothly. Averaging is
+  // a convex combination, so the result stays inside the cell range.
+  if (wantPoints)
+  {
+    const vtkIdType pointCount = input->GetNumberOfPoints();
+    vtkNew<vtkAOSDataArrayTemplate<Real>> pointDye;
+    pointDye->SetName((std::string(this->DyeArrayName) + "Point").c_str());
+    pointDye->SetNumberOfComponents(1);
+    pointDye->SetNumberOfTuples(pointCount);
+    if (static_cast<std::size_t>(pointCount) == pointValues.size())
+    {
+      std::copy(pointValues.begin(), pointValues.end(), pointDye->GetPointer(0));
+    }
+    output->GetPointData()->AddArray(pointDye);
+  }
+
   output->GetInformation()->Set(vtkDataObject::DATA_TIME_STEP(), state.PlanTo);
-  this->ReportDiagnostics(output, state.PlanTo);
+  this->template ReportDiagnostics<Real>(output, state.PlanTo);
   this->UpdateProgress(1.0);
   return finish(1);
+}
+
+//------------------------------------------------------------------------------
+void vtkSHYXDyeTransport::GetCachedFrameTimes(std::vector<double>& times) const
+{
+  times.clear();
+  // Only the instance selected by Precision is ever allocated.
+  if (this->Precision == PRECISION_FLOAT32)
+  {
+    for (const auto& frame : this->Internal->Float.Cache)
+    {
+      times.push_back(frame.Time);
+    }
+  }
+  else
+  {
+    for (const auto& frame : this->Internal->Double.Cache)
+    {
+      times.push_back(frame.Time);
+    }
+  }
+  std::sort(times.begin(), times.end());
+}
+
+//------------------------------------------------------------------------------
+double vtkSHYXDyeTransport::GetCflLimitStep() const
+{
+  // The exact minimum over the whole mesh, computed on the last flux build; 0 until a
+  // flux exists, which the domain treats as "no reference yet".
+  return this->Internal->CflLimit;
+}
+
+//------------------------------------------------------------------------------
+int vtkSHYXDyeTransport::GetCacheStatus() const
+{
+  return this->Internal->CacheServing;
 }
 
 //------------------------------------------------------------------------------
@@ -612,21 +1474,15 @@ bool vtkSHYXDyeTransport::BuildTopology(vtkUnstructuredGrid* input)
 {
   Internals& state = *this->Internal;
 
-  unsigned long signature =
-    input->GetPoints() ? static_cast<unsigned long>(input->GetPoints()->GetMTime()) : 0ul;
-  signature = signature * 1315423911ul +
-    (input->GetCells() ? static_cast<unsigned long>(input->GetCells()->GetMTime()) : 0ul);
-  signature = signature * 1315423911ul +
-    (input->GetCellTypesArray() ? static_cast<unsigned long>(input->GetCellTypesArray()->GetMTime())
-                                : 0ul);
-  signature = signature * 1315423911ul + static_cast<unsigned long>(input->GetNumberOfCells());
+  const unsigned long long signature = ContentSignature(input);
   if (state.Collecting && state.TopologyValid && state.TopologySignature != signature)
   {
     vtkErrorMacro("The input geometry changed between time steps; time-varying dye transport "
                   "requires a fixed mesh.");
     return false;
   }
-  if (state.TopologyValid && state.TopologySignature == signature)
+  const bool sameGeometry = state.TopologyValid && state.TopologySignature == signature;
+  if (sameGeometry && state.TopologyPrecision == this->Precision)
   {
     if (state.Run)
     {
@@ -635,17 +1491,68 @@ bool vtkSHYXDyeTransport::BuildTopology(vtkUnstructuredGrid* input)
     }
     return true;
   }
+  if (sameGeometry)
+  {
+    // Same mesh, different precision: the geometry stands, only the scalar payload
+    // has to move to the other field instance.
+    if (this->Precision == PRECISION_FLOAT32)
+    {
+      state.Float.Allocate(state.NumCells, state.Faces.size(),
+      static_cast<std::size_t>(state.CellFaceOffset.back()));
+      state.Double = Internals::Field<double>();
+    }
+    else
+    {
+      state.Double.Allocate(state.NumCells, state.Faces.size(),
+      static_cast<std::size_t>(state.CellFaceOffset.back()));
+      state.Float = Internals::Field<float>();
+    }
+    state.TopologyPrecision = this->Precision;
+    state.StateValid        = false;
+    // The device buffers are typed by precision, and the carried state restarts.
+    if (state.Gpu)
+    {
+      state.Gpu->Release();
+    }
+    state.GpuFailed        = false;
+    state.GpuStateOnDevice = false;
+    state.GpuFluxEpoch     = 0;
+    state.GpuSourceEpoch   = 0;
+    if (state.Run)
+    {
+      state.Run->Write("precision switch reallocated field precision=" + Num(this->Precision));
+    }
+    return true;
+  }
 
   const auto buildStart = std::chrono::steady_clock::now();
   auto       beat       = buildStart;
 
   state.TopologyValid       = false;
+  state.CourantReported     = false;
+  state.CourantWarnedCell   = -1;
+  state.CourantWarnedRatio  = 0.0;
+  // A new mesh invalidates every device buffer; the backend only compares sizes, so
+  // it would happily keep the old topology for a mesh with the same cell count.
+  if (state.Gpu)
+  {
+    state.Gpu->Release();
+  }
+  state.GpuFailed        = false;
+  state.GpuStateOnDevice = false;
+  state.GpuFluxEpoch     = 0;
+  state.GpuSourceEpoch   = 0;
   state.NumCells            = input->GetNumberOfCells();
   const vtkIdType numCells  = state.NumCells;
   const vtkIdType numPoints = input->GetNumberOfPoints();
   if (state.Run)
   {
-    state.Run->Write("topology build start cells=" + Num(numCells) + " points=" + Num(numPoints));
+    // The three inputs to the signature are logged so a rebuild that should not
+    // happen can be attributed to whichever array is republished every execute.
+    state.Run->Write("topology build start cells=" + Num(numCells) + " points=" + Num(numPoints) +
+      " points_mtime=" + Num(static_cast<vtkIdType>(input->GetPoints()->GetMTime())) +
+      " cells_mtime=" + Num(static_cast<vtkIdType>(input->GetCells()->GetMTime())) +
+      " types_mtime=" + Num(static_cast<vtkIdType>(input->GetCellTypesArray()->GetMTime())));
   }
 
   std::vector<double> coordinates(static_cast<size_t>(3 * numPoints));
@@ -660,6 +1567,7 @@ bool vtkSHYXDyeTransport::BuildTopology(vtkUnstructuredGrid* input)
     vtkIdType     Cell;
     vtkIdType     Offset;
     int           Count;
+    int           MinVertex; // bucket key, see below
   };
   std::vector<Occurrence> occurrences;
   occurrences.reserve(static_cast<size_t>(4) * numCells);
@@ -683,38 +1591,41 @@ bool vtkSHYXDyeTransport::BuildTopology(vtkUnstructuredGrid* input)
     vtkWarningMacro(<< message);
   }
 
-  vtkNew<vtkGenericCell> cell;
-  for (vtkIdType cellId = 0; cellId < numCells; ++cellId)
+  // Face extraction dominates the build (one GetFace per face of every cell), so it
+  // runs in parallel above a threshold. Per-thread chunks are merged afterwards:
+  // that doubles the transient peak, which is why very large meshes stay serial.
+  struct Chunk
   {
-    if (state.Run && (cellId & 0x3FF) == 0)
+    std::vector<Occurrence> Occ;
+    std::vector<vtkIdType>  Ids;
+  };
+  std::atomic<int>       badKind(0); // 1 = not 3D, 2 = no faces, 3 = too many points
+  std::atomic<vtkIdType> badCell(-1);
+
+  auto appendCell = [&](vtkIdType cellId, vtkGenericCell* gc, Chunk& chunk)
+  {
+    if (badKind.load(std::memory_order_relaxed) != 0)
     {
-      const auto now = std::chrono::steady_clock::now();
-      if (now - beat > std::chrono::milliseconds(500))
-      {
-        beat = now;
-        state.Run->Write("topology build cells=" + Num(cellId) + "/" + Num(numCells) +
-          " elapsed_ms=" + Num(MillisecondsSince(buildStart)));
-      }
+      return;
     }
-    input->GetCell(cellId, cell);
-    if (cell->GetCellDimension() != 3)
+    if (gc->GetCellDimension() != 3)
     {
-      vtkErrorMacro("Cell " << cellId << " has type " << input->GetCellType(cellId)
-                            << ", which is not a 3D volume cell. A tetrahedral / hexahedral / "
-                               "polyhedral volume mesh is required.");
-      return false;
+      badKind.store(1);
+      badCell.store(cellId);
+      return;
     }
-    const int faceCount = cell->GetNumberOfFaces();
+    const int faceCount = gc->GetNumberOfFaces();
     if (faceCount <= 0)
     {
-      vtkErrorMacro("Cell " << cellId
-                            << " exposes no faces; the mesh cannot be used for a "
-                               "finite-volume update.");
-      return false;
+      badKind.store(2);
+      badCell.store(cellId);
+      return;
     }
+    vtkIdType buffer[MaxFacePoints];
+    vtkIdType hashed[MaxFacePoints];
     for (int faceId = 0; faceId < faceCount; ++faceId)
     {
-      vtkCell* face = cell->GetFace(faceId);
+      vtkCell* face = gc->GetFace(faceId);
       if (!face)
       {
         continue;
@@ -726,27 +1637,116 @@ bool vtkSHYXDyeTransport::BuildTopology(vtkUnstructuredGrid* input)
       }
       if (pointCount > MaxFacePoints)
       {
-        vtkErrorMacro("Cell " << cellId << " has a face with " << pointCount << " points; at most "
-                              << MaxFacePoints << " are supported.");
-        return false;
+        badKind.store(3);
+        badCell.store(cellId);
+        return;
       }
       for (int k = 0; k < pointCount; ++k)
       {
-        buffer[static_cast<size_t>(k)] = face->GetPointId(k);
+        buffer[k] = face->GetPointId(k);
       }
       // The winding order is what makes the polygon area vector meaningful, so it
-      // is stored as returned; the hash uses a sorted copy so that both cells
-      // sharing a face produce the same key.
-      std::copy(buffer.begin(), buffer.begin() + pointCount, hashed.begin());
-      std::sort(hashed.begin(), hashed.begin() + pointCount);
+      // is kept; the hash and the bucket key use a sorted copy so that both cells
+      // sharing a face agree.
+      std::copy(buffer, buffer + pointCount, hashed);
+      std::sort(hashed, hashed + pointCount);
       Occurrence occurrence;
-      occurrence.Hash   = HashIds(hashed.data(), pointCount);
-      occurrence.Cell   = cellId;
-      occurrence.Offset = static_cast<vtkIdType>(storedIds.size());
-      occurrence.Count  = pointCount;
-      occurrences.push_back(occurrence);
-      storedIds.insert(storedIds.end(), buffer.begin(), buffer.begin() + pointCount);
+      occurrence.Hash      = HashIds(hashed, pointCount);
+      occurrence.Cell      = cellId;
+      occurrence.Offset    = static_cast<vtkIdType>(chunk.Ids.size());
+      occurrence.Count     = pointCount;
+      occurrence.MinVertex = static_cast<int>(hashed[0]);
+      chunk.Occ.push_back(occurrence);
+      chunk.Ids.insert(chunk.Ids.end(), buffer, buffer + pointCount);
     }
+  };
+
+  constexpr vtkIdType ParallelExtractionLimit = 10000000;
+  const bool          parallelExtraction      = numCells <= ParallelExtractionLimit;
+  if (!parallelExtraction)
+  {
+    Chunk                  chunk;
+    vtkNew<vtkGenericCell> single;
+    chunk.Occ.reserve(static_cast<size_t>(numCells) * 4);
+    chunk.Ids.reserve(static_cast<size_t>(numCells) * 16);
+    for (vtkIdType cellId = 0; cellId < numCells; ++cellId)
+    {
+      if (state.Run && (cellId & 0x3FF) == 0)
+      {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - beat > std::chrono::milliseconds(500))
+        {
+          beat = now;
+          state.Run->Write("topology build cells=" + Num(cellId) + "/" + Num(numCells) +
+            " elapsed_ms=" + Num(MillisecondsSince(buildStart)));
+        }
+      }
+      input->GetCell(cellId, single);
+      appendCell(cellId, single, chunk);
+    }
+    occurrences = std::move(chunk.Occ);
+    storedIds   = std::move(chunk.Ids);
+  }
+  else
+  {
+    vtkSMPThreadLocal<Chunk>                chunks;
+    vtkSMPThreadLocalObject<vtkGenericCell> cellTLS;
+    vtkSMPTools::For(0, numCells,
+      [&](vtkIdType begin, vtkIdType end)
+      {
+        Chunk&          chunk = chunks.Local();
+        vtkGenericCell* gc    = cellTLS.Local();
+        chunk.Occ.reserve(static_cast<size_t>(end - begin) * 3);
+        chunk.Ids.reserve(static_cast<size_t>(end - begin) * 12);
+        for (vtkIdType cellId = begin; cellId < end; ++cellId)
+        {
+          input->GetCell(cellId, gc);
+          appendCell(cellId, gc, chunk);
+        }
+      });
+
+    size_t totalOcc = 0;
+    size_t totalIds = 0;
+    for (auto it = chunks.begin(); it != chunks.end(); ++it)
+    {
+      totalOcc += it->Occ.size();
+      totalIds += it->Ids.size();
+    }
+    occurrences.reserve(totalOcc);
+    storedIds.reserve(totalIds);
+    for (auto it = chunks.begin(); it != chunks.end(); ++it)
+    {
+      const vtkIdType base = static_cast<vtkIdType>(storedIds.size());
+      for (Occurrence occurrence : it->Occ)
+      {
+        occurrence.Offset += base;
+        occurrences.push_back(occurrence);
+      }
+      storedIds.insert(storedIds.end(), it->Ids.begin(), it->Ids.end());
+    }
+  }
+
+  if (badKind.load() != 0)
+  {
+    const vtkIdType cellId = badCell.load();
+    switch (badKind.load())
+    {
+      case 1:
+        vtkErrorMacro("Cell " << cellId << " has type " << input->GetCellType(cellId)
+                              << ", which is not a 3D volume cell. A tetrahedral / hexahedral / "
+                                 "polyhedral volume mesh is required.");
+        break;
+      case 2:
+        vtkErrorMacro("Cell " << cellId
+                              << " exposes no faces; the mesh cannot be used for a "
+                                 "finite-volume update.");
+        break;
+      default:
+        vtkErrorMacro("Cell " << cellId << " has a face with more than " << MaxFacePoints
+                              << " points, which is not supported.");
+        break;
+    }
+    return false;
   }
 
   const size_t occurrenceCount = occurrences.size();
@@ -766,30 +1766,70 @@ bool vtkSHYXDyeTransport::BuildTopology(vtkUnstructuredGrid* input)
   // run holds one face (two occurrences) plus, rarely, 64-bit collisions. The
   // occurrences are sorted in place: an index permutation would double the peak
   // memory, and this array is the largest thing in the build.
+  // Runs on the same hot path as the grouping walk, so it must not allocate. The two
+  // cells that share a face list its vertices from a different starting vertex and in
+  // opposite winding, so the ids have to be compared as a multiset. A 16-entry stack
+  // bitmap does that without the two copies and the two sorts this used to run per
+  // comparison -- on a 6M-cell mesh those sorts were about a third of the whole build.
   auto sameFace = [&](const Occurrence& a, const Occurrence& b)
   {
     if (a.Count != b.Count)
     {
       return false;
     }
-    std::vector<vtkIdType> firstSet(
-      storedIds.begin() + a.Offset, storedIds.begin() + a.Offset + a.Count);
-    std::vector<vtkIdType> secondSet(
-      storedIds.begin() + b.Offset, storedIds.begin() + b.Offset + b.Count);
-    std::sort(firstSet.begin(), firstSet.end());
-    std::sort(secondSet.begin(), secondSet.end());
-    return firstSet == secondSet;
+    const vtkIdType* left  = storedIds.data() + a.Offset;
+    const vtkIdType* right = storedIds.data() + b.Offset;
+    bool             matched[MaxFacePoints] = {};
+    for (int i = 0; i < a.Count; ++i)
+    {
+      bool found = false;
+      for (int j = 0; j < a.Count; ++j)
+      {
+        if (!matched[j] && right[j] == left[i])
+        {
+          matched[j] = true;
+          found      = true;
+          break;
+        }
+      }
+      if (!found)
+      {
+        return false;
+      }
+    }
+    return true;
   };
   const auto sortStart = std::chrono::steady_clock::now();
   if (state.Run)
   {
-    state.Run->Write("face sort start occurrences=" + Num(occurrenceCount));
+    state.Run->Write(
+      "face bucket start occurrences=" + Num(occurrenceCount) + " vertices=" + Num(numPoints));
   }
-  std::sort(occurrences.begin(), occurrences.end(),
-    [](const Occurrence& left, const Occurrence& right) { return left.Hash < right.Hash; });
+  // Bucket by the smallest vertex id: both occurrences of a shared face carry the
+  // same one, so a face can only be found inside a single bucket, and a bucket holds
+  // just the handful of faces around one vertex. This replaces a global sort over
+  // every occurrence, which dominated the build on large meshes.
+  std::vector<int> bucketOffset(static_cast<size_t>(numPoints) + 1, 0);
+  for (const Occurrence& occurrence : occurrences)
+  {
+    ++bucketOffset[static_cast<size_t>(occurrence.MinVertex) + 1];
+  }
+  for (size_t i = 1; i < bucketOffset.size(); ++i)
+  {
+    bucketOffset[i] += bucketOffset[i - 1];
+  }
+  std::vector<int> order(occurrenceCount);
+  {
+    std::vector<int> cursor(bucketOffset.begin(), bucketOffset.end() - 1);
+    for (size_t i = 0; i < occurrenceCount; ++i)
+    {
+      order[static_cast<size_t>(cursor[static_cast<size_t>(occurrences[i].MinVertex)]++)] =
+        static_cast<int>(i);
+    }
+  }
   if (state.Run)
   {
-    state.Run->Timing("face sort", MillisecondsSince(sortStart));
+    state.Run->Timing("face bucket", MillisecondsSince(sortStart));
   }
 
   state.CellCenter.assign(static_cast<size_t>(3 * numCells), 0.0);
@@ -823,25 +1863,51 @@ bool vtkSHYXDyeTransport::BuildTopology(vtkUnstructuredGrid* input)
   }
 
   const auto groupStart = std::chrono::steady_clock::now();
-  size_t     runStart   = 0;
-  while (runStart < occurrenceCount)
+  const auto occ        = [&](size_t position) -> const Occurrence&
+  { return occurrences[static_cast<size_t>(order[position])]; };
+  // Vertex to incident cell, in CSR form. Every cell touching a vertex appears in that
+  // vertex's bucket, so this is collected for free by the walk below and lets the
+  // point-data average gather instead of scatter -- a scatter cannot be parallelised
+  // without atomics, and it is the most expensive thing a cache hit still does. Written
+  // in vertex order by this serial loop, so the layout is independent of how the
+  // extraction above was scheduled.
+  state.PointCellOffset.assign(static_cast<size_t>(numPoints) + 1, 0);
+  state.PointCells.clear();
+  std::vector<int> incidentCells;
+  for (vtkIdType vertex = 0; vertex < numPoints; ++vertex)
   {
-    size_t runEnd = runStart + 1;
-    while (runEnd < occurrenceCount && occurrences[runEnd].Hash == occurrences[runStart].Hash)
+    state.PointCellOffset[static_cast<size_t>(vertex)] =
+      static_cast<vtkIdType>(state.PointCells.size());
+    incidentCells.clear();
+    const size_t runStart = static_cast<size_t>(bucketOffset[static_cast<size_t>(vertex)]);
+    const size_t runEnd   = static_cast<size_t>(bucketOffset[static_cast<size_t>(vertex) + 1]);
+    if (runEnd > runStart)
     {
-      ++runEnd;
+      std::sort(order.begin() + runStart, order.begin() + runEnd,
+        [&](int left, int right)
+        {
+          return occurrences[static_cast<size_t>(left)].Hash <
+            occurrences[static_cast<size_t>(right)].Hash;
+        });
     }
 
     size_t index = runStart;
     while (index < runEnd)
     {
       size_t end = index + 1;
-      while (end < runEnd && sameFace(occurrences[index], occurrences[end]))
+      while (end < runEnd && sameFace(occ(index), occ(end)))
       {
         ++end;
       }
-      const Occurrence& first  = occurrences[index];
+      const Occurrence& first  = occ(index);
       const size_t      shared = end - index;
+      // Collected before the degenerate-face shortcut below: a cell still touches this
+      // vertex through a zero-area face, and dropping it would change the average.
+      incidentCells.push_back(static_cast<int>(first.Cell));
+      if (shared == 2)
+      {
+        incidentCells.push_back(static_cast<int>(occ(index + 1).Cell));
+      }
       if (shared > 2)
       {
         vtkErrorMacro("A face is shared by " << shared
@@ -888,8 +1954,14 @@ bool vtkSHYXDyeTransport::BuildTopology(vtkUnstructuredGrid* input)
         continue;
       }
 
-      const vtkIdType owner     = first.Cell;
-      const vtkIdType neighbour = shared == 2 ? occurrences[index + 1].Cell : -1;
+      // Canonical owner = smaller cell id, so the record does not depend on which
+      // occurrence the parallel extraction happened to append first.
+      vtkIdType owner     = first.Cell;
+      vtkIdType neighbour = shared == 2 ? occ(index + 1).Cell : -1;
+      if (neighbour >= 0 && neighbour < owner)
+      {
+        std::swap(owner, neighbour);
+      }
       if (neighbour == owner)
       {
         vtkErrorMacro("Cell " << owner << " contains the same face twice.");
@@ -935,8 +2007,19 @@ bool vtkSHYXDyeTransport::BuildTopology(vtkUnstructuredGrid* input)
 
       index = end;
     }
-    runStart = runEnd;
+
+    // Sorted, so the point average sums its incident cells in one fixed order however
+    // many threads the extraction used.
+    if (!incidentCells.empty())
+    {
+      std::sort(incidentCells.begin(), incidentCells.end());
+      incidentCells.erase(std::unique(incidentCells.begin(), incidentCells.end()),
+        incidentCells.end());
+      state.PointCells.insert(state.PointCells.end(), incidentCells.begin(), incidentCells.end());
+    }
   }
+  state.PointCellOffset[static_cast<size_t>(numPoints)] =
+    static_cast<vtkIdType>(state.PointCells.size());
 
   // The id scratch is dead once the faces are grouped; release it before the
   // volume pass so the two peaks do not overlap.
@@ -977,8 +2060,10 @@ bool vtkSHYXDyeTransport::BuildTopology(vtkUnstructuredGrid* input)
     state.CellFaceOffset[static_cast<size_t>(cellId) + 1] +=
       state.CellFaceOffset[static_cast<size_t>(cellId)];
   }
-  state.CellFaces.assign(
-    static_cast<size_t>(state.CellFaceOffset[static_cast<size_t>(numCells)]), 0);
+  const std::size_t csrEntries =
+    static_cast<std::size_t>(state.CellFaceOffset[static_cast<std::size_t>(numCells)]);
+  state.CellFaces.assign(csrEntries, 0);
+  state.CellFaceNeighbour.assign(csrEntries, -1);
   std::vector<vtkIdType> cursor(state.CellFaceOffset.begin(), state.CellFaceOffset.end() - 1);
   for (size_t faceId = 0; faceId < state.Faces.size(); ++faceId)
   {
@@ -987,20 +2072,31 @@ bool vtkSHYXDyeTransport::BuildTopology(vtkUnstructuredGrid* input)
       const vtkIdType cellId = state.Faces[faceId].Cell[side];
       if (cellId >= 0)
       {
-        state.CellFaces[static_cast<size_t>(cursor[static_cast<size_t>(cellId)]++)] =
-          static_cast<int>(faceId);
+        const vtkIdType slot = cursor[static_cast<size_t>(cellId)]++;
+        // Direction packed into the id: the passes that build the flux decide which
+        // side of the face this cell is on without touching the 56-byte face record.
+        state.CellFaces[static_cast<size_t>(slot)] = EncodeCellFace(faceId, side == 0);
+        state.CellFaceNeighbour[static_cast<size_t>(slot)] =
+          static_cast<int>(state.Faces[faceId].Cell[side == 0 ? 1 : 0]);
       }
     }
   }
 
-  const size_t faceCount = state.Faces.size();
-  state.Flux.assign(faceCount, 0.0);
-  state.OutFlux.assign(static_cast<size_t>(numCells), 0.0);
-  state.SumFlux.assign(static_cast<size_t>(numCells), 0.0);
-  state.SumAbsFlux.assign(static_cast<size_t>(numCells), 0.0);
-  state.Rhs.assign(static_cast<size_t>(numCells), 0.0);
-  state.Concentration.assign(static_cast<size_t>(numCells), 0.0);
-  state.StateValid = false;
+  // Allocate only the field matching the current precision; the other one is
+  // released so a precision switch cannot leave a stale copy behind.
+  const std::size_t faceCount = state.Faces.size();
+  if (this->Precision == PRECISION_FLOAT32)
+  {
+    state.Float.Allocate(numCells, faceCount, csrEntries);
+    state.Double = Internals::Field<double>();
+  }
+  else
+  {
+    state.Double.Allocate(numCells, faceCount, csrEntries);
+    state.Float = Internals::Field<float>();
+  }
+  state.TopologyPrecision = this->Precision;
+  state.StateValid        = false;
 
   if (state.Run)
   {
@@ -1020,43 +2116,146 @@ bool vtkSHYXDyeTransport::BuildTopology(vtkUnstructuredGrid* input)
 }
 
 //------------------------------------------------------------------------------
-bool vtkSHYXDyeTransport::ExtractCellVelocity(
-  vtkUnstructuredGrid* input, std::vector<double>& velocity)
+vtkSHYXDyeTransport::VelocitySource vtkSHYXDyeTransport::ResolveVelocityArray(
+  vtkUnstructuredGrid* input)
 {
-  const vtkIdType numCells = this->Internal->NumCells;
-  velocity.assign(static_cast<size_t>(3 * numCells), 0.0);
+  VelocitySource source;
 
-  vtkDataArray* array        = nullptr;
-  bool          cellCentered = true;
   if (this->VelocityArrayName && this->VelocityArrayName[0] != '\0')
   {
-    array = input->GetCellData()->GetArray(this->VelocityArrayName);
-    if (!array)
+    // A name the input still carries always wins: that is the user saying which field is
+    // the velocity field.
+    source.Array = input->GetCellData()->GetArray(this->VelocityArrayName);
+    if (!source.Array)
     {
-      array        = input->GetPointData()->GetArray(this->VelocityArrayName);
-      cellCentered = false;
+      if (vtkDataArray* point = input->GetPointData()->GetArray(this->VelocityArrayName))
+      {
+        source.Array        = point;
+        source.CellCentered = false;
+      }
     }
-    if (!array)
+    if (!source.Array)
     {
-      vtkErrorMacro(
-        "Velocity array '" << this->VelocityArrayName << "' was not found on the input.");
-      return false;
+      // The name outlived the input it was chosen for -- opening another case leaves the
+      // property alone. Guess below instead of failing the update on a stale name.
+      source.NameMissing = true;
+      source.Guessed     = true;
     }
   }
   else
   {
-    array = input->GetCellData()->GetVectors();
-    if (!array)
+    source.Guessed = true;
+  }
+
+  if (!source.Array)
+  {
+    // Active vectors, cell data first: what a reader marks, and what this filter used
+    // before it had a fallback at all.
+    vtkDataArray* vectors = input->GetCellData()->GetVectors();
+    if (vectors && vectors->GetNumberOfComponents() == 3)
     {
-      array        = input->GetPointData()->GetVectors();
-      cellCentered = false;
+      source.Array = vectors;
     }
-    if (!array)
+    else if ((vectors = input->GetPointData()->GetVectors()) &&
+      vectors->GetNumberOfComponents() == 3)
     {
-      vtkErrorMacro("The input has no active vectors. Set VelocityArrayName to a 3-component "
-                    "velocity array (cell or point data).");
-      return false;
+      source.Array        = vectors;
+      source.CellCentered = false;
     }
+  }
+
+  if (!source.Array)
+  {
+    // A name that reads like a velocity beats locality; locality only breaks the tie
+    // between equally good names, so a cell array called `vorticity` cannot shadow a
+    // point array called `velocity`.
+    if (vtkDataArray* pick = FindNamedVelocity(input->GetCellData()))
+    {
+      source.Array = pick;
+    }
+    else if (vtkDataArray* pick = FindNamedVelocity(input->GetPointData()))
+    {
+      source.Array        = pick;
+      source.CellCentered = false;
+    }
+  }
+
+  if (!source.Array)
+  {
+    // Nothing left but position. One candidate is the velocity by elimination; several
+    // make it a bet, which the resolved-array report below says out loud.
+    if (vtkDataArray* pick = FindTripleArray(input->GetCellData()))
+    {
+      source.Array = pick;
+    }
+    else if (vtkDataArray* pick = FindTripleArray(input->GetPointData()))
+    {
+      source.Array        = pick;
+      source.CellCentered = false;
+    }
+  }
+
+  // Record the choice. A guessed array is the usual reason the dye travels the wrong way,
+  // and nothing else on the output says which array ran: this feeds the field-data report,
+  // warns once per distinct stale name and logs one line per change of resolution.
+  this->Internal->LastVelocityArray     = source.Array && source.Array->GetName()
+      ? source.Array->GetName()
+      : "";
+  this->Internal->LastVelocityArrayAuto = source.Guessed ? 1 : 0;
+  const char* origin = source.NameMissing ? "auto-stale" : (source.Guessed ? "auto" : "name");
+
+  if (source.NameMissing && source.Array &&
+    this->Internal->VelocityNameWarned != this->VelocityArrayName)
+  {
+    // Once per distinct stale name: a long run would otherwise repeat it on every executed
+    // frame, and the log line below records the resolution everywhere else. An input with
+    // nothing to fall back on is not warned here -- reading the velocity then fails
+    // outright, which is the clearer message.
+    this->Internal->VelocityNameWarned = this->VelocityArrayName;
+    vtkWarningMacro("The input has no array named '" << this->VelocityArrayName << "'; the "
+                    << "velocity is read from '" << this->Internal->LastVelocityArray << "' ("
+                    << (source.CellCentered ? "cell" : "point")
+                    << " data) instead. Set Velocity Array to pin a different one.");
+  }
+
+  if (this->Internal->Run)
+  {
+    std::string resolution = this->Internal->LastVelocityArray;
+    resolution += source.CellCentered ? "|cell|" : "|point|";
+    resolution += origin;
+    if (this->Internal->VelocityResolutionLogged != resolution)
+    {
+      this->Internal->VelocityResolutionLogged = resolution;
+      this->Internal->Run->Write("velocity array=" +
+        (this->Internal->LastVelocityArray.empty()
+            ? std::string("none")
+            : "\"" + this->Internal->LastVelocityArray + "\"") +
+        " field=" +
+        (this->Internal->LastVelocityArray.empty() ? "none"
+                                                   : (source.CellCentered ? "cell" : "point")) +
+        " source=" + origin);
+    }
+  }
+  return source;
+}
+
+//------------------------------------------------------------------------------
+template <typename Real>
+bool vtkSHYXDyeTransport::ExtractCellVelocity(
+  vtkUnstructuredGrid* input, std::vector<Real>& velocity)
+{
+  const vtkIdType numCells = this->Internal->NumCells;
+  velocity.assign(static_cast<size_t>(3 * numCells), 0.0);
+
+  const VelocitySource source       = this->ResolveVelocityArray(input);
+  vtkDataArray* const  array        = source.Array;
+  const bool           cellCentered = source.CellCentered;
+  if (!array)
+  {
+    vtkErrorMacro("The input carries no 3-component array to use as the velocity. Add one "
+                  "(U, Velocity, ...) or set VelocityArrayName to a 3-component array "
+                  "(cell or point data).");
+    return false;
   }
 
   if (array->GetNumberOfComponents() != 3)
@@ -1066,9 +2265,6 @@ bool vtkSHYXDyeTransport::ExtractCellVelocity(
                                      << " components; exactly 3 are required.");
     return false;
   }
-
-  // Mesh length units per second: keeps the finite-volume update unit free.
-  const double unit = this->MeshLengthUnit;
 
   if (cellCentered)
   {
@@ -1091,9 +2287,9 @@ bool vtkSHYXDyeTransport::ExtractCellVelocity(
           {
             invalid.store(cellId, std::memory_order_relaxed);
           }
-          velocity[static_cast<size_t>(3 * cellId)]     = value[0] / unit;
-          velocity[static_cast<size_t>(3 * cellId) + 1] = value[1] / unit;
-          velocity[static_cast<size_t>(3 * cellId) + 2] = value[2] / unit;
+          velocity[static_cast<size_t>(3 * cellId)]     = value[0];
+          velocity[static_cast<size_t>(3 * cellId) + 1] = value[1];
+          velocity[static_cast<size_t>(3 * cellId) + 2] = value[2];
         }
       });
     if (invalid.load() >= 0)
@@ -1146,8 +2342,7 @@ bool vtkSHYXDyeTransport::ExtractCellVelocity(
           {
             invalid.store(cellId, std::memory_order_relaxed);
           }
-          velocity[static_cast<size_t>(3 * cellId) + static_cast<size_t>(component)] =
-            averaged / unit;
+          velocity[static_cast<size_t>(3 * cellId) + static_cast<size_t>(component)] = averaged;
         }
       }
     });
@@ -1164,7 +2359,8 @@ bool vtkSHYXDyeTransport::BuildSourceRegion(vtkUnstructuredGrid*)
 {
   Internals& state = *this->Internal;
   state.SourceCells.clear();
-  state.SourceVolumePhysical = 0.0;
+  state.SourceVolume = 0.0;
+  ++state.SourceEpoch;
 
   const double radiusSquared = this->SourceRadius * this->SourceRadius;
   double       volume        = 0.0;
@@ -1185,25 +2381,26 @@ bool vtkSHYXDyeTransport::BuildSourceRegion(vtkUnstructuredGrid*)
     vtkErrorMacro("The source sphere at (" << this->SourceCenter[0] << ", " << this->SourceCenter[1]
                                            << ", " << this->SourceCenter[2] << ") with radius "
                                            << this->SourceRadius
-                                           << " contains no cell centre. Check SourceCenter, "
-                                              "SourceRadius and MeshLengthUnit.");
+                                           << " contains no cell centre. Check SourceCenter and "
+                                              "SourceRadius.");
     return false;
   }
 
-  const double unit          = this->MeshLengthUnit;
-  state.SourceVolumePhysical = volume * unit * unit * unit;
+  state.SourceVolume = volume;
   if (state.Run)
   {
-    state.Run->Write("source cells=" + Num(state.SourceCells.size()) + " volume_m3=" +
-      Num(state.SourceVolumePhysical) + " mode=" + std::to_string(this->SourceMode));
+    state.Run->Write("source cells=" + Num(state.SourceCells.size()) + " volume=" +
+      Num(state.SourceVolume) + " mode=" + std::to_string(this->SourceMode));
   }
   return true;
 }
 
 //------------------------------------------------------------------------------
-bool vtkSHYXDyeTransport::SampleVelocity(double time, std::vector<double>& velocity) const
+template <typename Real>
+bool vtkSHYXDyeTransport::SampleVelocity(double time, std::vector<Real>& velocity)
 {
-  const std::vector<VelocityFrame>& frames = this->Internal->Frames;
+  auto& field  = Internals::Select<Real>::Get(*this->Internal);
+  auto& frames = field.Frames;
   if (frames.empty())
   {
     return false;
@@ -1230,11 +2427,11 @@ bool vtkSHYXDyeTransport::SampleVelocity(double time, std::vector<double>& veloc
     return true;
   }
 
-  const VelocityFrame& lower  = frames[upper - 1];
-  const VelocityFrame& higher = frames[upper];
-  const double         span   = higher.Time - lower.Time;
-  double               alpha  = span > 0.0 ? (time - lower.Time) / span : 0.0;
-  alpha                       = std::min(1.0, std::max(0.0, alpha));
+  const auto&  lower  = frames[upper - 1];
+  const auto&  higher = frames[upper];
+  const double span   = higher.Time - lower.Time;
+  double       alpha  = span > 0.0 ? (time - lower.Time) / span : 0.0;
+  alpha               = std::min(1.0, std::max(0.0, alpha));
 
   velocity.resize(lower.CellVelocity.size());
   const vtkIdType cells = static_cast<vtkIdType>(velocity.size() / 3);
@@ -1255,9 +2452,11 @@ bool vtkSHYXDyeTransport::SampleVelocity(double time, std::vector<double>& veloc
 }
 
 //------------------------------------------------------------------------------
-bool vtkSHYXDyeTransport::ComputeFlux(const std::vector<double>& velocity)
+template <typename Real>
+bool vtkSHYXDyeTransport::ComputeFlux(const std::vector<Real>& velocity)
 {
   Internals&      state     = *this->Internal;
+  auto&           field     = Internals::Select<Real>::Get(state);
   const vtkIdType faceCount = static_cast<vtkIdType>(state.Faces.size());
   const vtkIdType cellCount = state.NumCells;
 
@@ -1278,18 +2477,31 @@ bool vtkSHYXDyeTransport::ComputeFlux(const std::vector<double>& velocity)
             u[k] = 0.5 * (u[k] + velocity[3 * neighbour + static_cast<size_t>(k)]);
           }
         }
-        state.Flux[static_cast<size_t>(faceId)] =
+        field.Flux[static_cast<size_t>(faceId)] =
           u[0] * face.AreaVector[0] + u[1] * face.AreaVector[1] + u[2] * face.AreaVector[2];
       }
     });
 
   // Pass 2: each cell reads only its own faces, so the per-cell sums are race free
-  // and the divergence diagnostic reduces to a thread-local maximum.
-  vtkSMPThreadLocal<double> worstLocal(0.0);
+  // and the divergence diagnostic reduces to a thread-local maximum. The same pass
+  // flattens the flux onto the cell-to-face layout the advection loop reads, so the
+  // rebuild needs one walk over the entries instead of two: what an entry contributes
+  // is fully described by the face flux and the direction bit packed into the entry.
+  //
+  // The same pass records the smallest cell step together with the cell that owns
+  // it, and samples the step and the cell thickness over a fixed stride. The stride
+  // is derived from the cell count, not from the thread count, so the sampled set
+  // (and therefore the reported median) is the same number on every machine.
+  const vtkIdType sampleStride = std::max<vtkIdType>(1, cellCount / 8192);
+  if (field.CellFaceFlux.size() != state.CellFaces.size())
+  {
+    field.CellFaceFlux.assign(state.CellFaces.size(), Real(0));
+  }
+  vtkSMPThreadLocal<FluxReduction> reductionLocal;
   vtkSMPTools::For(0, cellCount,
     [&](vtkIdType begin, vtkIdType end)
     {
-      double& worst = worstLocal.Local();
+      FluxReduction& reduction = reductionLocal.Local();
       for (vtkIdType cellId = begin; cellId < end; ++cellId)
       {
         const size_t index   = static_cast<size_t>(cellId);
@@ -1298,10 +2510,10 @@ bool vtkSHYXDyeTransport::ComputeFlux(const std::vector<double>& velocity)
         double       sumAbs  = 0.0;
         for (vtkIdType k = state.CellFaceOffset[index]; k < state.CellFaceOffset[index + 1]; ++k)
         {
-          const int         faceId     = state.CellFaces[static_cast<size_t>(k)];
-          const FaceRecord& face       = state.Faces[static_cast<size_t>(faceId)];
-          const double      flux       = state.Flux[static_cast<size_t>(faceId)];
-          const double      signedFlux = face.Cell[0] == cellId ? flux : -flux;
+          const int    entry      = state.CellFaces[static_cast<size_t>(k)];
+          const double flux       = field.Flux[static_cast<size_t>(FaceOfCellFace(entry))];
+          const double signedFlux = OwnsCellFace(entry) ? flux : -flux;
+          field.CellFaceFlux[static_cast<size_t>(k)] = static_cast<Real>(signedFlux);
           if (signedFlux > 0.0)
           {
             outFlux += signedFlux;
@@ -1309,61 +2521,557 @@ bool vtkSHYXDyeTransport::ComputeFlux(const std::vector<double>& velocity)
           sum += signedFlux;
           sumAbs += std::abs(flux);
         }
-        state.OutFlux[index]    = outFlux;
-        state.SumFlux[index]    = sum;
-        state.SumAbsFlux[index] = sumAbs;
-        if (sumAbs > 0.0)
+        field.OutFlux[index] = static_cast<Real>(outFlux);
+        reduction.Add(cellId, state.CellVolume[index], outFlux, sum, sumAbs);
+        if (outFlux > 0.0 && cellId % sampleStride == 0)
         {
-          worst = std::max(worst, std::abs(sum) / sumAbs);
+          // V / sum|S| is a thickness: h/6 for a cube of edge h, t/2 for a sliver of
+          // thickness t. Comparing it with the same median says whether the limit is a
+          // thin cell or a fast one.
+          reduction.PushSample(state.CellVolume[index] / outFlux, this->CellThickness(cellId));
         }
       }
     });
 
-  double worst = 0.0;
-  for (auto it = worstLocal.begin(); it != worstLocal.end(); ++it)
+  FluxReduction reduction;
+  for (auto it = reductionLocal.begin(); it != reductionLocal.end(); ++it)
   {
-    worst = std::max(worst, *it);
+    reduction.Merge(*it);
   }
-  this->MaxDivergenceError = worst;
+  this->template FinishFluxBuild<Real>(reduction, &velocity, nullptr, 0.0);
   return true;
 }
 
 //------------------------------------------------------------------------------
-double vtkSHYXDyeTransport::CourantLimit() const
+double vtkSHYXDyeTransport::CellThickness(vtkIdType cellId) const
 {
-  const Internals&          state = *this->Internal;
-  vtkSMPThreadLocal<double> limitLocal(std::numeric_limits<double>::infinity());
-  vtkSMPTools::For(0, state.NumCells,
-    [&](vtkIdType begin, vtkIdType end)
-    {
-      double& limit = limitLocal.Local();
-      for (vtkIdType cellId = begin; cellId < end; ++cellId)
-      {
-        const size_t index = static_cast<size_t>(cellId);
-        const double out   = state.OutFlux[index];
-        if (out > 0.0)
-        {
-          limit = std::min(limit, state.CellVolume[index] / out);
-        }
-      }
-    });
-
-  double limit = std::numeric_limits<double>::infinity();
-  for (auto it = limitLocal.begin(); it != limitLocal.end(); ++it)
+  const Internals& state = *this->Internal;
+  const size_t     index = static_cast<size_t>(cellId);
+  double           area  = 0.0;
+  for (vtkIdType k = state.CellFaceOffset[index]; k < state.CellFaceOffset[index + 1]; ++k)
   {
-    limit = std::min(limit, *it);
+    const FaceRecord& face = state.Faces[static_cast<size_t>(
+      FaceOfCellFace(state.CellFaces[static_cast<size_t>(k)]))];
+    area += std::sqrt(face.AreaVector[0] * face.AreaVector[0] +
+      face.AreaVector[1] * face.AreaVector[1] + face.AreaVector[2] * face.AreaVector[2]);
   }
-  return limit * this->MaxCourant;
+  return area > 0.0 ? state.CellVolume[index] / area : 0.0;
 }
 
 //------------------------------------------------------------------------------
+void vtkSHYXDyeTransport::FluxReduction::Add(
+  vtkIdType cellId, double volume, double outFlux, double sum, double sumAbs)
+{
+  if (outFlux > 0.0)
+  {
+    const double candidate = volume / outFlux;
+    if (candidate < this->CourantStep)
+    {
+      this->CourantStep = candidate;
+      this->CourantCell = cellId;
+    }
+  }
+  if (sumAbs > 0.0)
+  {
+    // Net inflow: the update stops being a convex combination here, so this is where dye
+    // accumulates. Ranked by *relative* imbalance, not by absolute flux: what makes a
+    // cell a hot spot is sum_in / sum_out, and a cell with tiny fluxes can still amplify
+    // a thousandfold.
+    const double relative = std::abs(sum) / sumAbs;
+    this->Worst           = std::max(this->Worst, relative);
+    if (sum < 0.0)
+    {
+      this->ImbalancedCells += relative > 0.5 ? 1 : 0;
+      if (relative > this->SinkRelative)
+      {
+        this->SinkRelative = relative;
+        this->SinkCell     = cellId;
+        this->SinkSumAbs   = sumAbs;
+      }
+    }
+  }
+}
+
+//------------------------------------------------------------------------------
+void vtkSHYXDyeTransport::FluxReduction::Merge(const FluxReduction& other)
+{
+  this->Worst = std::max(this->Worst, other.Worst);
+  if (other.SinkRelative > this->SinkRelative)
+  {
+    this->SinkRelative = other.SinkRelative;
+    this->SinkCell     = other.SinkCell;
+    this->SinkSumAbs   = other.SinkSumAbs;
+  }
+  this->ImbalancedCells += other.ImbalancedCells;
+  if (other.CourantStep < this->CourantStep)
+  {
+    this->CourantStep = other.CourantStep;
+    this->CourantCell = other.CourantCell;
+  }
+  this->Steps.insert(this->Steps.end(), other.Steps.begin(), other.Steps.end());
+  this->Thicknesses.insert(
+    this->Thicknesses.end(), other.Thicknesses.begin(), other.Thicknesses.end());
+}
+
+//------------------------------------------------------------------------------
+template <typename Real>
+void vtkSHYXDyeTransport::FinishFluxBuild(const FluxReduction& reduction,
+  const std::vector<Real>* lower, const std::vector<Real>* upper, double alpha)
+{
+  Internals&      state     = *this->Internal;
+  auto&           field     = Internals::Select<Real>::Get(state);
+  const vtkIdType cellCount = state.NumCells;
+
+  this->MaxDivergenceError = reduction.Worst;
+  state.SinkCell           = reduction.SinkCell;
+  state.SinkRelative       = reduction.SinkRelative;
+  state.SinkNet            = 0.0;
+  state.SinkAmplification  = 0.0;
+  state.ImbalancedCells    = reduction.ImbalancedCells;
+  if (reduction.SinkCell >= 0)
+  {
+    // The absolute inflow and the amplification sum_in / sum_out say how fast dye piles
+    // up there. Both come from the reduction, so no per-cell array has to be kept alive
+    // for this one cell.
+    const double outFlux = field.OutFlux[static_cast<size_t>(reduction.SinkCell)];
+    state.SinkNet        = reduction.SinkRelative * reduction.SinkSumAbs;
+    // A cell with no outflow at all has nothing to balance the inflow, so the
+    // concentration grows without bound: report that as infinity rather than 0.
+    state.SinkAmplification = outFlux > 0.0 ? (reduction.SinkSumAbs - outFlux) / outFlux
+                                            : std::numeric_limits<double>::infinity();
+  }
+
+  const double    courants  = reduction.CourantStep;
+  const vtkIdType limitCell = reduction.CourantCell;
+  field.CourantStep         = courants;
+  field.CourantCell         = limitCell;
+
+  std::vector<double> steps       = reduction.Steps;
+  std::vector<double> thicknesses = reduction.Thicknesses;
+  std::sort(steps.begin(), steps.end());
+  std::sort(thicknesses.begin(), thicknesses.end());
+  field.CourantMedian =
+    steps.empty() ? courants : steps[steps.size() / 2];
+  field.CourantMedianThickness =
+    thicknesses.empty() ? 0.0 : thicknesses[thicknesses.size() / 2];
+
+  // The reference the Substep domain resets to: the exact whole-mesh minimum, not the
+  // stride sample used for the median above.
+  state.CflLimit = courants;
+
+  // A fixed step above the CFL limit is the one thing the automatic choice exists to
+  // prevent, so say it once per flux build instead of letting it silently overshoot.
+  if (this->Substep > 0.0 && std::isfinite(courants) && courants > 0.0 &&
+    this->Substep > courants * 1.05 && state.Run)
+  {
+    state.Run->Write("substep " + Num(this->Substep) + " is " +
+        Num(this->Substep / courants) + " times the CFL limit " + Num(courants) +
+        "; the upwind update can overshoot at this step",
+      {}, vespa::LogLevel::Warning);
+  }
+
+  // Speed of one cell in the field the flux was built from. `upper` is null when `lower`
+  // already holds the blended velocity, which is what the host build hands over.
+  auto speedAt = [&](vtkIdType cellId)
+  {
+    const size_t base = static_cast<size_t>(3 * cellId);
+    double       speed[3];
+    for (size_t k = 0; k < 3; ++k)
+    {
+      const double lo = static_cast<double>((*lower)[base + k]);
+      if (upper)
+      {
+        const double hi = static_cast<double>((*upper)[base + k]);
+        // Rounded through Real because that is what SampleVelocity gives the host build,
+        // so both paths report the same number.
+        speed[k] = static_cast<double>(static_cast<Real>(lo + alpha * (hi - lo)));
+      }
+      else
+      {
+        speed[k] = lo;
+      }
+    }
+    return std::sqrt(speed[0] * speed[0] + speed[1] * speed[1] + speed[2] * speed[2]);
+  };
+
+  // Describes one cell: its step, its thickness (volume / total face area) and the speed
+  // there. Used for the limiting cell and for the handful of runners-up.
+  auto describe = [&](vtkIdType cellId)
+  {
+    typename Internals::Field<Real>::Limiter limiter;
+    limiter.Cell       = cellId;
+    const size_t index = static_cast<size_t>(cellId);
+    limiter.Step       = field.OutFlux[index] > 0.0
+            ? state.CellVolume[index] / field.OutFlux[index]
+            : 0.0;
+    limiter.Thickness  = this->CellThickness(cellId);
+    limiter.Speed      = speedAt(cellId);
+    return limiter;
+  };
+
+  if (limitCell >= 0)
+  {
+    const auto   worst     = describe(limitCell);
+    const size_t index     = static_cast<size_t>(limitCell);
+    field.CourantVolume    = state.CellVolume[index];
+    field.CourantOutFlux   = field.OutFlux[index];
+    field.CourantThickness = worst.Thickness;
+    field.CourantSpeed     = worst.Speed;
+  }
+
+  // How many cells sit anywhere near the limit. One bad cell can be removed or merged
+  // away; a whole region means the mesh and the velocity field disagree at this
+  // resolution, and the remedy is different. The counts decide between them.
+  field.CourantWorst.clear();
+  field.CourantTight2   = 0;
+  field.CourantTight10  = 0;
+  field.CourantTight100 = 0;
+  if (std::isfinite(courants) && courants > 0.0 && cellCount > 0)
+  {
+    struct Tight
+    {
+      vtkIdType Tight2   = 0;
+      vtkIdType Tight10  = 0;
+      vtkIdType Tight100 = 0;
+      // Capped: only the worst few are ever reported, and a pathological mesh must not
+      // turn this diagnostic into a second copy of the mesh.
+      std::vector<std::pair<double, vtkIdType>> Worst;
+    };
+    const double             tight2   = courants * 2.0;
+    const double             tight10  = courants * 10.0;
+    const double             tight100 = courants * 100.0;
+    vtkSMPThreadLocal<Tight> tightLocal;
+    vtkSMPTools::For(0, cellCount,
+      [&](vtkIdType begin, vtkIdType end)
+      {
+        Tight& tight = tightLocal.Local();
+        for (vtkIdType cellId = begin; cellId < end; ++cellId)
+        {
+          const size_t index   = static_cast<size_t>(cellId);
+          const double outFlux = field.OutFlux[index];
+          if (!(outFlux > 0.0))
+          {
+            continue;
+          }
+          const double step = state.CellVolume[index] / outFlux;
+          if (step <= tight2)
+          {
+            ++tight.Tight2;
+            ++tight.Tight10;
+            ++tight.Tight100;
+            if (tight.Worst.size() < 32)
+            {
+              tight.Worst.emplace_back(step, cellId);
+            }
+          }
+          else if (step <= tight10)
+          {
+            ++tight.Tight10;
+            ++tight.Tight100;
+          }
+          else if (step <= tight100)
+          {
+            ++tight.Tight100;
+          }
+        }
+      });
+    std::vector<std::pair<double, vtkIdType>> candidates;
+    for (auto it = tightLocal.begin(); it != tightLocal.end(); ++it)
+    {
+      field.CourantTight2 += it->Tight2;
+      field.CourantTight10 += it->Tight10;
+      field.CourantTight100 += it->Tight100;
+      candidates.insert(candidates.end(), it->Worst.begin(), it->Worst.end());
+    }
+    std::sort(candidates.begin(), candidates.end());
+    const size_t reported = std::min<size_t>(10, candidates.size());
+    for (size_t i = 0; i < reported; ++i)
+    {
+      field.CourantWorst.push_back(describe(candidates[i].second));
+    }
+  }
+  this->template ReportCourantLimit<Real>();
+
+  field.FluxValid    = true;
+  field.FluxOnDevice = false;
+  ++state.FluxEpoch;
+  state.LastFluxBackend = "CPU";
+}
+
+//------------------------------------------------------------------------------
+template <typename Real>
+bool vtkSHYXDyeTransport::ComputeFluxOnGpu(std::uint64_t velocitySignature,
+  const std::vector<Real>& lower, const std::vector<Real>& upper, double alpha)
+{
+  Internals&      state = *this->Internal;
+  auto&           field = Internals::Select<Real>::Get(state);
+  const vtkIdType cells = state.NumCells;
+  if (cells <= 0 || lower.size() != static_cast<size_t>(3 * cells) ||
+    upper.size() != lower.size())
+  {
+    return false;
+  }
+  if (!state.Gpu)
+  {
+    state.Gpu = std::make_unique<vespa::DyeGpuBackend>();
+  }
+  std::string reason;
+  if (!vespa::DyeGpuBackend::Available(&reason))
+  {
+    this->AbandonGpu(reason);
+    return false;
+  }
+  if (sizeof(vtkIdType) != sizeof(std::int64_t))
+  {
+    this->AbandonGpu("this VTK build does not use 64-bit vtkIdType");
+    return false;
+  }
+  const std::int64_t entries = static_cast<std::int64_t>(state.CellFaces.size());
+  if (!state.Gpu->SyncTopology(state.TopologySignature, cells, entries,
+        state.CellFaceOffset.data(), state.CellFaceNeighbour.data(), state.CellVolume.data(),
+        this->Precision == PRECISION_FLOAT64))
+  {
+    this->AbandonGpu(state.Gpu->LastError());
+    return false;
+  }
+  if (!state.Gpu->SupportsFluxRebuild())
+  {
+    // The driver refused the flux kernel. That costs the rebuild, not the substeps, so
+    // the host build takes this one and the substep loop still runs on the device.
+    return false;
+  }
+  // The face records sit one struct apart on the host, so the area vectors go over as a
+  // strided view instead of a gathered copy that would cost hundreds of MB.
+  const double* areaVectors = reinterpret_cast<const double*>(state.Faces.data()) +
+    offsetof(FaceRecord, AreaVector) / sizeof(double);
+  if (!state.Gpu->SyncFluxGeometry(state.TopologySignature,
+        static_cast<std::int64_t>(state.Faces.size()), entries, state.CellFaces.data(),
+        areaVectors, static_cast<std::int64_t>(sizeof(FaceRecord) / sizeof(double))))
+  {
+    this->AbandonGpu(state.Gpu->LastError());
+    return false;
+  }
+  if (!state.Gpu->SyncVelocity(velocitySignature, lower.data(), upper.data()))
+  {
+    this->AbandonGpu(state.Gpu->LastError());
+    return false;
+  }
+  state.GpuOutflow.resize(static_cast<size_t>(cells));
+  state.GpuFluxSum.resize(static_cast<size_t>(cells));
+  state.GpuFluxSumAbs.resize(static_cast<size_t>(cells));
+  if (!state.Gpu->RebuildFlux(alpha, state.GpuOutflow.data(), state.GpuFluxSum.data(),
+        state.GpuFluxSumAbs.data()))
+  {
+    this->AbandonGpu(state.Gpu->LastError());
+    return false;
+  }
+
+  // Only the three per-cell sums come back: the per-entry flux the kernel wrote stays on
+  // the device and is what the substep loop reads, so nothing else crosses the bus.
+  const vtkIdType                  sampleStride = std::max<vtkIdType>(1, cells / 8192);
+  vtkSMPThreadLocal<FluxReduction> reductionLocal;
+  vtkSMPTools::For(0, cells,
+    [&](vtkIdType begin, vtkIdType end)
+    {
+      FluxReduction& reduction = reductionLocal.Local();
+      for (vtkIdType cellId = begin; cellId < end; ++cellId)
+      {
+        const size_t index   = static_cast<size_t>(cellId);
+        const double outFlux = state.GpuOutflow[index];
+        field.OutFlux[index] = static_cast<Real>(outFlux);
+        reduction.Add(cellId, state.CellVolume[index], outFlux,
+          static_cast<double>(state.GpuFluxSum[index]),
+          static_cast<double>(state.GpuFluxSumAbs[index]));
+        if (outFlux > 0.0 && cellId % sampleStride == 0)
+        {
+          reduction.PushSample(state.CellVolume[index] / outFlux, this->CellThickness(cellId));
+        }
+      }
+    });
+  FluxReduction reduction;
+  for (auto it = reductionLocal.begin(); it != reductionLocal.end(); ++it)
+  {
+    reduction.Merge(*it);
+  }
+  this->template FinishFluxBuild<Real>(reduction, &lower, &upper, alpha);
+  // The device already holds this flux, so PrepareGpu has nothing to upload for it.
+  field.FluxOnDevice = true;
+  state.GpuFluxEpoch = state.FluxEpoch;
+  state.LastFluxBackend = std::string("OpenCL: ") + vespa::DyeGpuBackend::DeviceName();
+  return true;
+}
+
+//------------------------------------------------------------------------------
+template <typename Real>
+void vtkSHYXDyeTransport::ReportCourantLimit()
+{
+  Internals& state = *this->Internal;
+  auto&      field = Internals::Select<Real>::Get(state);
+  // An all-stagnant mesh leaves the step at infinity (nothing constrains dt); there
+  // is nothing to report and no ratio to compute.
+  if (field.CourantCell < 0 || !std::isfinite(field.CourantStep) ||
+    !(field.CourantStep > 0.0))
+  {
+    return;
+  }
+
+  const double ratio =
+    field.CourantMedian > 0.0 ? field.CourantMedian / field.CourantStep : 1.0;
+  // The report is written when the story changes, not on every flux rebuild: a
+  // time-varying run rebuilds the flux every substep, and 14 lines plus a flush per
+  // substep turns a diagnostic into a second copy of the log. Same cell and a ratio
+  // within 20% is the same story.
+  const bool sameStory = state.CourantReported && state.CourantReportedCell == field.CourantCell &&
+    ratio <= 1.2 * state.CourantReportedRatio && ratio >= 0.8 * state.CourantReportedRatio;
+  if (sameStory)
+  {
+    return;
+  }
+  state.CourantReported       = true;
+  state.CourantReportedCell   = field.CourantCell;
+  state.CourantReportedRatio  = ratio;
+  // V / sum|S| is a length, so this ratio says whether the limiting cell is thin
+  // (a sliver) or merely fast. Comparing speeds would not: a sliver's speed is
+  // whatever its neighbours have.
+  const double thin = field.CourantThickness > 0.0 && field.CourantMedianThickness > 0.0
+    ? field.CourantMedianThickness / field.CourantThickness
+    : 0.0;
+  const size_t     cell   = static_cast<size_t>(field.CourantCell);
+  const double*    centre = &state.CellCenter[3 * cell];
+  std::ostringstream line;
+  line.imbue(std::locale::classic());
+  line << std::setprecision(6) << "cfl limit cell=" << field.CourantCell << " centre=("
+       << centre[0] << ", " << centre[1] << ", " << centre[2] << ") dt="
+       << field.CourantStep * this->MaxCourant << " step=" << field.CourantStep
+       << " median_step=" << field.CourantMedian << " ratio=" << ratio
+       << " volume=" << field.CourantVolume << " thickness=" << field.CourantThickness
+       << " median_thickness=" << field.CourantMedianThickness
+       << " speed=" << field.CourantSpeed << " out_flux=" << field.CourantOutFlux;
+  if (state.Run)
+  {
+    state.Run->Write(line.str());
+  }
+
+  // Where the face fluxes do not sum to zero cell by cell, the update is no longer a
+  // convex combination and the concentration is free to grow: that is the hot spot a
+  // viewer sees as a hard-edged patch, and it is the velocity field, not the scheme.
+  if (state.SinkCell >= 0 && this->MaxDivergenceError > 0.05)
+  {
+    const double*    centre = &state.CellCenter[3 * static_cast<size_t>(state.SinkCell)];
+    std::ostringstream sink;
+    sink.imbue(std::locale::classic());
+    sink << std::setprecision(6) << "divergence sink cell=" << state.SinkCell << " centre=("
+         << centre[0] << ", " << centre[1] << ", " << centre[2]
+         << ") relative=" << state.SinkRelative << " amplification=" << state.SinkAmplification
+         << " net_in=" << state.SinkNet << " cells_over_half=" << state.ImbalancedCells
+         << " max=" << this->MaxDivergenceError;
+    if (state.Run)
+    {
+      state.Run->Write(sink.str());
+    }
+  }
+
+  // Where the rest of the mesh sits, and the worst handful with their geometry. One
+  // cell can be removed or merged; a region means the mesh and the velocity disagree
+  // at this resolution, and then removing a cell would only move the problem.
+  {
+    std::ostringstream spread;
+    spread.imbue(std::locale::classic());
+    spread << "cfl spread cells=" << state.NumCells << " below_2x=" << field.CourantTight2
+           << " below_10x=" << field.CourantTight10 << " below_100x=" << field.CourantTight100
+           << " median_step=" << field.CourantMedian;
+    if (state.Run)
+    {
+      state.Run->Write(spread.str());
+    }
+  }
+  if (ratio >= 10.0)
+  {
+    for (size_t i = 0; i < field.CourantWorst.size(); ++i)
+    {
+      const typename Internals::Field<Real>::Limiter& limiter = field.CourantWorst[i];
+      const double* centre = &state.CellCenter[3 * static_cast<size_t>(limiter.Cell)];
+      std::ostringstream entry;
+      entry.imbue(std::locale::classic());
+      entry << std::setprecision(6) << "cfl worst rank=" << (i + 1) << " cell=" << limiter.Cell
+            << " centre=(" << centre[0] << ", " << centre[1] << ", " << centre[2]
+            << ") step=" << limiter.Step << " thickness=" << limiter.Thickness
+            << " speed=" << limiter.Speed;
+      if (state.Run)
+      {
+        state.Run->Write(entry.str());
+      }
+    }
+  }
+  // Below 10x the cell is within the spread an unstructured mesh already has; the
+  // report above is enough. Above it the run is being paid for by one bad cell.
+  if (ratio < 10.0)
+  {
+    return;
+  }
+  // Warn once per offending cell, and again if the story changes: a time-varying
+  // velocity can move the limit to another cell or make it much worse.
+  if (state.CourantWarnedCell == field.CourantCell &&
+    ratio < 2.0 * state.CourantWarnedRatio)
+  {
+    return;
+  }
+  state.CourantWarnedCell  = field.CourantCell;
+  state.CourantWarnedRatio = ratio;
+  std::ostringstream text;
+  text.imbue(std::locale::classic());
+  text << std::setprecision(4) << "Cell " << field.CourantCell << " at (" << centre[0] << ", "
+       << centre[1] << ", " << centre[2] << ") sets the global time step to "
+       << field.CourantStep * this->MaxCourant << " s. A typical cell in this mesh allows "
+       << field.CourantMedian << " s, so every output frame costs about " << ratio
+       << " times the substeps the mesh otherwise needs. ";
+  if (thin > 3.0)
+  {
+    text << "Its thickness (volume / total face area) is " << field.CourantThickness
+         << ", " << thin << " times thinner than typical, so it is a sliver: the mesh "
+         << "has a degenerate cell here. Repair it upstream (MeshChecker, "
+         << "AutoMeshRepair) or exclude this region -- the scheme is still conservative "
+         << "and bounded, it just needs the extra substeps to get there.";
+  }
+  else
+  {
+    text << "Its thickness is normal (" << field.CourantThickness
+         << " against " << field.CourantMedianThickness
+         << " typical) but its speed is " << field.CourantSpeed
+         << ", so the velocity array is the outlier here -- check for a spike at this "
+         << "location before blaming the mesh.";
+  }
+  if (state.Run)
+  {
+    state.Run->Write(text.str(), {}, vespa::LogLevel::Warning);
+  }
+  vtkWarningMacro(<< text.str());
+}
+
+//------------------------------------------------------------------------------
+template <typename Real>
+double vtkSHYXDyeTransport::CourantLimit()
+{
+  if (this->Substep > 0.0)
+  {
+    // The caller pinned this step; ComputeFlux warned once if it is above the CFL
+    // limit, which is the only thing the automatic choice protects against.
+    return this->Substep;
+  }
+  auto& field = Internals::Select<Real>::Get(*this->Internal);
+  return field.CourantStep * this->MaxCourant;
+}
+
+//------------------------------------------------------------------------------
+template <typename Real>
 bool vtkSHYXDyeTransport::Advect(double dt)
 {
   Internals& state = *this->Internal;
+  auto&      field = Internals::Select<Real>::Get(state);
 
-  // Each cell assembles its own face contributions from a read-only concentration
-  // field, which keeps the update race free without atomics; the second pass then
-  // writes the new values.
+  // One Jacobi pass: each cell reads only the previous concentration and writes its
+  // own new value into Rhs, so the two arrays can be swapped afterwards. This used
+  // to be two passes (assemble, then update) over the whole mesh.
   vtkSMPTools::For(0, state.NumCells,
     [&](vtkIdType begin, vtkIdType end)
     {
@@ -1373,101 +3081,347 @@ bool vtkSHYXDyeTransport::Advect(double dt)
         double       rhs   = 0.0;
         for (vtkIdType k = state.CellFaceOffset[index]; k < state.CellFaceOffset[index + 1]; ++k)
         {
-          const int         faceId = state.CellFaces[static_cast<size_t>(k)];
-          const FaceRecord& face   = state.Faces[static_cast<size_t>(faceId)];
-          const double      flux   = state.Flux[static_cast<size_t>(faceId)];
-          double            upwind;
-          if (flux > 0.0)
+          // CellFaceFlux is already outward from this cell and contiguous.
+          const double outward = field.CellFaceFlux[static_cast<size_t>(k)];
+          const int    other   = state.CellFaceNeighbour[static_cast<size_t>(k)];
+          double       upwind;
+          if (outward > 0.0)
           {
-            upwind = state.Concentration[static_cast<size_t>(face.Cell[0])];
+            upwind = field.Concentration[index];
           }
-          else if (face.Cell[1] >= 0)
+          else if (other >= 0)
           {
-            upwind = state.Concentration[static_cast<size_t>(face.Cell[1])];
+            upwind = field.Concentration[static_cast<size_t>(other)];
           }
           else
           {
             // Inflow across a boundary face carries clean fluid.
             upwind = 0.0;
           }
-          const double transported = flux * upwind;
-          rhs += face.Cell[0] == cellId ? -transported : transported;
+          rhs -= outward * upwind;
         }
-        state.Rhs[index] = rhs;
-      }
-    });
-
-  vtkSMPTools::For(0, state.NumCells,
-    [&](vtkIdType begin, vtkIdType end)
-    {
-      for (vtkIdType cellId = begin; cellId < end; ++cellId)
-      {
-        const size_t index = static_cast<size_t>(cellId);
-        double value = state.Concentration[index] + dt * state.Rhs[index] / state.CellVolume[index];
+        double value = field.Concentration[index] + dt * rhs / state.CellVolume[index];
         if (!(value > 0.0))
         {
           // The upwind update is monotone for Courant <= 1; a negative value here
           // is roundoff, and clamping it cannot leak the scalar anywhere.
           value = 0.0;
         }
-        state.Concentration[index] = value;
+        field.Rhs[index] = static_cast<Real>(value);
       }
     });
+
+  std::swap(field.Concentration, field.Rhs);
   return true;
 }
 
 //------------------------------------------------------------------------------
-void vtkSHYXDyeTransport::InjectSource(double time, double dt)
+double vtkSHYXDyeTransport::SourceIncrement(double time, double dt) const
 {
-  Internals& state = *this->Internal;
+  const Internals& state = *this->Internal;
   if (this->SourceMode == SOURCE_INITIAL_BLOB || state.SourceCells.empty() ||
-    state.SourceVolumePhysical <= 0.0)
+    state.SourceVolume <= 0.0)
   {
-    return;
+    return 0.0;
   }
   double rate = this->InjectionRate;
   if (this->SourceMode == SOURCE_BOLUS && (time < 0.0 || time > this->BolusDuration))
   {
     rate = 0.0;
   }
-  if (rate <= 0.0)
+  return rate > 0.0 ? rate * dt / state.SourceVolume : 0.0;
+}
+
+//------------------------------------------------------------------------------
+template <typename Real>
+void vtkSHYXDyeTransport::InjectSource(double increment)
+{
+  Internals& state = *this->Internal;
+  if (!(increment > 0.0) || state.SourceCells.empty())
   {
     return;
   }
-  const double    increment   = rate * dt / state.SourceVolumePhysical;
+  auto&           field       = Internals::Select<Real>::Get(state);
   const vtkIdType sourceCount = static_cast<vtkIdType>(state.SourceCells.size());
   vtkSMPTools::For(0, sourceCount,
     [&](vtkIdType begin, vtkIdType end)
     {
       for (vtkIdType i = begin; i < end; ++i)
       {
-        state.Concentration[static_cast<size_t>(state.SourceCells[static_cast<size_t>(i)])] +=
+        field.Concentration[static_cast<size_t>(state.SourceCells[static_cast<size_t>(i)])] +=
           increment;
       }
     });
 }
 
 //------------------------------------------------------------------------------
-bool vtkSHYXDyeTransport::Advance(double from, double to)
+template <typename Real>
+bool vtkSHYXDyeTransport::PrepareGpu()
 {
-  Internals&                 state     = *this->Internal;
-  const double               tolerance = TimeTolerance(from, to);
-  double                     time      = from;
-  int                        subSteps  = 0;
-  const std::vector<double>* velocity  = nullptr;
-  if (state.Frames.size() == 1)
+  Internals& state = *this->Internal;
+  auto&      field = Internals::Select<Real>::Get(state);
+  if (this->UseGPU == 0 || state.GpuFailed)
   {
-    velocity = &state.Frames.front().CellVelocity;
+    return false;
   }
+  if (!state.Gpu)
+  {
+    state.Gpu = std::make_unique<vespa::DyeGpuBackend>();
+  }
+  std::string reason;
+  if (!vespa::DyeGpuBackend::Available(&reason))
+  {
+    this->AbandonGpu(reason);
+    return false;
+  }
+  if (sizeof(vtkIdType) != sizeof(std::int64_t))
+  {
+    this->AbandonGpu("this VTK build does not use 64-bit vtkIdType");
+    return false;
+  }
+  const bool doublePrecision = std::is_same_v<Real, double>;
+  if (!state.Gpu->SyncTopology(state.TopologySignature, state.NumCells,
+        static_cast<std::int64_t>(field.CellFaceFlux.size()),
+        reinterpret_cast<const std::int64_t*>(state.CellFaceOffset.data()),
+        state.CellFaceNeighbour.data(), state.CellVolume.data(), doublePrecision))
+  {
+    this->AbandonGpu(state.Gpu->LastError());
+    return false;
+  }
+  if (state.GpuFluxEpoch != state.FluxEpoch &&
+    !state.Gpu->SyncFlux(field.CellFaceFlux.data(),
+      static_cast<std::int64_t>(field.CellFaceFlux.size())))
+  {
+    this->AbandonGpu(state.Gpu->LastError());
+    return false;
+  }
+  state.GpuFluxEpoch = state.FluxEpoch;
+  if (state.GpuSourceEpoch != state.SourceEpoch &&
+    !state.Gpu->SyncSource(state.SourceCells.data(),
+      static_cast<std::int64_t>(state.SourceCells.size())))
+  {
+    this->AbandonGpu(state.Gpu->LastError());
+    return false;
+  }
+  state.GpuSourceEpoch = state.SourceEpoch;
+  if (!state.GpuStateOnDevice &&
+    !state.Gpu->SyncConcentration(field.Concentration.data(), state.NumCells))
+  {
+    this->AbandonGpu(state.Gpu->LastError());
+    return false;
+  }
+  if (!state.GpuStateOnDevice && state.Run)
+  {
+    state.Run->Write("gpu state uploaded backend=OpenCL device=\"" +
+      std::string(vespa::DyeGpuBackend::DeviceName()) + "\"");
+  }
+  state.GpuStateOnDevice = true;
+  state.LastBackend      = std::string("OpenCL: ") + vespa::DyeGpuBackend::DeviceName();
+  return true;
+}
+
+//------------------------------------------------------------------------------
+template <typename Real>
+bool vtkSHYXDyeTransport::SyncGpuToHost()
+{
+  Internals& state = *this->Internal;
+  if (!state.Gpu || !state.GpuStateOnDevice)
+  {
+    return true;
+  }
+  auto& field = Internals::Select<Real>::Get(state);
+  if (!state.Gpu->ReadConcentration(field.Concentration.data(), state.NumCells))
+  {
+    const std::string reason = state.Gpu->LastError();
+    state.GpuFailed        = true;
+    state.GpuStateOnDevice = false;
+    state.LastBackend      = "CPU";
+    if (state.Run)
+    {
+      state.Run->Write("gpu readback failed: " + reason, {}, vespa::LogLevel::Error);
+    }
+    // The host array cannot be trusted after this, so the advance cannot continue.
+    vtkErrorMacro("Reading the dye field back from the GPU failed: " << reason);
+    return false;
+  }
+  return true;
+}
+
+//------------------------------------------------------------------------------
+void vtkSHYXDyeTransport::AbandonGpu(const std::string& reason)
+{
+  Internals& state = *this->Internal;
+  if (state.GpuFailed)
+  {
+    return;
+  }
+  state.GpuFailed        = true;
+  state.GpuStateOnDevice = false;
+  state.GpuMessage       = reason;
+  state.LastBackend      = "CPU";
+  if (state.Run)
+  {
+    state.Run->Write("gpu disabled: " + reason, {}, vespa::LogLevel::Warning);
+  }
+  if (this->UseGPU != 0)
+  {
+    vtkWarningMacro("GPU acceleration was requested but cannot be used: "
+      << reason << ". The CPU path runs instead; the dye log records it once.");
+  }
+}
+
+//------------------------------------------------------------------------------
+bool vtkSHYXDyeTransport::IsGpuAccelerationAvailable(std::string* device)
+{
+  std::string reason;
+  const bool  available = vespa::DyeGpuBackend::Available(&reason);
+  if (device)
+  {
+    *device = available ? std::string(vespa::DyeGpuBackend::DeviceName()) : reason;
+  }
+  return available;
+}
+
+//------------------------------------------------------------------------------
+std::string vtkSHYXDyeTransport::GetComputeBackend() const
+{
+  return this->Internal->LastBackend;
+}
+
+//------------------------------------------------------------------------------
+template <typename Real>
+void vtkSHYXDyeTransport::ComputePointValues(vtkUnstructuredGrid* input,
+  const std::vector<Real>& concentration, std::vector<Real>& values) const
+{
+  const Internals& state      = *this->Internal;
+  const vtkIdType  pointCount = input->GetNumberOfPoints();
+  values.assign(static_cast<size_t>(pointCount), Real(0));
+  if (pointCount <= 0 || concentration.empty())
+  {
+    return;
+  }
+
+  // Averaging is a convex combination, so the result stays inside the cell range.
+  //
+  // The vertex-to-cell map turns this into a gather over the vertices, one vertex per
+  // thread, with no shared write. The scatter this replaces had to run single threaded
+  // -- several cells write the same vertex -- and on a 6M-cell mesh that was a fifth of
+  // a time-varying frame and most of what a cache hit still did.
+  if (state.PointCellOffset.size() == static_cast<size_t>(pointCount) + 1)
+  {
+    vtkSMPTools::For(0, pointCount,
+      [&](vtkIdType begin, vtkIdType end)
+      {
+        for (vtkIdType pointId = begin; pointId < end; ++pointId)
+        {
+          const vtkIdType first = state.PointCellOffset[static_cast<size_t>(pointId)];
+          const vtkIdType last  = state.PointCellOffset[static_cast<size_t>(pointId) + 1];
+          if (last <= first)
+          {
+            continue;
+          }
+          double sum = 0.0;
+          for (vtkIdType k = first; k < last; ++k)
+          {
+            sum += static_cast<double>(
+              concentration[static_cast<size_t>(state.PointCells[static_cast<size_t>(k)])]);
+          }
+          values[static_cast<size_t>(pointId)] =
+            static_cast<Real>(sum / static_cast<double>(last - first));
+        }
+      });
+    return;
+  }
+
+  // No map (a field built before this was added, or a mesh whose topology has not been
+  // built yet): the scatter still gives the right answer, just slowly.
+  std::vector<double> sums(static_cast<size_t>(pointCount), 0.0);
+  std::vector<int>    counts(static_cast<size_t>(pointCount), 0);
+  vtkNew<vtkIdList>   cellPoints;
+  const vtkIdType     cells = static_cast<vtkIdType>(concentration.size());
+  for (vtkIdType cellId = 0; cellId < cells; ++cellId)
+  {
+    input->GetCellPoints(cellId, cellPoints);
+    const double    value = static_cast<double>(concentration[static_cast<size_t>(cellId)]);
+    const vtkIdType count = cellPoints->GetNumberOfIds();
+    for (vtkIdType k = 0; k < count; ++k)
+    {
+      const vtkIdType pointId = cellPoints->GetId(k);
+      sums[static_cast<size_t>(pointId)] += value;
+      counts[static_cast<size_t>(pointId)] += 1;
+    }
+  }
+  for (vtkIdType pointId = 0; pointId < pointCount; ++pointId)
+  {
+    const int count = counts[static_cast<size_t>(pointId)];
+    values[static_cast<size_t>(pointId)] =
+      count > 0 ? static_cast<Real>(sums[static_cast<size_t>(pointId)] / count) : Real(0);
+  }
+}
+
+//------------------------------------------------------------------------------
+template <typename Real>
+bool vtkSHYXDyeTransport::Advance(vtkUnstructuredGrid* input, double from, double to)
+{
+  Internals&               state     = *this->Internal;
+  auto&                    field     = Internals::Select<Real>::Get(state);
+  const double             tolerance = TimeTolerance(from, to);
+  double                   time      = from;
+  int                      subSteps  = 0;
+  const std::vector<Real>* velocity  = nullptr;
+  const bool               fixedStep = field.Frames.size() == 1;
+  if (fixedStep)
+  {
+    velocity = &field.Frames.front().CellVelocity;
+  }
+
+  // How often a time-varying run re-samples the velocity and rebuilds the flux. The
+  // slices are cut per *input* frame interval, not per output frame: the velocity's
+  // knots are the input snapshots, so the number of output frames must not change the
+  // cost. Inside a slice both the blended velocity and the flux are held, which is what
+  // turns "one rebuild per substep" into "one rebuild per slice".
+  const int samples = std::max(1, this->FluxSamplesPerFrame);
+  std::vector<double> frameTimes;
+  if (!fixedStep)
+  {
+    frameTimes.reserve(field.Frames.size());
+    for (const auto& frame : field.Frames)
+    {
+      frameTimes.push_back(frame.Time);
+    }
+  }
+  int       sampleFrame = -1; // index of the input snapshot the held sample came from
+  long long sampleSlot  = -1; // which slice of that interval the held sample belongs to
+  vtkIdType rebuilds    = 0;
+  this->FluxRebuilds    = 0;
 
   const auto advanceStart = std::chrono::steady_clock::now();
   auto       beat         = advanceStart;
   double     firstStep    = 0.0;
   double     lastStep     = 0.0;
+  // The host copy is authoritative at the boundary of an advance; the device picks it
+  // up on the first substep and is authoritative until the next sync back.
+  state.GpuStateOnDevice = false;
+  state.LastBackend      = "CPU";
+  bool gpu               = false;
+
+  // Snapshotting every crossed output time costs one field copy each. If the budget
+  // cannot hold two frames, eviction would drop each snapshot as the next arrives, so
+  // only the endpoint (stored by the caller) is worth keeping.
+  const bool snapshot = state.StoreBudgetBytes >
+    static_cast<std::size_t>(2) * field.Concentration.size() * sizeof(Real);
+  std::vector<Real> pointScratch;
   if (state.Run)
   {
-    state.Run->Write(
-      "advance start from=" + Num(from) + " to=" + Num(to) + " frames=" + Num(state.Frames.size()));
+    state.Run->Write("advance start from=" + Num(from) + " to=" + Num(to) +
+      " frames=" + Num(field.Frames.size()) + " store_times=" + Num(state.StoreTimes.size()));
+    if (!fixedStep)
+    {
+      // Which sampling policy this advance runs under: with the flux rebuilt once per
+      // sub step the interval costs several hundred rebuilds, with slices far fewer.
+      state.Run->Write("advance sampling input_frames=" + Num(field.Frames.size()) +
+        " samples_per_frame=" + Num(samples));
+    }
   }
 
   while (time < to - tolerance)
@@ -1476,38 +3430,227 @@ bool vtkSHYXDyeTransport::Advance(double from, double to)
     {
       return false;
     }
-    if (!velocity)
+    // Where the rebuild runs is decided before it happens: with the geometry and the two
+    // velocity frames resident, the device rebuilds the flux in a millisecond and the
+    // substep that follows reads what it wrote, so nothing is uploaded.
+    const bool gpuWanted = this->UseGPU != 0 && !state.GpuFailed;
+    bool       rebuild   = false;
+    int        lowerFrame = 0;
+    int        upperFrame = 0;
+    double     alpha      = 0.0;
+    if (!fixedStep)
     {
-      if (!this->SampleVelocity(time, state.Blended))
+      // Locate the input interval `time` falls in, then the slice of it. A new interval
+      // always rebuilds: the velocity's slope changes there, so a sample carried across
+      // the knot would advect with the previous interval's field.
+      const int  size  = static_cast<int>(frameTimes.size());
+      const int  upper = static_cast<int>(
+        std::lower_bound(frameTimes.begin(), frameTimes.end(), time) - frameTimes.begin());
+      long long slot = -1;
+      if (upper > 0 && upper < size)
+      {
+        const double span = frameTimes[static_cast<std::size_t>(upper)] -
+          frameTimes[static_cast<std::size_t>(upper) - 1];
+        alpha = span > 0.0
+          ? std::clamp((time - frameTimes[static_cast<std::size_t>(upper) - 1]) / span, 0.0, 1.0)
+          : 0.0;
+        slot  = static_cast<long long>(alpha * static_cast<double>(samples));
+        // alpha reaches 1 exactly on the interval's upper knot; folding that into the last
+        // slice keeps the cap exact instead of spending one extra rebuild per interval.
+        // The knot itself still rebuilds, because the next substep lands in a new interval.
+        slot        = std::min<long long>(slot, samples - 1);
+        lowerFrame  = upper - 1;
+        upperFrame  = upper;
+      }
+      else if (upper == 0)
+      {
+        // Before the first snapshot: SampleVelocity holds the first frame.
+        lowerFrame = 0;
+        upperFrame = 0;
+      }
+      else
+      {
+        // Past the last snapshot: SampleVelocity holds the last frame.
+        lowerFrame = size - 1;
+        upperFrame = size - 1;
+      }
+      if (upper != sampleFrame || slot != sampleSlot)
+      {
+        rebuild     = true;
+        sampleFrame = upper;
+        sampleSlot  = slot;
+      }
+    }
+    else if (!field.FluxValid)
+    {
+      // A single frame never changes, so its flux is built once and reused for the whole
+      // run -- unless a new velocity arrived on another execute and RequestDataImpl
+      // invalidated it.
+      rebuild = true;
+    }
+    if (rebuild)
+    {
+      const auto& frames = field.Frames;
+      bool        built  = false;
+      if (gpuWanted && !frames.empty())
+      {
+        // The pair identity includes the collection epoch, so a new collection at the
+        // same times still reloads the two frames.
+        std::uint64_t velocitySignature = state.FramesEpoch * 0x9E3779B97F4A7C15ull;
+        velocitySignature ^= static_cast<std::uint64_t>(lowerFrame) << 32;
+        velocitySignature ^= static_cast<std::uint64_t>(upperFrame) + 0x100000001ull;
+        built = this->template ComputeFluxOnGpu<Real>(velocitySignature,
+          frames[static_cast<std::size_t>(lowerFrame)].CellVelocity,
+          frames[static_cast<std::size_t>(upperFrame)].CellVelocity, alpha);
+      }
+      if (!built)
+      {
+        // The host build takes the blended field; the single-frame case passes its one
+        // frame through without a copy, exactly as before.
+        if (!this->template SampleVelocity<Real>(time, field.Blended))
+        {
+          vtkErrorMacro("No velocity frame is available for time " << time << ".");
+          return false;
+        }
+        velocity = fixedStep ? &field.Frames.front().CellVelocity : &field.Blended;
+        if (!this->template ComputeFlux<Real>(*velocity))
+        {
+          return false;
+        }
+      }
+      ++rebuilds;
+    }
+    // Re-armed every substep: a time-varying velocity recomputes the flux, and the
+    // device copy has to follow it. Everything else is an epoch comparison.
+    if (gpuWanted)
+    {
+      gpu = this->template PrepareGpu<Real>();
+    }
+    else
+    {
+      gpu = false;
+    }
+    if (!gpu && field.FluxOnDevice)
+    {
+      // The flux was built on the device, which just turned out to be unusable for the
+      // substep: the host has no current flux, so rebuild it here before advecting.
+      if (!this->template SampleVelocity<Real>(time, field.Blended))
       {
         vtkErrorMacro("No velocity frame is available for time " << time << ".");
         return false;
       }
-      velocity = &state.Blended;
-    }
-    if (!this->ComputeFlux(*velocity))
-    {
-      return false;
+      if (!this->template ComputeFlux<Real>(field.Blended))
+      {
+        return false;
+      }
+      velocity = &field.Blended;
     }
 
-    double dt = this->CourantLimit();
+    double dt = this->template CourantLimit<Real>();
     if (!std::isfinite(dt) || dt <= 0.0)
     {
       dt = to - time;
     }
-    dt = std::min(dt, to - time);
+    // dt below is clamped to the end of the interval; the pre-flight count needs the
+    // CFL step itself.
+    const double cflStep = std::isfinite(dt) && dt > 0.0 ? dt : 0.0;
+    dt                   = std::min(dt, to - time);
+    if (subSteps == 0 && fixedStep && cflStep > 0.0)
+    {
+      // A single velocity frame means the CFL step cannot change inside this
+      // interval, so the substep count is known before the first one is taken.
+      // Exceeding MaxSubSteps used to be discovered after all the work; say it now.
+      const double expected = (to - time) / cflStep;
+      if (state.Run)
+      {
+        state.Run->Write("advance estimate substeps=" + Num(std::ceil(expected)) +
+          " dt=" + Num(cflStep));
+      }
+      if (expected > static_cast<double>(this->MaxSubSteps))
+      {
+        const std::string message = "Advecting from " + Num(from) + " to " + Num(to) +
+          " needs about " + Num(std::ceil(expected)) + " internal substeps at dt=" +
+          Num(cflStep) + ", more than MaxSubSteps (" + Num(this->MaxSubSteps) +
+          "). The step is set by cell " + Num(field.CourantCell) +
+          " (see the CFL report above): repair that cell or shorten the interval instead of "
+          "waiting for the substep limit.";
+        if (state.Run)
+        {
+          state.Run->Write(message, {}, vespa::LogLevel::Error);
+        }
+        vtkErrorMacro(<< message);
+        return false;
+      }
+    }
+    if (snapshot && state.StoreNext < state.StoreTimes.size())
+    {
+      const double next = state.StoreTimes[state.StoreNext];
+      if (next > time + tolerance)
+      {
+        // Land exactly on the output time, so the frame we keep is the one the
+        // timeline advertises rather than one substep past it.
+        dt = std::min(dt, next - time);
+      }
+    }
     if (!(dt > 0.0))
     {
       break;
     }
 
-    this->InjectSource(time, dt);
-    if (!this->Advect(dt))
+    const double increment = this->SourceIncrement(time, dt);
+    if (gpu)
     {
-      return false;
+      // A launch that fails leaves the device state untouched, so the substep can be
+      // redone on the CPU after the state comes back. Anything that would have to be
+      // undone is reported by ReadConcentration instead, which fails the advance.
+      const bool injected = increment <= 0.0 || state.Gpu->Inject(increment);
+      if (!injected || !state.Gpu->Advect(dt))
+      {
+        const std::string reason = state.Gpu->LastError();
+        if (!this->template SyncGpuToHost<Real>())
+        {
+          return false;
+        }
+        this->AbandonGpu(reason);
+        gpu = false;
+      }
+    }
+    if (!gpu)
+    {
+      this->template InjectSource<Real>(increment);
+      if (!this->template Advect<Real>(dt))
+      {
+        return false;
+      }
     }
 
     time += dt;
+    if (snapshot)
+    {
+      while (state.StoreNext < state.StoreTimes.size() &&
+        time >= state.StoreTimes[state.StoreNext] - tolerance)
+      {
+        // The frame is built from the host copy, so a device-side advance has to hand
+        // its state back before the snapshot is taken.
+        if (gpu && !this->template SyncGpuToHost<Real>())
+        {
+          return false;
+        }
+        // The point copy is part of the frame: recomputing it on every revisit costs
+        // a full cell -> vertex pass, which is exactly what a cache hit is meant to
+        // avoid. It is one averaging pass per snapshot, far below the integration cost
+        // of the frame it belongs to.
+        const std::vector<Real>* pointValues = nullptr;
+        if (this->PointDyeArray != 0)
+        {
+          this->template ComputePointValues<Real>(input, field.Concentration, pointScratch);
+          pointValues = &pointScratch;
+        }
+        field.StoreFrame(state.StoreTimes[state.StoreNext], field.Concentration,
+          state.StoreBudgetBytes, pointValues);
+        ++state.StoreNext;
+      }
+    }
     if (subSteps == 0)
     {
       firstStep = dt;
@@ -1524,12 +3667,8 @@ bool vtkSHYXDyeTransport::Advance(double from, double to)
       vtkErrorMacro("Exceeded MaxSubSteps (" << this->MaxSubSteps << ") while advancing from "
                                              << from << " to " << to
                                              << ". Increase MaxCourant, coarsen the mesh, or check "
-                                                "MeshLengthUnit and the velocity units.");
+                                                "the velocity magnitude.");
       return false;
-    }
-    if (state.Frames.size() > 1)
-    {
-      velocity = nullptr;
     }
     if (state.Run)
     {
@@ -1547,29 +3686,45 @@ bool vtkSHYXDyeTransport::Advance(double from, double to)
       this->UpdateProgress(span > 0.0 ? 0.9 * ((time - from) / span) : 0.9);
     }
   }
+  if (gpu && !this->template SyncGpuToHost<Real>())
+  {
+    return false;
+  }
   if (state.Run)
   {
     state.Run->Timing("advance", MillisecondsSince(advanceStart));
     state.Run->Write("advance done substeps=" + Num(subSteps) + " reached=" + Num(time) +
       " dt_first=" + Num(firstStep) + " dt_last=" + Num(lastStep) +
-      " divergence=" + Num(this->MaxDivergenceError));
+      " rebuilds=" + Num(rebuilds) + " samples_per_frame=" + Num(samples) +
+      " divergence=" + Num(this->MaxDivergenceError) + " backend=" + state.LastBackend);
   }
+  this->FluxRebuilds = rebuilds;
   return true;
 }
 
 //------------------------------------------------------------------------------
+template <typename Real>
 void vtkSHYXDyeTransport::ReportDiagnostics(vtkUnstructuredGrid* output, double time)
 {
   const Internals&          state = *this->Internal;
-  vtkSMPThreadLocal<double> totalLocal(0.0);
+  auto&                     field = Internals::Select<Real>::Get(*this->Internal);
+  vtkSMPThreadLocal<double>                      totalLocal(0.0);
+  vtkSMPThreadLocal<std::pair<double, vtkIdType>> maxLocal(
+    std::make_pair(-std::numeric_limits<double>::infinity(), static_cast<vtkIdType>(-1)));
   vtkSMPTools::For(0, state.NumCells,
     [&](vtkIdType begin, vtkIdType end)
     {
-      double& total = totalLocal.Local();
+      double&                       total = totalLocal.Local();
+      std::pair<double, vtkIdType>& max   = maxLocal.Local();
       for (vtkIdType cellId = begin; cellId < end; ++cellId)
       {
-        total += state.Concentration[static_cast<size_t>(cellId)] *
-          state.CellVolume[static_cast<size_t>(cellId)];
+        const double value = static_cast<double>(field.Concentration[static_cast<size_t>(cellId)]);
+        total += value * state.CellVolume[static_cast<size_t>(cellId)];
+        if (value > max.first)
+        {
+          max.first  = value;
+          max.second = cellId;
+        }
       }
     });
   double total = 0.0;
@@ -1577,30 +3732,161 @@ void vtkSHYXDyeTransport::ReportDiagnostics(vtkUnstructuredGrid* output, double 
   {
     total += *it;
   }
-  const double unit = this->MeshLengthUnit;
-  this->TotalDye    = total * unit * unit * unit;
+  std::pair<double, vtkIdType> peak(-std::numeric_limits<double>::infinity(), -1);
+  for (auto it = maxLocal.begin(); it != maxLocal.end(); ++it)
+  {
+    if (it->first > peak.first)
+    {
+      peak = *it;
+    }
+  }
 
-  vtkFieldData*          field = output->GetFieldData();
+  this->TotalDye    = total;
+  this->DyeMax      = peak.second >= 0 ? peak.first : 0.0;
+  this->DyeMaxCell  = peak.second;
+  if (state.Run && peak.second >= 0)
+  {
+    // A maximum that keeps climbing while the rest of the field is flat is the
+    // signature of a sink piling dye up; the cell id is where to look.
+    state.Run->Write("dye max=" + Num(this->DyeMax) + " cell=" + Num(peak.second) +
+      " total=" + Num(this->TotalDye));
+  }
+
+  vtkFieldData* fieldData = output->GetFieldData();
+
+  // Mirror the cache timeline into field data so scripts and the spreadsheet can
+  // read it without a client widget.
+  {
+    std::vector<double> times(field.Cache.size());
+    for (size_t i = 0; i < field.Cache.size(); ++i)
+    {
+      times[i] = field.Cache[i].Time;
+    }
+    std::sort(times.begin(), times.end());
+    vtkNew<vtkDoubleArray> cachedTimes;
+    cachedTimes->SetName("CachedFrameTimes");
+    cachedTimes->SetNumberOfComponents(1);
+    cachedTimes->SetNumberOfTuples(static_cast<vtkIdType>(times.size()));
+    for (size_t i = 0; i < times.size(); ++i)
+    {
+      cachedTimes->SetValue(static_cast<vtkIdType>(i), times[i]);
+    }
+    fieldData->AddArray(cachedTimes);
+
+    vtkNew<vtkIntArray> cacheStatus;
+    cacheStatus->SetName("CacheStatus");
+    cacheStatus->SetNumberOfComponents(1);
+    cacheStatus->SetNumberOfTuples(1);
+    cacheStatus->SetValue(0, state.CacheServing);
+    fieldData->AddArray(cacheStatus);
+  }
   vtkNew<vtkDoubleArray> dyeTime;
   dyeTime->SetName("DyeTime");
   dyeTime->SetNumberOfComponents(1);
   dyeTime->SetNumberOfTuples(1);
   dyeTime->SetValue(0, time);
-  field->AddArray(dyeTime);
+  fieldData->AddArray(dyeTime);
 
   vtkNew<vtkDoubleArray> dyeTotal;
   dyeTotal->SetName("DyeTotal");
   dyeTotal->SetNumberOfComponents(1);
   dyeTotal->SetNumberOfTuples(1);
   dyeTotal->SetValue(0, this->TotalDye);
-  field->AddArray(dyeTotal);
+  fieldData->AddArray(dyeTotal);
+
+  vtkNew<vtkDoubleArray> dyeMax;
+  dyeMax->SetName("DyeMax");
+  dyeMax->SetNumberOfComponents(1);
+  dyeMax->SetNumberOfTuples(1);
+  dyeMax->SetValue(0, this->DyeMax);
+  fieldData->AddArray(dyeMax);
+
+  vtkNew<vtkIdTypeArray> dyeMaxCell;
+  dyeMaxCell->SetName("DyeMaxCell");
+  dyeMaxCell->SetNumberOfComponents(1);
+  dyeMaxCell->SetNumberOfTuples(1);
+  dyeMaxCell->SetValue(0, this->DyeMaxCell);
+  fieldData->AddArray(dyeMaxCell);
 
   vtkNew<vtkDoubleArray> divergence;
   divergence->SetName("MaxDivergenceError");
   divergence->SetNumberOfComponents(1);
   divergence->SetNumberOfTuples(1);
   divergence->SetValue(0, this->MaxDivergenceError);
-  field->AddArray(divergence);
+  fieldData->AddArray(divergence);
+
+  // Which cell sets the step, and how far below a typical cell it is. A script or
+  // the spreadsheet can read these without parsing the log, and the tests assert on
+  // them: a single sliver can multiply the run time by orders of magnitude while
+  // every other diagnostic still looks healthy.
+  vtkNew<vtkIdTypeArray> limitedCell;
+  limitedCell->SetName("CflLimitedCell");
+  limitedCell->SetNumberOfComponents(1);
+  limitedCell->SetNumberOfTuples(1);
+  limitedCell->SetValue(0, field.CourantCell);
+  fieldData->AddArray(limitedCell);
+
+  vtkNew<vtkDoubleArray> limitedStep;
+  limitedStep->SetName("CflLimitedStep");
+  limitedStep->SetNumberOfComponents(1);
+  limitedStep->SetNumberOfTuples(1);
+  limitedStep->SetValue(0, field.CourantStep);
+  fieldData->AddArray(limitedStep);
+
+  vtkNew<vtkDoubleArray> limitRatio;
+  limitRatio->SetName("CflLimitRatio");
+  limitRatio->SetNumberOfComponents(1);
+  limitRatio->SetNumberOfTuples(1);
+  limitRatio->SetValue(0,
+    std::isfinite(field.CourantStep) && std::isfinite(field.CourantMedian) &&
+        field.CourantStep > 0.0
+      ? field.CourantMedian / field.CourantStep
+      : 1.0);
+  fieldData->AddArray(limitRatio);
+
+  // How many cells sit within 10x of the limiting step. 1 means one bad cell; a large
+  // number means the mesh and the velocity disagree at this resolution.
+  vtkNew<vtkIdTypeArray> tightCells;
+  tightCells->SetName("CflTightCells");
+  tightCells->SetNumberOfComponents(1);
+  tightCells->SetNumberOfTuples(1);
+  tightCells->SetValue(0, field.CourantTight10);
+  fieldData->AddArray(tightCells);
+
+  // Which backend computed this execute. A string rather than a flag so it can name
+  // the device, and so a run whose GPU request was refused says which one ran.
+  vtkNew<vtkStringArray> backend;
+  backend->SetName("ComputeBackend");
+  backend->SetNumberOfComponents(1);
+  backend->SetNumberOfTuples(1);
+  backend->SetValue(0, state.LastBackend);
+  fieldData->AddArray(backend);
+
+  // Where the last flux rebuild ran. The substep loop and the rebuild are separate
+  // paths, and on a real case the rebuild is the expensive one: without this the only
+  // way to tell whether the device did it is to read the log.
+  vtkNew<vtkStringArray> fluxBackend;
+  fluxBackend->SetName("FluxBackend");
+  fluxBackend->SetNumberOfComponents(1);
+  fluxBackend->SetNumberOfTuples(1);
+  fluxBackend->SetValue(0, state.LastFluxBackend);
+  fieldData->AddArray(fluxBackend);
+
+  // Which array carried the velocity, and whether the filter had to choose it. Opening
+  // another case re-picks one silently, so this is the record of what actually ran.
+  vtkNew<vtkStringArray> velocityArray;
+  velocityArray->SetName("VelocityArray");
+  velocityArray->SetNumberOfComponents(1);
+  velocityArray->SetNumberOfTuples(1);
+  velocityArray->SetValue(0, state.LastVelocityArray);
+  fieldData->AddArray(velocityArray);
+
+  vtkNew<vtkIntArray> velocityGuessed;
+  velocityGuessed->SetName("VelocityArrayGuessed");
+  velocityGuessed->SetNumberOfComponents(1);
+  velocityGuessed->SetNumberOfTuples(1);
+  velocityGuessed->SetValue(0, state.LastVelocityArrayAuto);
+  fieldData->AddArray(velocityGuessed);
 }
 
 VTK_ABI_NAMESPACE_END

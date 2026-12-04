@@ -243,3 +243,20 @@ vespa_plugin_group_widget(
   FILES
     widgets/pqSHYXHoleFillSelectionWidget.cxx
     widgets/pqSHYXHoleFillSelectionWidget.h)
+
+# Frame cache timeline for SHYX Dye Transport: a property widget (not a group), so
+# the bar replaces the CachedFrameTimes row while CacheBudgetMB keeps its own row.
+vespa_plugin_property_widget(
+  TYPE "shyx_dye_cache_timeline"
+  CLASS_NAME pqSHYXDyeCacheTimelineWidget
+  FILES
+    widgets/pqSHYXDyeCacheTimelineWidget.cxx
+    widgets/pqSHYXDyeCacheTimelineWidget.h)
+
+# Interactive injection sphere for SHYX Dye Transport (client-side vtkSphereWidget2).
+vespa_plugin_property_widget(
+  TYPE "shyx_dye_source"
+  CLASS_NAME pqSHYXDyeSourceWidget
+  FILES
+    widgets/pqSHYXDyeSourceWidget.cxx
+    widgets/pqSHYXDyeSourceWidget.h)

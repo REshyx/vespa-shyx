@@ -198,6 +198,7 @@ endif()
 if (NOT VESPA_BUILD_PV_PLUGIN)
   list(FILTER vespa_module_files EXCLUDE REGEX "Representation")
   list(FILTER vespa_module_files EXCLUDE REGEX "SelectionBoundsDomain")
+  list(FILTER vespa_module_files EXCLUDE REGEX "DyeCacheTimeline")
 endif ()
 
 # CGAL is optional: only find_package when remaining modules actually DEPENDS vtkCGALAlgorithm / CGAL::CGAL.

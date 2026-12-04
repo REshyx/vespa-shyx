@@ -14,6 +14,12 @@
         <DataTypeDomain name="input_type">
           <DataType value="vtkUnstructuredGrid"/>
         </DataTypeDomain>
+        <!-- The transport can only read velocity from an array with exactly 3 components,
+             and this is the domain VelocityArrayName's array list refers to by name: it
+             narrows the choices to the arrays that would work, cell data included. Without
+             it the list would offer every scalar too, and its default would be whatever
+             sorts first rather than a velocity. Same arrangement as Stream Tracer. -->
+        <InputArrayDomain name="inputs_array" number_of_components="3"/>
       </InputProperty>
 
       <!-- Plumbing for the ParaView time keeper. vtkSMTimeKeeper::AddTimeSource
@@ -33,38 +39,77 @@
 
       <!-- ===================== Time ===================== -->
       <IntVectorProperty name="TimeMode" label="Time Mode" command="SetTimeMode"
-          number_of_elements="1" animateable="0" default_values="0">
-        <Documentation>Auto treats an input with two or more discrete time steps as time-varying and everything else as stationary. Stationary freezes the input and advances the dye over self-generated time steps. Time Varying passes the input time steps through untouched and interpolates the velocity in time; a static input falls back to Stationary.</Documentation>
+          number_of_elements="1" animateable="0" default_values="1">
+        <Documentation>Stationary freezes the input and advances the dye over Frame Count self-generated time steps. Time Varying passes the input time steps through untouched and interpolates the velocity in time; a static input falls back to Stationary. The two choices edit different properties, so the panel only shows the ones that apply.</Documentation>
         <EnumerationDomain name="enum">
-          <Entry value="0" text="Auto"/>
           <Entry value="1" text="Stationary"/>
           <Entry value="2" text="Time Varying"/>
         </EnumerationDomain>
       </IntVectorProperty>
 
+      <IntVectorProperty name="StationaryTimeIndex" label="Freeze At Time Step"
+          command="SetStationaryTimeIndex" number_of_elements="1" animateable="0"
+          default_values="-1">
+        <Documentation>Which input time step supplies the velocity field while Time Mode is Stationary. -1 keeps whichever slice the pipeline delivers (the first step of a loaded series); 0 to N-1 freezes that 0-based step, so the dye can run against one chosen frame -- peak systole, say -- without an upstream Extract Time Steps filter. The resolved input time is written to the log as frozen_input. Ignored while Time Mode is Time Varying, where the input's own steps drive the run.</Documentation>
+        <IntRangeDomain name="range" min="-1" max="1000000"/>
+        <Hints>
+          <PropertyWidgetDecorator type="GenericDecorator" mode="visibility"
+                                   property="TimeMode" value="1"/>
+        </Hints>
+      </IntVectorProperty>
+
       <IntVectorProperty name="FrameCount" label="Frame Count" command="SetFrameCount"
           number_of_elements="1" animateable="0" default_values="60">
-        <Documentation>Number of synthesized time steps for a stationary input. Ignored for a time-varying input, whose time steps are never widened.</Documentation>
+        <Documentation>Number of synthesized time steps for a stationary input.</Documentation>
         <IntRangeDomain name="range" min="2" max="100000"/>
         <Hints>
           <PropertyWidgetDecorator type="GenericDecorator" mode="visibility"
-                                   property="TimeMode" values="0 1"/>
+                                   property="TimeMode" value="1"/>
         </Hints>
       </IntVectorProperty>
 
       <DoubleVectorProperty name="TimeStep" label="Time Step" command="SetTimeStep"
           number_of_elements="1" animateable="0" default_values="0.0333333333">
-        <Documentation>Physical seconds between synthesized time steps. Ignored for a time-varying input.</Documentation>
+        <Documentation>Physical seconds between the synthesized time steps of a stationary input.</Documentation>
         <DoubleRangeDomain name="range" min="1e-9" max="100000"/>
         <Hints>
           <PropertyWidgetDecorator type="GenericDecorator" mode="visibility"
-                                   property="TimeMode" values="0 1"/>
+                                   property="TimeMode" value="1"/>
         </Hints>
       </DoubleVectorProperty>
 
+      <!-- Time Varying only: a stationary run already takes its grid from Frame Count /
+           Time Step, so these two are hidden while Time Mode is Stationary. -->
+      <IntVectorProperty name="OutputFrameCount" label="Output Frame Count"
+          command="SetOutputFrameCount" number_of_elements="1" animateable="0"
+          default_values="0">
+        <Documentation>Output frames advertised for a time-varying input. 0, the default, passes the input's own time steps through unchanged, which is what keeps the scene's aggregated time keeper and Snap to TimeSteps intact. 2 or more instead advertises that many evenly spaced times over the same input range: a display and frame-cache decision, not a physics one. The integration is identical (same physical interval, same substeps), only the instants a frame is kept at change -- and so does the frame cache's memory (one field copy per kept frame), so raise Frame Cache (MB) accordingly. This option does change the time set this node advertises, which ParaView aggregates with every other time source in the scene.</Documentation>
+        <IntRangeDomain name="range" min="0" max="1000000"/>
+        <Hints>
+          <PropertyWidgetDecorator type="GenericDecorator" mode="visibility"
+                                   property="TimeMode" value="2"/>
+        </Hints>
+      </IntVectorProperty>
+
+      <IntVectorProperty name="FluxSamplesPerFrame" label="Flux Updates per Input Frame"
+          command="SetFluxSamplesPerFrame" number_of_elements="1" animateable="0"
+          default_values="8">
+        <Documentation>How many times the velocity is re-sampled and the face flux rebuilt inside one input frame interval (between two input snapshots). The velocity is interpolated linearly in time, so the faithful choice rebuilds the flux at every substep -- and a substep is typically a few hundred times shorter than the interval, which is why a long time-varying run feels like it never moves. With N slices per input frame the dye is advected with N piecewise-held velocity samples instead: 1 holds each snapshot for the whole interval (fastest), larger values approach the per-substep answer. When an interval has fewer substeps than N, every substep rebuilds and the result is the exact per-substep interpolation. The rebuilds actually performed are logged as "advance done ... rebuilds=" and can be read back with GetFluxRebuilds().</Documentation>
+        <IntRangeDomain name="range" min="1" max="1000000"/>
+        <Hints>
+          <PropertyWidgetDecorator type="GenericDecorator" mode="visibility"
+                                   property="TimeMode" value="2"/>
+        </Hints>
+      </IntVectorProperty>
+
+      <PropertyGroup label="Time Varying">
+        <Property name="OutputFrameCount"/>
+        <Property name="FluxSamplesPerFrame"/>
+      </PropertyGroup>
+
       <StringVectorProperty name="VelocityArrayName" label="Velocity Array"
           command="SetVelocityArrayName" number_of_elements="1" animateable="0">
-        <Documentation>Velocity used to transport the dye. A cell array is preferred; a point array is averaged onto cells. Empty uses the active vectors, cell data first. Exactly 3 components are required.</Documentation>
+        <Documentation>Velocity used to transport the dye, chosen from the 3-component arrays on the input. A cell array is preferred; a point array is averaged onto cells. Leave it unset, or point it at a name the current input no longer has, and the filter finds one itself the way Stream Tracer does: the active vectors first, then a 3-component array named like a velocity (U, V, Velocity, ...), then the first 3-component array. Cell data wins between otherwise equal candidates. Switching to another case therefore needs no change here. An array that is named and present must have exactly 3 components. The array actually used is published as VelocityArray / VelocityArrayGuessed in the field data.</Documentation>
         <ArrayListDomain name="array_list" attribute_type="Vectors" input_domain_name="inputs_array">
           <RequiredProperties>
             <Property name="Input" function="Input"/>
@@ -94,10 +139,22 @@
         <DoubleRangeDomain name="range" min="1e-12" max="1e12"/>
       </DoubleVectorProperty>
 
+      <IntVectorProperty name="PointDyeArray" label="Also write to points"
+          command="SetPointDyeArray" number_of_elements="1" animateable="0"
+          default_values="1">
+        <BooleanDomain name="bool"/>
+        <Documentation>On by default. Adds a point-data copy of the dye as &lt;Dye Array Name&gt;Point so contours and volume rendering interpolate smoothly; the solve itself stays cell centred. The copy is cached with the frame, so a cache hit costs nothing extra. Turning it off saves about a fifth of the frame-cache memory, but frames stored while it was off have to rebuild the copy when you revisit them. Toggling it never restarts the calculation.</Documentation>
+      </IntVectorProperty>
+      <IntVectorProperty name="SourceWidgetVisible" label="Injection Sphere"
+          command="SetSourceWidgetVisible" number_of_elements="1" animateable="0"
+          default_values="1" panel_widget="shyx_dye_source">
+        <BooleanDomain name="bool"/>
+        <Documentation>Shows the interactive injection sphere while this node's properties panel is active: drag the ball to move the injection point, right-drag to resize it. Only the ball is drawn — no handle dot, no radius line and no radius/theta/phi label over the mesh. Releasing writes the new sphere into Source Center / Source Radius as a pending value and lights up Apply; the transport is re-run only when Apply is pressed (or by auto-apply), so a sphere placed with several drags restarts the calculation once instead of once per drag. The same release also moves the view's centre of rotation onto the ball, so the next orbit turns around the injection point (the camera itself is not moved). Like ParaView's own 3D widgets, the sphere does not follow this node's eye icon: hiding the dye output keeps the sphere while the node stays selected, which is exactly when the source region is placed, and selecting another pipeline object hides it. Purely client-side: toggling it never restarts anything, and hiding the node's output never restarts anything either.</Documentation>
+      </IntVectorProperty>
       <DoubleVectorProperty name="InjectionRate" label="Injection Rate"
           command="SetInjectionRate" number_of_elements="1" animateable="0"
           default_values="1e-06">
-        <Documentation>Dye volume added per physical second inside the source region, in physical units. The concentration increment is InjectionRate * dt divided by the physical volume of the region, so the injected amount does not depend on how many cells the sphere covers.</Documentation>
+        <Documentation>Dye volume added per second inside the source region, in mesh volume units. The concentration increment is InjectionRate * dt divided by the mesh volume of the region, so the injected amount does not depend on how many cells the sphere covers. Velocity, geometry and this rate are all in the mesh's own units: the filter never converts physical units.</Documentation>
         <DoubleRangeDomain name="range" min="0" max="1e12"/>
         <Hints>
           <PropertyWidgetDecorator type="GenericDecorator" mode="visibility"
@@ -119,9 +176,24 @@
       <!-- ===================== Numerics ===================== -->
       <DoubleVectorProperty name="MaxCourant" label="Max Courant" command="SetMaxCourant"
           number_of_elements="1" animateable="0" default_values="0.9">
-        <Documentation>Largest accepted Courant number of the explicit upwind update, in (0, 1]. The internal substep is chosen from cell volume divided by outflow face flux.</Documentation>
+        <Documentation>Largest accepted Courant number of the explicit upwind update, in (0, 1]. The internal substep is chosen from cell volume divided by outflow face flux — globally, over the whole mesh, so a single degenerate cell sets the step for every other cell. The cell that wins is published as CflLimitedCell / CflLimitedStep / CflLimitRatio in the field data and logged as "cfl limit ...": a large ratio means one bad cell is multiplying the run time, and repairing the mesh recovers it.</Documentation>
         <DoubleRangeDomain name="range" min="1e-06" max="1.0"/>
       </DoubleVectorProperty>
+
+      <IntVectorProperty name="UseGPU" label="GPU Acceleration" command="SetUseGPU"
+          number_of_elements="1" animateable="0" default_values="1">
+        <BooleanDomain name="bool"/>
+        <Documentation>Run the substep loop on the GPU. The device keeps the face topology, the outward flux and both concentration buffers resident, so a substep costs one kernel launch and no transfer; the field is only copied at the ends of an advance and at the frames it keeps. On by default, because the loop is bandwidth bound and the device typically runs it an order of magnitude faster; the CPU path stays the reference and the two agree to roundoff rather than bit for bit. Uses OpenCL, so it needs no CUDA toolkit or SDK: the kernel is compiled by the driver at run time and the library is loaded only when this is on. On a small mesh the transfer dominates and the CPU can be quicker, so it is worth unticking there. The backend that actually ran is published as the ComputeBackend field-data string, and a request that cannot be honoured falls back to the CPU with a warning and a log line.</Documentation>
+      </IntVectorProperty>
+
+      <IntVectorProperty name="Precision" label="Precision" command="SetPrecision"
+          number_of_elements="1" animateable="0" default_values="0">
+        <Documentation>Storage and arithmetic precision of the dye field, its fluxes, the velocity snapshots and the frame cache. Float halves the working set at the cost of roughly 1e-5 relative mass drift over a long run, which is far below the scheme's own numerical diffusion; use Double for quantitative work. Geometry, time and the Courant estimate always stay in double.</Documentation>
+        <EnumerationDomain name="enum">
+          <Entry value="0" text="Float (32 bit)"/>
+          <Entry value="1" text="Double (64 bit)"/>
+        </EnumerationDomain>
+      </IntVectorProperty>
 
       <IntVectorProperty name="MaxSubSteps" label="Max Sub Steps" command="SetMaxSubSteps"
           number_of_elements="1" animateable="0" default_values="200000">
@@ -129,12 +201,27 @@
         <IntRangeDomain name="range" min="1" max="100000000"/>
       </IntVectorProperty>
 
-      <DoubleVectorProperty name="MeshLengthUnit" label="Mesh Length Unit (m)"
-          command="SetMeshLengthUnit" number_of_elements="1" animateable="0"
-          default_values="1.0">
-        <Documentation>Physical metres represented by one mesh length unit. Set 0.001 for a millimetre mesh. It converts the cell-centred velocity to mesh units per second and scales reported volumes; it never rescales the geometry.</Documentation>
-        <DoubleRangeDomain name="range" min="1e-12" max="1e+12"/>
+      <!-- ===================== Substepping ===================== -->
+      <DoubleVectorProperty name="CflLimitStep" label="CFL Step"
+          number_of_elements="1" information_only="1" default_values="0"
+          si_class="vtkSIDyeCflStepProperty">
+        <Documentation>Smallest cell step (cell volume divided by its outflow flux) of the last flux build, over the whole mesh and not a sample. The automatic substep is this value times MaxCourant, and the Substep domain resets to it. 0 until a flux has been built.</Documentation>
       </DoubleVectorProperty>
+
+      <DoubleVectorProperty name="Substep" label="Substep"
+          command="SetSubstep" number_of_elements="1" animateable="0" default_values="0">
+        <Documentation>Substep of the explicit update, in the time unit of the input. 0, or an empty field, takes the CFL choice: MaxCourant times the smallest cell volume per outflow flux. A positive value pins the step; the reset button (and Scale By) next to it come from the domain, whose default is the exact CFL step of the last flux build, and a value above that limit is accepted with a log warning that the upwind update can overshoot.</Documentation>
+        <DyeSubstepDomain name="range">
+          <RequiredProperties>
+            <Property function="Input" name="CflLimitStep"/>
+          </RequiredProperties>
+        </DyeSubstepDomain>
+      </DoubleVectorProperty>
+
+      <PropertyGroup label="Substepping">
+        <Property name="Substep"/>
+        <Property name="MaxSubSteps"/>
+      </PropertyGroup>
 
       <StringVectorProperty name="DyeArrayName" label="Dye Array Name"
           command="SetDyeArrayName" number_of_elements="1" animateable="0"
@@ -142,9 +229,25 @@
         <Documentation>Name of the cell-centred scalar written to the output. An existing array of the same name is replaced.</Documentation>
       </StringVectorProperty>
 
-      <Hints>
-        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Default.svg"/>
-        <RepresentationType view="RenderView" type="Volume" port="0"/>
+      <DoubleVectorProperty name="CachedFrameTimes" label="Frame Cache"
+          number_of_elements="0" information_only="1" panel_visibility="default"
+          panel_widget="shyx_dye_cache_timeline"
+          si_class="vtkSIDyeCacheTimelineProperty" repeatable="1">
+        <Documentation>Times currently held in the frame cache, drawn as a timeline by the panel widget: one tick per frame, a green block per cached frame and a playhead at the current animation time. Green means scrubbing there costs no integration.</Documentation>
+      </DoubleVectorProperty>
+      <DoubleVectorProperty name="CacheBudgetMB" label="Frame Cache (MB)"
+          command="SetCacheBudgetMB" number_of_elements="1" animateable="0"
+          default_values="4096">
+        <Documentation>Memory budget for remembering computed frames, so revisiting one needs no integration. A backward seek restarts from the latest cached frame that is still earlier than the requested time, which is the shortest forward run the budget allows. 0 disables the cache; a budget smaller than one frame disables it automatically. Note that frames are only ever reached by integrating forward, since advection is irreversible.</Documentation>
+        <DoubleRangeDomain name="range" min="0" max="1048576"/>
+      </DoubleVectorProperty>
+
+      <PropertyGroup label="Frame Cache">
+        <Property name="CacheBudgetMB"/>
+        <Property name="CachedFrameTimes"/>
+      </PropertyGroup>
+
+      <Hints>        <ShowInMenu category="SHYX" icon=":/VESPA/SHYX_Default.svg"/>
       </Hints>
     </SourceProxy>
   </ProxyGroup>
