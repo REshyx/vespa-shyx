@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Render the time series of a ParaView state file (.pvsm) to PNG images.
 
 The state file is the recipe: readers, filters, camera, transfer functions and
@@ -72,6 +72,22 @@ def render_worker(args):
     if args.width and args.height:
         view.ViewSize = [args.width, args.height]
     size = list(view.ViewSize)
+    shot_kwargs = {"ImageResolution": size} if size and size[0] > 0 and size[1] > 0 else {}
+
+    # A headless session resets the camera on the very first render of a freshly
+    # loaded state. Keep the camera the state restored, consume that one reset,
+    # then put it back so every written frame matches the view.
+    camera = {
+        "CameraPosition": list(view.CameraPosition),
+        "CameraFocalPoint": list(view.CameraFocalPoint),
+        "CameraViewUp": list(view.CameraViewUp),
+        "CameraViewAngle": view.CameraViewAngle,
+        "CameraParallelScale": view.CameraParallelScale,
+        "CameraParallelProjection": view.CameraParallelProjection,
+    }
+    s.Render(view)
+    for key, value in camera.items():
+        setattr(view, key, value)
 
     os.makedirs(args.outdir, exist_ok=True)
 
@@ -83,7 +99,7 @@ def render_worker(args):
         path = os.path.join(args.outdir, "%s_%04d.png" % (args.prefix, 0))
         if not (args.skip_existing and os.path.exists(path)):
             s.Render(view)
-            s.SaveScreenshot(path, view, ImageResolution=size)
+            s.SaveScreenshot(path, view, **shot_kwargs)
             print("frame 0 (static) -> %s" % path, flush=True)
         return 0
 
@@ -104,7 +120,7 @@ def render_worker(args):
         try:
             s.GetTimeKeeper().Time = times[i]
             s.Render(view)
-            s.SaveScreenshot(path, view, ImageResolution=size)
+            s.SaveScreenshot(path, view, **shot_kwargs)
         except Exception as exc:  # keep going, report at the end
             failures += 1
             print("frame %d failed: %s" % (i, exc), file=sys.stderr, flush=True)
@@ -192,4 +208,6 @@ def main(argv):
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
+
+
 

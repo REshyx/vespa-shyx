@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.20)
+﻿cmake_minimum_required(VERSION 3.20)
 project(vespa VERSION 0.2.0)
 
 ## Testing
@@ -50,7 +50,7 @@ option(VESPA_USE_SNAPPYHEXMESH "Build SHYX SnappyHexMesh filter (in-tree shyx-sn
 set(VMTK_DIR "C:/SoftWare/vmtk-install" CACHE PATH
   "VMTK install prefix: include/vmtk, lib (vtkvmtk*.lib), and the ITK that ships with VMTK")
 
-# Plugin 模式下将 vespa 模块全部编译为静态库并链接进 VESPAPlugin.dll，无需再配置 build\bin\Release 到 PATH
+# Plugin 妯″紡涓嬪皢 vespa 妯″潡鍏ㄩ儴缂栬瘧涓洪潤鎬佸簱骞堕摼鎺ヨ繘 VESPAPlugin.dll锛屾棤闇€鍐嶉厤缃?build\bin\Release 鍒?PATH
 if (VESPA_BUILD_PV_PLUGIN)
     set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build shared libraries; OFF when building ParaView plugin so all modules are linked into VESPAPlugin.dll" FORCE)
     message(STATUS "VESPA: Building ParaView plugin with static vespa modules (all linked into VESPAPlugin.dll)")
@@ -71,8 +71,7 @@ find_package(Eigen3 3.2.0 REQUIRED)
 message(STATUS "Found Eigen3 ${Eigen3_VERSION}")
 
 option(VESPA_USE_MKL "Use Intel MKL for Clebsch Map Filter (Eigen BLAS/LAPACK + Pardiso)" ON)
-# MKL 默认线程层为 intel_thread（依赖 libiomp5md）。设为 tbb_thread 则与 oneTBB 链接，需 TBB_DIR 可被 find_package(TBB CONFIG) 找到。
-option(VESPA_MKL_THREADING_TBB "Use oneTBB as Intel MKL threading layer (avoids Intel OpenMP runtime for MKL)" ON)
+# MKL 榛樿绾跨▼灞備负 intel_thread锛堜緷璧?libiomp5md锛夈€傝涓?tbb_thread 鍒欎笌 oneTBB 閾炬帴锛岄渶 TBB_DIR 鍙 find_package(TBB CONFIG) 鎵惧埌銆?option(VESPA_MKL_THREADING_TBB "Use oneTBB as Intel MKL threading layer (avoids Intel OpenMP runtime for MKL)" ON)
 if (VESPA_USE_MKL)
   set(MKL_LINK "static" CACHE STRING "MKL link type: static, dynamic, or sdl")
   set(MKL_INTERFACE "lp64" CACHE STRING "MKL interface: lp64 or ilp64")
@@ -110,16 +109,13 @@ if (VESPA_BUILD_PV_PLUGIN)
     # old VTK_DIR
     unset(VTK_DIR CACHE)
   endif()
-  # Qt6 不再提供 xmlpatterns；ParaView 6 生成插件帮助文档时仍需要 Qt5 的 xmlpatterns.exe。
-  # 见 ParaView 安装树中 ParaViewClient.cmake（paraview_client_documentation）。
-  # 须为「Qt5 根目录」：ParaView 会在 ${hint}/msvc2017_64/bin 等路径下查找 xmlpatterns。
-  set(_vespa_qt5_xmlpatterns_root "C:/SoftWare/QT")
+  # Qt6 涓嶅啀鎻愪緵 xmlpatterns锛汸araView 6 鐢熸垚鎻掍欢甯姪鏂囨。鏃朵粛闇€瑕?Qt5 鐨?xmlpatterns.exe銆?  # 瑙?ParaView 瀹夎鏍戜腑 ParaViewClient.cmake锛坧araview_client_documentation锛夈€?  # 椤讳负銆孮t5 鏍圭洰褰曘€嶏細ParaView 浼氬湪 ${hint}/msvc2017_64/bin 绛夎矾寰勪笅鏌ユ壘 xmlpatterns銆?  set(_vespa_qt5_xmlpatterns_root "C:/SoftWare/QT")
   if (EXISTS "${_vespa_qt5_xmlpatterns_root}/msvc2017_64/bin/xmlpatterns.exe")
     set(ParaView_QT5_XMLPATTERNS_HINT "${_vespa_qt5_xmlpatterns_root}" CACHE PATH
-      "Qt5 安装根目录（其下 msvc*_64/bin 含 xmlpatterns.exe，供 Qt6 版 ParaView 的插件文档生成使用）" FORCE)
+      "Qt5 瀹夎鏍圭洰褰曪紙鍏朵笅 msvc*_64/bin 鍚?xmlpatterns.exe锛屼緵 Qt6 鐗?ParaView 鐨勬彃浠舵枃妗ｇ敓鎴愪娇鐢級" FORCE)
   elseif (NOT DEFINED ParaView_QT5_XMLPATTERNS_HINT)
     set(ParaView_QT5_XMLPATTERNS_HINT "${_vespa_qt5_xmlpatterns_root}" CACHE PATH
-      "Qt5 安装根目录（其下 msvc*_64/bin 含 xmlpatterns.exe，供 Qt6 版 ParaView 的插件文档生成使用）")
+      "Qt5 瀹夎鏍圭洰褰曪紙鍏朵笅 msvc*_64/bin 鍚?xmlpatterns.exe锛屼緵 Qt6 鐗?ParaView 鐨勬彃浠舵枃妗ｇ敓鎴愪娇鐢級")
   endif()
   unset(_vespa_qt5_xmlpatterns_root)
   find_package(ParaView REQUIRED)
@@ -325,7 +321,7 @@ if (VESPA_BUILD_PV_PLUGIN)
     endif ()
   endforeach ()
 
-  # 插件目标必须是 SHARED(DLL) 供 ParaView 加载；vespa 模块已在上面 vtk_module_build 时建为静态库，会链接进此 DLL
+  # 鎻掍欢鐩爣蹇呴』鏄?SHARED(DLL) 渚?ParaView 鍔犺浇锛泇espa 妯″潡宸插湪涓婇潰 vtk_module_build 鏃跺缓涓洪潤鎬佸簱锛屼細閾炬帴杩涙 DLL
   set(BUILD_SHARED_LIBS ON)
 
   paraview_plugin_build(
@@ -336,6 +332,7 @@ if (VESPA_BUILD_PV_PLUGIN)
     LIBRARY_DESTINATION "${CMAKE_INSTALL_LIBDIR}"
     LIBRARY_SUBDIRECTORY "${PARAVIEW_PLUGIN_SUBDIR}"
   )
+
 
 endif()
 

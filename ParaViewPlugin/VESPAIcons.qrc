@@ -140,6 +140,9 @@
     <file alias="VESPA_Poisson_Surface_Reconstruction.png">../icon/VESPA_Poisson_Surface_Reconstruction.png</file>
     <file alias="VESPA_Region_Fairing.png">../icon/VESPA_Region_Fairing.png</file>
     <file alias="VESPA_Shape_Smoothing.png">../icon/VESPA_Shape_Smoothing.png</file>
+    <!-- Headless frame renderer used by the RenderView title-bar button. -->
+    <file alias="render_state_frames.py">../scripts/render_state_frames.py</file>
   </qresource>
 </RCC>
+
 

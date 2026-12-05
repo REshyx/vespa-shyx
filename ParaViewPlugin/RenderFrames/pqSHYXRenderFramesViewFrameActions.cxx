@@ -1,41 +1,63 @@
-﻿#include "pqSHYXRenderFramesViewFrameActions.h"
+#include "pqSHYXRenderFramesViewFrameActions.h"
 
-#include "pqAnimationProgressDialog.h"
+#include "pqSHYXStatusNotifier.h"
+
 #include "pqApplicationCore.h"
 #include "pqCoreUtilities.h"
-#include "pqProgressManager.h"
-#include "pqProxyWidgetDialog.h"
 #include "pqRenderView.h"
-#include "pqSaveScreenshotReaction.h"
-#include "pqServer.h"
 #include "pqServerManagerModel.h"
 #include "pqView.h"
 #include "pqViewFrame.h"
 
-#include "vtkSMParaViewPipelineController.h"
 #include "vtkSMPropertyHelper.h"
-#include "vtkSMPropertyLink.h"
-#include "vtkSMSaveAnimationProxy.h"
-#include "vtkSMSession.h"
-#include "vtkSMSessionProxyManager.h"
-#include "vtkSMViewLayoutProxy.h"
 #include "vtkSMViewProxy.h"
-#include "vtkSmartPointer.h"
-#include "vtkVector.h"
-#include "vtkWeakPointer.h"
 
 #include <QAction>
 #include <QApplication>
+#include <QCoreApplication>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDir>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFormLayout>
+#include <QHBoxLayout>
 #include <QIcon>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
 #include <QPointer>
-#include <QString>
+#include <QProcess>
+#include <QProgressDialog>
+#include <QPushButton>
+#include <QSize>
+#include <QSpinBox>
 #include <QTimer>
 #include <QToolBar>
 #include <QWidget>
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
 namespace
 {
 constexpr char kActionObjectName[] = "actionSHYXRenderFrames";
+constexpr char kResourceScript[] = ":/VESPA/render_state_frames.py";
+
+struct RenderJobs
+{
+  QList<QProcess*> Processes;
+  QProgressDialog* Progress = nullptr;
+  int Done = 0;
+};
+
+RenderJobs& Jobs()
+{
+  static RenderJobs jobs;
+  return jobs;
+}
 
 pqViewFrame* FindViewFrameForWidget(QWidget* widget)
 {
@@ -60,16 +82,10 @@ bool IsInteractionModeAction(QAction* action)
   {
     return false;
   }
-  // pqViewFrame::addTitleBarAction() names the action after its title; the
-  // standard view actions add it as "Change Interaction Mode".
   return action->objectName().contains(QLatin1String("Interaction Mode"), Qt::CaseInsensitive) ||
     action->text().contains(QLatin1String("Interaction Mode"), Qt::CaseInsensitive);
 }
 
-/**
- * The interaction-mode button belongs to ParaView's standard view-frame actions
- * and may be appended after ours, so move our action in front of it.
- */
 void MoveBeforeInteractionMode(pqViewFrame* frame, QAction* action)
 {
   if (!frame || !action)
@@ -90,16 +106,54 @@ void MoveBeforeInteractionMode(pqViewFrame* frame, QAction* action)
   }
 }
 
-/**
- * Same code path as Qt/ApplicationComponents/pqSaveAnimationReaction.cxx:
- * a "SaveAnimation" proxy (image resolution, colouring, format, compression and
- * suffix live in its property panel), the regular options dialog and the
- * standard progress dialog with its Abort button.
- *
- * Using the proxy means the written images come from the same renderer and
- * settings as the view, so framing and colouring match the GUI exactly.
- */
-void SaveAnimation(pqView* view)
+QString ExtractBundledScript()
+{
+  QFile resource{ QLatin1String(kResourceScript) };
+  if (!resource.open(QIODevice::ReadOnly))
+  {
+    return QString();
+  }
+  const QString path = QDir(QDir::tempPath()).filePath(QLatin1String("shyx_render_state_frames.py"));
+  QFile out{ path };
+  if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate))
+  {
+    return QString();
+  }
+  out.write(resource.readAll());
+  out.close();
+  return path;
+}
+
+void CloseProgress()
+{
+  if (auto* progress = Jobs().Progress)
+  {
+    progress->close();
+    progress->deleteLater();
+    Jobs().Progress = nullptr;
+  }
+}
+
+void FinishJob()
+{
+  CloseProgress();
+  Jobs().Processes.clear();
+  pqSHYXStatusNotifier::info(QObject::tr("Frame rendering finished."));
+}
+
+void AbortJob()
+{
+  const QList<QProcess*> processes = Jobs().Processes;
+  for (QProcess* process : processes)
+  {
+    process->kill();
+  }
+  Jobs().Processes.clear();
+  CloseProgress();
+  pqSHYXStatusNotifier::warning(QObject::tr("Frame rendering aborted."));
+}
+
+void StartParallelRender(pqView* view)
 {
   pqRenderView* renderView = qobject_cast<pqRenderView*>(view);
   if (!renderView)
@@ -107,125 +161,233 @@ void SaveAnimation(pqView* view)
     return;
   }
 
-  pqServer* server = renderView->getServer();
-  if (!server)
+  if (!Jobs().Processes.isEmpty())
+  {
+    const auto answer = QMessageBox::question(pqCoreUtilities::mainWidget(),
+      QObject::tr("Render time steps"), QObject::tr("A render batch is still running. Abort it?"),
+      QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if (answer == QMessageBox::Yes)
+    {
+      AbortJob();
+    }
+    return;
+  }
+
+  // Default to the size the user actually sees; the render window size is the
+  // fallback (they differ under display scaling).
+  QSize viewSize = renderView->getSize();
+  if (viewSize.width() <= 0 || viewSize.height() <= 0)
+  {
+    int proxySize[2] = { 0, 0 };
+    vtkSMPropertyHelper(renderView->getViewProxy(), "ViewSize").Get(proxySize, 2);
+    viewSize = QSize(proxySize[0], proxySize[1]);
+  }
+  if (viewSize.width() <= 0 || viewSize.height() <= 0)
+  {
+    viewSize = QSize(1280, 900);
+  }
+
+  QDialog dialog(pqCoreUtilities::mainWidget());
+  dialog.setWindowTitle(QObject::tr("Render Time Steps (parallel)"));
+
+  auto* dirEdit = new QLineEdit(QDir(QDir::homePath()).filePath(QStringLiteral("frames")), &dialog);
+  auto* browse = new QPushButton(QObject::tr("Browse..."), &dialog);
+  auto* dirRow = new QWidget(&dialog);
+  auto* dirLayout = new QHBoxLayout(dirRow);
+  dirLayout->setContentsMargins(0, 0, 0, 0);
+  dirLayout->addWidget(dirEdit);
+  dirLayout->addWidget(browse);
+
+  auto* prefixEdit = new QLineEdit(QStringLiteral("frame"), &dialog);
+  auto* widthSpin = new QSpinBox(&dialog);
+  widthSpin->setRange(0, 16384);
+  widthSpin->setValue(viewSize.width());
+  widthSpin->setSpecialValueText(QObject::tr("state"));
+  auto* heightSpin = new QSpinBox(&dialog);
+  heightSpin->setRange(0, 16384);
+  heightSpin->setValue(viewSize.height());
+  heightSpin->setSpecialValueText(QObject::tr("state"));
+  auto* workersSpin = new QSpinBox(&dialog);
+  workersSpin->setRange(1, 64);
+  workersSpin->setValue(4);
+  auto* firstSpin = new QSpinBox(&dialog);
+  firstSpin->setRange(0, 1000000);
+  auto* lastSpin = new QSpinBox(&dialog);
+  lastSpin->setRange(-1, 1000000);
+  lastSpin->setValue(-1);
+  lastSpin->setSpecialValueText(QObject::tr("last"));
+
+  auto* form = new QFormLayout(&dialog);
+  form->addRow(QObject::tr("Output directory"), dirRow);
+  form->addRow(QObject::tr("File prefix"), prefixEdit);
+  form->addRow(QObject::tr("Width"), widthSpin);
+  form->addRow(QObject::tr("Height"), heightSpin);
+  form->addRow(QObject::tr("Worker processes"), workersSpin);
+  form->addRow(QObject::tr("First frame"), firstSpin);
+  form->addRow(QObject::tr("Last frame"), lastSpin);
+  form->addRow(QString(), new QLabel(QObject::tr("0 = keep the size saved in the state"), &dialog));
+
+  auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+  form->addRow(buttons);
+  QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+  QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+  QObject::connect(browse, &QPushButton::clicked, &dialog, [&]() {
+    const QString dir = QFileDialog::getExistingDirectory(&dialog,
+      QObject::tr("Output directory"), dirEdit->text(),
+      QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
+    if (!dir.isEmpty())
+    {
+      dirEdit->setText(dir);
+    }
+  });
+
+  if (dialog.exec() != QDialog::Accepted)
   {
     return;
   }
 
-  vtkSMSession* session = server->session();
-  vtkSMSessionProxyManager* pxm = server->proxyManager();
-  vtkWeakPointer<vtkSMViewProxy> viewProxy = renderView->getViewProxy();
-  vtkWeakPointer<vtkSMViewLayoutProxy> layout = vtkSMViewLayoutProxy::FindLayout(viewProxy);
-
-  vtkNew<vtkSMParaViewPipelineController> controller;
-  vtkWeakPointer<vtkSMProxy> scene = controller->FindAnimationScene(session);
-
-  vtkSmartPointer<vtkSMProxy> proxy;
-  proxy.TakeReference(pxm->NewProxy("misc", "SaveAnimation"));
-  vtkSMSaveAnimationProxy* animationProxy = vtkSMSaveAnimationProxy::SafeDownCast(proxy);
-  if (!animationProxy)
+  const QString outDir = dirEdit->text().trimmed();
+  if (outDir.isEmpty())
   {
-    qCritical("SaveAnimation proxy is unavailable.");
+    pqSHYXStatusNotifier::error(QObject::tr("No output directory given."));
+    return;
+  }
+  QDir().mkpath(outDir);
+
+  const QString script = ExtractBundledScript();
+  if (script.isEmpty())
+  {
+    pqSHYXStatusNotifier::error(QObject::tr("Cannot unpack the frame renderer script."));
     return;
   }
 
-  // The file name determines part of the options (format, suffix).
-  vtkTypeUInt32 location = 0;
-  const QString filename =
-    pqSaveScreenshotReaction::promptFileName(animationProxy, QStringLiteral("*.png"), location);
-  if (filename.isEmpty())
+  const QDir appDir(QCoreApplication::applicationDirPath());
+  const QString pvpython = appDir.filePath(QLatin1String("pvpython.exe"));
+  if (!QFileInfo::exists(pvpython))
   {
+    pqSHYXStatusNotifier::error(QObject::tr("pvpython.exe was not found next to ParaView."));
     return;
   }
 
-  // Keep the layout separator settings out of the exported images.
-  const int separatorWidth = vtkSMPropertyHelper(animationProxy, "SeparatorWidth").GetAsInt();
-  double separatorColor[3];
-  vtkSMPropertyHelper(animationProxy, "SeparatorColor").Get(separatorColor, 3);
-  vtkNew<vtkSMPropertyLink> widthLink;
-  vtkNew<vtkSMPropertyLink> colorLink;
-  if (layout)
+  const QString statePath =
+    QDir(QDir::tempPath()).filePath(QLatin1String("shyx_render_frames_state.pvsm"));
+  pqApplicationCore* core = pqApplicationCore::instance();
+  if (!core || !core->saveState(statePath))
   {
-    widthLink->AddLinkedProperty(animationProxy, "SeparatorWidth", vtkSMLink::INPUT);
-    widthLink->AddLinkedProperty(layout, "SeparatorWidth", vtkSMLink::OUTPUT);
-    colorLink->AddLinkedProperty(animationProxy, "SeparatorColor", vtkSMLink::INPUT);
-    colorLink->AddLinkedProperty(layout, "SeparatorColor", vtkSMLink::OUTPUT);
+    pqSHYXStatusNotifier::error(QObject::tr("Could not save the current state for rendering."));
+    return;
   }
 
-  controller->PreInitializeProxy(animationProxy);
-  vtkSMPropertyHelper(animationProxy, "View").Set(viewProxy);
-  vtkSMPropertyHelper(animationProxy, "Layout").Set(layout);
-  vtkSMPropertyHelper(animationProxy, "AnimationScene").Set(scene);
-  animationProxy->UpdateDefaultsAndVisibilities(filename.toUtf8().data());
-  controller->PostInitializeProxy(animationProxy);
-
-  bool restorePreviewMode = false;
-  if (layout)
+  int viewIndex = 0;
+  if (core->getServerManagerModel())
   {
-    int previewMode[2] = { -1, -1 };
-    vtkSMPropertyHelper previewHelper(layout, "PreviewMode");
-    previewHelper.Get(previewMode, 2);
-    if (previewMode[0] == 0 && previewMode[1] == 0)
-    {
-      // Not in preview mode: enter it at the layout size, like the built-in
-      // reaction does, so the exported images use the full view area.
-      const vtkVector2i layoutSize = layout->GetSize();
-      previewHelper.Set(layoutSize.GetData(), 2);
-      restorePreviewMode = true;
-    }
-    else
-    {
-      vtkSMPropertyHelper(animationProxy, "SaveAllViews").Set(1);
-    }
+    const QList<pqRenderView*> views = core->getServerManagerModel()->findItems<pqRenderView*>();
+    const int index = views.indexOf(renderView);
+    viewIndex = index < 0 ? 0 : index;
   }
 
-  pqProxyWidgetDialog dialog(animationProxy, pqCoreUtilities::mainWidget());
-  dialog.setObjectName("SaveAnimationDialog");
-  dialog.setApplyChangesImmediately(true);
-  dialog.setWindowTitle(QObject::tr("Save Animation Options"));
-  dialog.setEnableSearchBar(true);
-  dialog.setSettingsKey("SaveAnimationDialog");
+  const int first = firstSpin->value();
+  const int last = lastSpin->value();
+  const int workers = workersSpin->value();
 
-  if (dialog.exec() == QDialog::Accepted)
+  QStringList baseArgs;
+  baseArgs << script << QLatin1String("--state") << statePath << QLatin1String("--outdir") << outDir
+           << QLatin1String("--prefix") << prefixEdit->text() << QLatin1String("--view")
+           << QString::number(viewIndex) << QLatin1String("--first") << QString::number(first)
+           << QLatin1String("--last") << QString::number(last);
+  if (widthSpin->value() > 0 && heightSpin->value() > 0)
   {
-    pqAnimationProgressDialog progress(QObject::tr("Save animation progress"),
-      QObject::tr("Abort"), 0, 100, pqCoreUtilities::mainWidget());
-    progress.setWindowTitle(QObject::tr("Saving Animation ..."));
-    progress.setAnimationScene(scene);
-    progress.show();
+    baseArgs << QLatin1String("--width") << QString::number(widthSpin->value())
+             << QLatin1String("--height") << QString::number(heightSpin->value());
+  }
 
-    pqApplicationCore* core = pqApplicationCore::instance();
-    pqProgressManager* progressManager = core ? core->getProgressManager() : nullptr;
-    bool previous = false;
-    if (progressManager)
+  const QString indexPlugin =
+    appDir.filePath(QLatin1String("paraview-6.0/plugins/pvNVIDIAIndeX/pvNVIDIAIndeX.dll"));
+  if (QFileInfo::exists(indexPlugin))
+  {
+    baseArgs << QLatin1String("--plugin") << indexPlugin;
+  }
+  const QString extraPlugins = qEnvironmentVariable("SHYX_RENDER_PLUGINS");
+  if (!extraPlugins.isEmpty())
+  {
+    for (const QString& path : extraPlugins.split(QLatin1Char(';'), Qt::SkipEmptyParts))
     {
-      // The progress dialog is modal, so the progress manager must not swallow
-      // interaction events - otherwise its Abort button never fires.
-      previous = progressManager->unblockEvents(true);
-    }
-
-    animationProxy->WriteAnimation(filename.toUtf8().data(), location);
-
-    if (progressManager)
-    {
-      progressManager->unblockEvents(previous);
+      baseArgs << QLatin1String("--plugin") << path.trimmed();
     }
   }
 
-  if (layout)
+  auto* progress = new QProgressDialog(QObject::tr("Rendering time steps..."),
+    QObject::tr("Abort"), 0, 0, pqCoreUtilities::mainWidget());
+  progress->setWindowTitle(QObject::tr("Rendering Animation ..."));
+  progress->setWindowModality(Qt::WindowModal);
+  progress->setAutoClose(false);
+  progress->setAutoReset(false);
+  progress->setMinimumDuration(0);
+  progress->setValue(0);
+  Jobs().Progress = progress;
+  Jobs().Done = 0;
+  QObject::connect(progress, &QProgressDialog::canceled, []() { AbortJob(); });
+  progress->show();
+
+  for (int i = 0; i < workers; ++i)
   {
-    vtkSMPropertyHelper(layout, "SeparatorWidth").Set(separatorWidth);
-    vtkSMPropertyHelper(layout, "SeparatorColor").Set(separatorColor, 3);
-    if (restorePreviewMode)
-    {
-      int size[2] = { 0, 0 };
-      vtkSMPropertyHelper(layout, "PreviewMode").Set(size, 2);
-    }
-    layout->UpdateVTKObjects();
-    widthLink->RemoveAllLinks();
-    colorLink->RemoveAllLinks();
+    auto* process = new QProcess(qApp);
+    QStringList args = baseArgs;
+    args << QLatin1String("--parts") << QString::number(workers) << QLatin1String("--part")
+         << QString::number(i);
+
+    QObject::connect(process, &QProcess::readyReadStandardOutput, process, [process]() {
+      const QString text = QString::fromLocal8Bit(process->readAllStandardOutput());
+      const QStringList lines = text.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+      for (const QString& line : lines)
+      {
+        if (line.startsWith(QLatin1String("frame")))
+        {
+          ++Jobs().Done;
+          if (auto* dialog = Jobs().Progress)
+          {
+            dialog->setLabelText(QObject::tr("%1 frame(s) written").arg(Jobs().Done));
+          }
+        }
+      }
+    });
+    QObject::connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), process,
+      [process](int, QProcess::ExitStatus) {
+        Jobs().Processes.removeAll(process);
+        process->deleteLater();
+        if (Jobs().Processes.isEmpty() && Jobs().Progress)
+        {
+          FinishJob();
+        }
+      });
+    QObject::connect(process, &QProcess::errorOccurred, process, [process](QProcess::ProcessError) {
+      Jobs().Processes.removeAll(process);
+      process->deleteLater();
+      if (Jobs().Processes.isEmpty() && Jobs().Progress)
+      {
+        FinishJob();
+      }
+    });
+
+    process->setWorkingDirectory(outDir);
+    process->setProcessChannelMode(QProcess::SeparateChannels);
+    process->setStandardErrorFile(
+      QDir(outDir).filePath(QStringLiteral("render_worker_%1.log").arg(i)));
+#ifdef Q_OS_WIN
+    // pvpython is a console program; without CREATE_NO_WINDOW every worker keeps
+    // its own console window open for the whole batch.
+    process->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) {
+      args->flags |= CREATE_NO_WINDOW;
+      args->startupInfo->dwFlags |= STARTF_USESHOWWINDOW;
+      args->startupInfo->wShowWindow = SW_HIDE;
+    });
+#endif
+    process->start(pvpython, args);
+    Jobs().Processes << process;
   }
+
+  pqSHYXStatusNotifier::info(
+    QObject::tr("Rendering with %1 processes into %2").arg(workers).arg(QDir::toNativeSeparators(outDir)));
 }
 } // namespace
 
@@ -246,25 +408,22 @@ void pqSHYXRenderFramesViewFrameActions::frameConnected(pqViewFrame* frame, pqVi
     return;
   }
 
-  // Avoid duplicate buttons when installOnExistingViews() races with newFrame().
   if (frame->findChild<QAction*>(QLatin1String(kActionObjectName)))
   {
     return;
   }
 
-  QAction* action =
-    frame->addTitleBarAction(QIcon(":/VESPA/SHYX_Default.svg"), tr("Save Animation"));
+  QAction* action = frame->addTitleBarAction(
+    QIcon(":/VESPA/SHYX_Default.svg"), tr("Render Time Steps (parallel)"));
   action->setObjectName(QLatin1String(kActionObjectName));
-  action->setToolTip(tr("Save the animation of this view (same options and progress dialog "
-                        "as File > Save Animation)"));
+  action->setToolTip(tr("Render the time series of this view with several headless "
+                        "workers; click again to abort"));
 
   QPointer<pqView> viewGuard(view);
   QObject::connect(action, &QAction::triggered, action, [viewGuard]() {
-    SaveAnimation(viewGuard.data());
+    StartParallelRender(viewGuard.data());
   });
 
-  // The standard view-frame actions are added by another interface; give them a
-  // chance to run, then move our button in front of the interaction-mode one.
   QTimer::singleShot(0, frame, [frame, action]() { MoveBeforeInteractionMode(frame, action); });
   QTimer::singleShot(100, frame, [frame, action]() { MoveBeforeInteractionMode(frame, action); });
 }
@@ -288,7 +447,6 @@ void pqSHYXRenderFramesViewFrameActions::installOnExistingViews()
     }
   }
 
-  // Path 1: walk the parent chain from each view widget (usual case).
   for (auto it = widgetToView.constBegin(); it != widgetToView.constEnd(); ++it)
   {
     if (pqViewFrame* frame = FindViewFrameForWidget(it.key()))
@@ -297,7 +455,6 @@ void pqSHYXRenderFramesViewFrameActions::installOnExistingViews()
     }
   }
 
-  // Path 2: scan every pqViewFrame (covers deferred layout / unusual parenting).
   if (!qApp)
   {
     return;
@@ -324,5 +481,3 @@ void pqSHYXRenderFramesViewFrameActions::installOnExistingViews()
     }
   }
 }
-
-
