@@ -245,3 +245,21 @@ list(APPEND shyx_ai_assistant_sources
   AIAssistant/pqSHYXPythonSyntaxHighlighter.h
   AIAssistant/pqSHYXAIOutputLog.cxx
   AIAssistant/pqSHYXAIOutputLog.h)
+
+# RenderView title-bar button: save the state and render the time series with
+# several headless pvpython workers (scripts/render_state_frames.py, bundled as
+# a Qt resource).
+paraview_plugin_add_auto_start(
+  CLASS_NAME "pqSHYXRenderFramesAutoStart"
+  STARTUP onStartup
+  SHUTDOWN onShutdown
+  INTERFACES render_frames_autostart_interfaces
+  SOURCES render_frames_autostart_sources)
+list(APPEND vespa_plugin_qt_auto_interfaces ${render_frames_autostart_interfaces})
+list(APPEND vespa_plugin_qt_auto_sources
+  ${render_frames_autostart_sources}
+  RenderFrames/pqSHYXRenderFramesAutoStart.cxx
+  RenderFrames/pqSHYXRenderFramesAutoStart.h
+  RenderFrames/pqSHYXRenderFramesViewFrameActions.cxx
+  RenderFrames/pqSHYXRenderFramesViewFrameActions.h)
+

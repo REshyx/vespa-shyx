@@ -681,6 +681,60 @@ int main(int argc, char* argv[])
     }
     Check(found, "the cached time 0.3 must appear in the published timeline");
     Check(filter->GetCacheStatus() == 1, "the served-from-cache state must be readable");
+
+    // The used-MB readout is bound to this accessor (vtkSIDyeCacheUsageProperty asks the
+    // filter for it), so it has to account for exactly what the cache holds: one copy of
+    // the concentration plus the cached point copy per frame, at the selected precision.
+    // A frame stored without the point copy is the only legitimate smaller one, and this
+    // run stores every frame with PointDyeArray on.
+    vtkDataArray* dyeCells = output->GetCellData()->GetArray("DyeConcentration");
+    Check(dyeCells != nullptr, "the dye array must be cell data for the finite-volume scheme");
+    const std::size_t elementBytes = dyeCells ? dyeCells->GetDataTypeSize() : sizeof(float);
+    const std::size_t perFrameBytes =
+      (static_cast<std::size_t>(output->GetNumberOfCells()) +
+        static_cast<std::size_t>(output->GetNumberOfPoints())) *
+      elementBytes;
+    Check(filter->GetCachedFrameBytes() == cachedTimes.size() * perFrameBytes,
+      "the cache must account one field copy per cached frame");
+
+    // Scripts and the spreadsheet read the footprint from the field data instead of the
+    // panel, so the two have to be the same number.
+    const double cachedMB = FieldValue(output, "CachedFrameMB");
+    Check(std::abs(cachedMB -
+          static_cast<double>(filter->GetCachedFrameBytes()) / (1024.0 * 1024.0)) <= 1e-9,
+      "the cached-memory field data must match the accessor");
+  }
+
+  // Dropping the budget must drop what an earlier, larger one kept: the panel prints
+  // "cache off" from CacheBudgetMB, and leaving green blocks (or a nonzero used MB)
+  // behind it would contradict the label the user just set.
+  {
+    vtkNew<vtkSHYXDyeTransport> uncached;
+    uncached->SetInputData(grid);
+    uncached->SetTimeModeToStationary();
+    uncached->SetFrameCount(61);
+    uncached->SetTimeStep(0.01);
+    uncached->SetSourceModeToInitialBlob();
+    uncached->SetSourceCenter(0.05, 0.05, 0.1);
+    uncached->SetSourceRadius(0.11);
+    uncached->SetMaxCourant(0.9);
+
+    uncached->UpdateTimeStep(0.3);
+    Check(uncached->GetCachedFrameBytes() > 0, "the first run must fill the cache");
+
+    uncached->SetCacheBudgetMB(0.0);
+    uncached->UpdateTimeStep(0.4);
+    vtkUnstructuredGrid* uncachedOutput =
+      vtkUnstructuredGrid::SafeDownCast(uncached->GetOutputDataObject(0));
+    std::vector<double> none;
+    uncached->GetCachedFrameTimes(none);
+    Check(none.empty(), "a disabled cache must hold no frames");
+    Check(uncached->GetCachedFrameBytes() == 0, "a disabled cache must report no memory");
+    Check(uncachedOutput != nullptr, "the disabled-cache run must still produce an output");
+    Check(uncachedOutput && uncachedOutput->GetFieldData()->GetArray("CachedFrameMB") != nullptr,
+      "a disabled cache must still publish a footprint");
+    Check(uncachedOutput && FieldValue(uncachedOutput, "CachedFrameMB") == 0.0,
+      "a disabled cache must publish a zero footprint");
   }
 
   // Jumping straight to a late frame must remember the output frames it integrated
@@ -1384,6 +1438,8 @@ int main(int argc, char* argv[])
       "revisiting a computed frame must come from the cache");
     Check(text.find("cache restore at=0.3") != std::string::npos,
       "a new time must resume from the closest earlier cached frame");
+    Check(text.find("cache clear reason=budget") != std::string::npos,
+      "lowering the budget to zero must be logged as a cache clear");
   }
   vespa::Log::ResetConfiguration();
 

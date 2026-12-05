@@ -2332,7 +2332,10 @@ const ShyxExtra kShyxExtra[] = {
     "on FEM a cell velocity is lumped onto the vertices by volume. Diagnostics live in the "
     "field data: DyeTotal, MaxDivergenceError, CflLimitedCell/Step, CflLimitRatio, "
     "ComputeBackend (substeps) and FluxBackend (flux rebuild). A CflLimitRatio in the tens or "
-    "hundreds means one sliver cell is setting the global time step." },
+    "hundreds means one sliver cell is setting the global time step. The frame cache reports "
+    "CachedFrameTimes (resident times), CacheStatus (0 integrated, 1 hit, 2 resumed) and "
+    "CachedFrameMB (footprint in MB; the Frame Cache (MB) property is the budget), and the "
+    "panel's cache timeline prints those same times and the used/budget MB." },
   { "SHYXMeshChecker",
     "Prefer over VESPA Mesh Checker for vascular work. Port0 repaired mesh, port1 illegal primitives "
     "(soup edges / boundary rings / self-intersections). Typical follow-up for self-intersections: "

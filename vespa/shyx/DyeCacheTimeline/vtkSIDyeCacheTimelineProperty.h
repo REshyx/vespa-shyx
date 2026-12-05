@@ -3,11 +3,17 @@
  * @brief   Publish the dye frame cache timeline to the client.
  *
  * vtkSIProperty has no generic way to read arbitrary data from the algorithm: only
- * si_class subclasses do. This one copies the cached frame times that
- * vtkSHYXDyeTransport stores under the DyeCachedTimes output information key into
- * an information-only double vector property, so a property widget can draw them.
+ * si_class subclasses do. This one asks vtkSHYXDyeTransport for the cached frame
+ * times through GetCachedFrameTimes() and copies them into an information-only
+ * double vector property, so a property widget can draw them. It goes through the
+ * accessor rather than a vtkInformation key because a key has to be the *same
+ * instance* on both sides (vtkInformation hashes entries by key pointer), which two
+ * separately compiled modules cannot guarantee.
  *
- * @sa vtkSITimeStepsProperty
+ * vtkSIDyeCacheUsageProperty is the companion that publishes the memory those frames
+ * hold, pulled in the same round trip.
+ *
+ * @sa vtkSIDyeCacheUsageProperty vtkSITimeStepsProperty
  */
 
 #ifndef vtkSIDyeCacheTimelineProperty_h

@@ -497,6 +497,10 @@ public:
         (pointValues ? pointValues->size() * sizeof(Real) : 0);
       if (budgetBytes == 0 || frameBytes == 0 || frameBytes > budgetBytes)
       {
+        // Nothing can be kept under this budget, so drop what is held instead of
+        // freezing it: a budget lowered below one frame has to shrink the cache, and
+        // the eviction below never runs because the incoming frame cannot be stored.
+        this->ClearCache();
         return;
       }
       if (this->FindExact(time))
@@ -1229,6 +1233,18 @@ int vtkSHYXDyeTransport::RequestDataImpl(
   const std::size_t budgetBytes =
     static_cast<std::size_t>(std::max(0.0, this->CacheBudgetMB) * 1024.0 * 1024.0);
 
+  // A zero budget means the cache is off, and that has to take effect now: frames an
+  // earlier, larger budget left behind would otherwise keep filling the timeline (and
+  // the used-MB readout) with no budget to measure them against.
+  if (budgetBytes == 0 && !field.Cache.empty())
+  {
+    field.ClearCache();
+    if (state.Run)
+    {
+      state.Run->Write("cache clear reason=budget");
+    }
+  }
+
   // A parameter change invalidates both the carried state and every cached frame.
   // GetMTime() is deliberately not used here: ParaView re-runs the pipeline on every
   // time change and bumps it for reasons unrelated to the parameters, which would
@@ -1497,6 +1513,15 @@ void vtkSHYXDyeTransport::GetCachedFrameTimes(std::vector<double>& times) const
     }
   }
   std::sort(times.begin(), times.end());
+}
+
+//------------------------------------------------------------------------------
+std::size_t vtkSHYXDyeTransport::GetCachedFrameBytes() const
+{
+  // Summing both instances rather than reading the one Precision selects keeps this
+  // accessor independent of when the last execute ran: only one is ever allocated,
+  // and ClearCache() zeroes both when the parameters change.
+  return this->Internal->Float.CacheBytes + this->Internal->Double.CacheBytes;
 }
 
 //------------------------------------------------------------------------------
@@ -4584,6 +4609,15 @@ void vtkSHYXDyeTransport::ReportDiagnostics(vtkUnstructuredGrid* output, double 
     cacheStatus->SetNumberOfTuples(1);
     cacheStatus->SetValue(0, state.CacheServing);
     fieldData->AddArray(cacheStatus);
+
+    // What the resident frames actually cost, in the same MB unit as the budget and
+    // the `cache store ... mb=` log line, so the panel readout needs no arithmetic.
+    vtkNew<vtkDoubleArray> cachedMB;
+    cachedMB->SetName("CachedFrameMB");
+    cachedMB->SetNumberOfComponents(1);
+    cachedMB->SetNumberOfTuples(1);
+    cachedMB->SetValue(0, static_cast<double>(this->GetCachedFrameBytes()) / (1024.0 * 1024.0));
+    fieldData->AddArray(cachedMB);
   }
   vtkNew<vtkDoubleArray> dyeTime;
   dyeTime->SetName("DyeTime");

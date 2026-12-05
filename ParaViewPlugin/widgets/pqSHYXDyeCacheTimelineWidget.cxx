@@ -12,14 +12,35 @@
 #include "vtkSMProxy.h"
 
 #include <QColor>
+#include <QFontMetricsF>
 #include <QMetaObject>
 #include <QPainter>
 #include <QPen>
 #include <QRectF>
+#include <QString>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QVector>
 #include <algorithm>
+
+namespace
+{
+// Enough resolution to watch a small cache fill up without a wall of decimals:
+// 1229 -> "1229", 4.35 -> "4.4", 0.012 -> "0.01", 0.004 -> "<0.01". A round zero would
+// claim the cache is empty while the bar still shows frames in it.
+QString formatMegabytes(double megabytes)
+{
+  if (megabytes > 0.0 && megabytes < 0.01)
+  {
+    return QStringLiteral("<0.01");
+  }
+  if (megabytes >= 100.0)
+  {
+    return QString::number(megabytes, 'f', 0);
+  }
+  return QString::number(megabytes, 'f', megabytes >= 1.0 ? 1 : 2);
+}
+}
 
 //------------------------------------------------------------------------------
 /// Painting only; no signals, so no Q_OBJECT is needed for this helper.
@@ -29,7 +50,9 @@ public:
   explicit pqSHYXDyeCacheTimelineCanvas(QWidget* parent)
     : QWidget(parent)
   {
-    this->setMinimumHeight(38);
+    // One text row above the bar: a full cache paints a green block at every frame, and
+    // the labels have to stay readable over that as well as over an empty bar.
+    this->setMinimumHeight(54);
     this->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
   }
 
@@ -38,6 +61,11 @@ public:
   double          Start   = 0.0;
   double          End     = 1.0;
   double          Current = 0.0;
+  // Footprint of the resident frames and the budget it is measured against, both in
+  // MB. Budget 0 means the cache is disabled, which reads differently from a cache
+  // that is simply still empty.
+  double UsedMB   = 0.0;
+  double BudgetMB = 0.0;
 
 protected:
   void paintEvent(QPaintEvent*) override
@@ -45,7 +73,13 @@ protected:
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, false);
 
-    const QRectF frame = QRectF(this->rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    const QRectF outer = QRectF(this->rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    // The label row follows the widget font rather than a fixed size: the panel font
+    // and the display scale both change, and a hard-coded 15 px clips the labels on a
+    // large font even though the bar would still fit.
+    const double textRow = QFontMetricsF(this->font()).height() + 1.0;
+    const QRectF frame(
+      outer.left(), outer.top() + textRow, outer.width(), outer.height() - textRow);
     painter.fillRect(frame, QColor(246, 246, 246));
     painter.setPen(QColor(190, 190, 190));
     painter.drawRect(frame);
@@ -78,10 +112,20 @@ protected:
     painter.drawLine(QPointF(currentX, frame.top()), QPointF(currentX, frame.bottom()));
 
     painter.setPen(QColor(96, 96, 96));
+    const QRectF textRect(outer.left() + 5.0, outer.top() + 1.0, outer.width() - 10.0, textRow - 2.0);
     const QString label = this->Grid.isEmpty()
       ? QStringLiteral("%1 cached").arg(this->Cached.size())
       : QStringLiteral("%1 / %2 frames cached").arg(this->Cached.size()).arg(this->Grid.size());
-    painter.drawText(frame.adjusted(5, 3, -5, -3), Qt::AlignLeft | Qt::AlignTop, label);
+    painter.drawText(textRect, Qt::AlignLeft | Qt::AlignTop, label);
+
+    // What those frames cost, in the same unit as the Frame Cache (MB) budget row
+    // directly above: the left label answers "which frames", this one "how much of
+    // the budget". Right-aligned so a narrow panel clips neither side first.
+    const QString usage = this->BudgetMB > 0.0
+      ? QStringLiteral("%1 / %2 MB").arg(
+          formatMegabytes(this->UsedMB), formatMegabytes(this->BudgetMB))
+      : QStringLiteral("cache off");
+    painter.drawText(textRect, Qt::AlignRight | Qt::AlignTop, usage);
   }
 };
 
@@ -179,6 +223,27 @@ void pqSHYXDyeCacheTimelineWidget::refresh()
     }
   }
   std::sort(this->Canvas->Cached.begin(), this->Canvas->Cached.end());
+
+  // What the resident frames cost, and the budget the Frame Cache (MB) row holds.
+  // CachedFrameMB is pulled with the times above (both are information-only, and
+  // UpdatePropertyInformation refills every such property in one round trip), so the
+  // two numbers on the bar always come from the same pull.
+  this->Canvas->UsedMB = 0.0;
+  if (auto* used = vtkSMDoubleVectorProperty::SafeDownCast(proxy->GetProperty("CachedFrameMB")))
+  {
+    if (used->GetNumberOfElements() > 0)
+    {
+      this->Canvas->UsedMB = std::max(0.0, used->GetElement(0));
+    }
+  }
+  this->Canvas->BudgetMB = 0.0;
+  if (auto* budget = vtkSMDoubleVectorProperty::SafeDownCast(proxy->GetProperty("CacheBudgetMB")))
+  {
+    if (budget->GetNumberOfElements() > 0)
+    {
+      this->Canvas->BudgetMB = std::max(0.0, budget->GetElement(0));
+    }
+  }
 
   // The frame grid is what the filter advertises: FrameCount synthesized steps for a
   // stationary input, the input's own (possibly non-uniform) times otherwise.

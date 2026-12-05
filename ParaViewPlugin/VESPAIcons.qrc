@@ -1,4 +1,4 @@
-<RCC>
+﻿<RCC>
   <qresource prefix="/VESPA">
     <!-- SHYX menu and view icons. -->
     <file alias="SHYX_Adaptive_Isotropic_Remesher.svg">../icon/SHYX_Adaptive_Isotropic_Remesher.svg</file>
@@ -142,3 +142,4 @@
     <file alias="VESPA_Shape_Smoothing.png">../icon/VESPA_Shape_Smoothing.png</file>
   </qresource>
 </RCC>
+

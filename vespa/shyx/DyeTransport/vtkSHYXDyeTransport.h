@@ -42,6 +42,7 @@
 #include "vtkSHYXDyeTransportModule.h"
 #include "vtkUnstructuredGridAlgorithm.h"
 
+#include <cstddef>
 #include <limits>
 #include <string>
 #include <vector>
@@ -262,6 +263,14 @@ public:
   /// reader (vtkInformation maps keys by pointer), which two separately compiled
   /// modules cannot guarantee.
   void GetCachedFrameTimes(std::vector<double>& times) const;
+
+  /// Bytes the frame cache is holding right now: one field copy per kept frame, plus
+  /// that frame's point-data copy when it was stored with PointDyeArray on. This is
+  /// what the panel shows against CacheBudgetMB, and the number the log prints as
+  /// `cache store ... mb=`. 0 while the cache is empty or disabled. Read through a
+  /// method for the same reason as the timeline: a vtkInformation key has to be the
+  /// same instance on both sides, which two separately compiled modules cannot promise.
+  std::size_t GetCachedFrameBytes() const;
 
   /// How the last execute was served: 0 integrated, 1 cache hit, 2 resumed from a
   /// cached frame.

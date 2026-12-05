@@ -1,4 +1,4 @@
-# VESPAPlugin: one DLL aggregating vespa VTK modules + client Qt.
+﻿# VESPAPlugin: one DLL aggregating vespa VTK modules + client Qt.
 # SHYX Server Manager XML is declared on each module via vespa_plugin_xml().
 # This file only registers plugin-only XML, property widgets, and client interfaces.
 
@@ -61,6 +61,7 @@ if (PARAVIEW_USE_QT)
     AUTOUIC_SEARCH_PATHS "${CMAKE_CURRENT_SOURCE_DIR}/Resources/UI")
   target_include_directories(VESPAPlugin PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/widgets"
+    "${CMAKE_CURRENT_SOURCE_DIR}/RenderFrames"
     "${CMAKE_CURRENT_SOURCE_DIR}/widgets/TransferCurve"
     "${CMAKE_CURRENT_SOURCE_DIR}/widgets/SnappyHexMesh"
     "${CMAKE_CURRENT_SOURCE_DIR}/AIAssistant"
@@ -110,6 +111,7 @@ if (PARAVIEW_USE_QT)
     PRIVATE
       vespa_zlib
       ParaView::RemotingViews
+      ParaView::RemotingAnimation
       ParaView::pqApplicationComponents
       VTK::ChartsCore
       VTK::InteractionWidgets
@@ -149,3 +151,4 @@ endif ()
 if (BUILD_TESTING AND BUILD_SHARED_LIBS)
   add_subdirectory(Testing)
 endif()
+

@@ -184,7 +184,7 @@ $$V_i \frac{dc_i}{dt} = -\sum_{f \in i} \varphi_f \, c_f^{\text{upwind}} + S_i V
 
 切换 `PointDyeArray` 不会清缓存（它不改变结果），但**在它关着的时候存下的帧没有点拷贝**：命中这种帧会现算一次平均；该帧本身不会被改写（存帧是按时间去的重，不覆盖已有帧），所以它每次被命中都要现算，直到被预算淘汰或改参数清空缓存。
 
-清空缓存的判据是**参数签名**（`ParameterSignature()`：时间模式、精度、源模式、帧数、时间步长、源球、注入率、最大 Courant、两个数组名），不是 `GetMTime()`：ParaView 每个时间步都会把 MTime 往上推，用 MTime 会让缓存活不过一帧。改 `CacheBudgetMB`、`PointDyeArray`、`SourceWidgetVisible` 也不会清缓存（它们不改变结果）。
+清空缓存的判据是**参数签名**（`ParameterSignature()`：时间模式、精度、源模式、帧数、时间步长、源球、注入率、最大 Courant、两个数组名），不是 `GetMTime()`：ParaView 每个时间步都会把 MTime 往上推，用 MTime 会让缓存活不过一帧。改 `CacheBudgetMB`、`PointDyeArray`、`SourceWidgetVisible` 也不会清缓存（它们不改变结果）——**但把 `CacheBudgetMB` 设成 0（或小于一帧）会在下一次更新时丢掉已经存下的帧**：预算没有了，帧就不该留着，否则刻度条会一边显示绿块、一边写着 `cache off`。日志里记作 `cache clear reason=budget`。
 
 代价是内存：每帧 `单元数 × 字节宽度`（float 4、double 8）。按默认的 float：
 
@@ -194,7 +194,7 @@ $$V_i \frac{dc_i}{dt} = -\sum_{f \in i} \varphi_f \, c_f^{\text{upwind}} + S_i V
 
 超预算时按先进先出淘汰最早的帧——那是重启最便宜的一端。
 
-**缓存时间线**：属性面板「Frame Cache」组里有一条刻度条（CachedFrameTimes 属性上的 shyx_dye_cache_timeline 控件）——刻度是节点声明的时间步，**缓存的帧是绿块**，红线是当前动画时刻，左上角显示 `已缓存 / 总帧数`。拖到绿块上是零积分，灰色区域需要前向积分。控件由 `ParaViewPlugin/widgets/pqSHYXDyeCacheTimelineWidget` 实现，数据由 `vespa/shyx/DyeCacheTimeline/` 的 SI 属性类调用 `vtkSHYXDyeTransport::GetCachedFrameTimes()` 取出。
+**缓存时间线**：属性面板「Frame Cache」组里有一条刻度条（CachedFrameTimes 属性上的 shyx_dye_cache_timeline 控件）——刻度是节点声明的时间步，**缓存的帧是绿块**，红线是当前动画时刻；刻度条**上方一行**左侧显示 `已缓存 / 总帧数`，右侧显示 `已用 / 预算 MB`（例如 `412 / 4096 MB`；`Frame Cache (MB)` 为 0 时写 `cache off`）。文字放在刻度条外，是因为缓存满时整条都是绿块，压在块上的字会看不清。前者回答"哪些帧在"，后者回答"这些帧占了多少内存、离预算还有多远"——两者都是同一次拉取的结果，不会一新一旧。拖到绿块上是零积分，灰色区域需要前向积分。控件由 `ParaViewPlugin/widgets/pqSHYXDyeCacheTimelineWidget` 实现，数据由 `vespa/shyx/DyeCacheTimeline/` 的两个 SI 属性类分别调用 `vtkSHYXDyeTransport::GetCachedFrameTimes()` 和 `GetCachedFrameBytes()` 取出（`CachedFrameTimes` / `CachedFrameMB`）。
 
 > **为什么走取值函数、而不是 vtkInformation 键**：`vtkInformation` 的条目表是**按 key 指针**索引的（`vtkInformationInternals` 用 `unordered_map<vtkInformationKey*, …>`，哈希就是指针）。`MakeKey()` 每次都 `new` 一个实例，所以写在一处、读在另一处的两个 `MakeKey("DyeCachedTimes", …)` 是两个不同的 key，`Has()` 永远为 false。滤波器和 SI 属性类是两个独立编译的模块，无法保证拿到同一个实例，因此改用公开取值函数。（同一个 TU 里共享静态实例的写法只在单模块内成立。）
 >
@@ -253,7 +253,7 @@ $$V_i \frac{dc_i}{dt} = -\sum_{f \in i} \varphi_f \, c_f^{\text{upwind}} + S_i V
 | `MaxSubSteps` | 200000 | 安全阀：超出明确失败，不静默截断 |
 | `DyeArrayName` | `DyeConcentration` | 输出标量名：FVM 是**单元数据**，P1 是**点数据** |
 | `PointDyeArray` | 1（开） | 仅 FVM：额外写出点数据拷贝 `<DyeArrayName>Point`（顶点平均，随帧缓存）；关掉可省约 20% 缓存内存。P1 模式下这个选项不出现（解本身就在顶点上） |
-| `CacheBudgetMB` | 4096 | 帧缓存预算（MB）；0 关闭，小于一帧时自动关闭 |
+| `CacheBudgetMB` | 4096 | 帧缓存预算（MB）；0 关闭，小于一帧时自动关闭。改成 0 或小于一帧会在下一次更新时清空已缓存的帧，面板上的绿块随之消失 |
 | `Precision` | 0（Float） | 存储与算术精度；1 = Double，用于定量 |
 
 速度、几何、`InjectionRate` 全部按网格自身单位（无量纲化）：速度是"网格单位/秒"，注入率是"网格单位³/秒"，报告体积也是网格单位³。节点不做任何物理单位换算。
@@ -267,6 +267,7 @@ $$V_i \frac{dc_i}{dt} = -\sum_{f \in i} \varphi_f \, c_f^{\text{upwind}} + S_i V
 - 字段数据：`ComputeBackend`（字符串，`CPU` 或 `OpenCL: <设备名>`），说明这一次的子步是谁算的；`FluxBackend` 说明通量重建是谁算的（两者可能不同）。
 - 字段数据：`VelocityArray`（这次真正用的速度数组名）、`VelocityArrayGuessed`（1 = 节点自己挑的，0 = 名字命中）。换算例后染料走错方向，先看这两个。
 - 字段数据：`CflTightCells`（落在 `dt` 极限 10 倍以内的单元数）。1 表示单个坏单元，成千上万表示一片问题区域。
+- 字段数据：`CachedFrameTimes`（缓存帧的时间，升序，刻度条就是它）、`CacheStatus`（这次输出是积分得来 0、缓存命中 1、还是从缓存续算 2）、`CachedFrameMB`（缓存此刻占用的 MB，与面板右上角 `已用 / 预算` 和日志 `cache store … mb=` 是同一个数）。
 - 输入的点/单元/字段数据保留，输入本身不被改写。
 
 不受支持而**明确失败**（不外推、不猜测）：
@@ -382,6 +383,8 @@ build/dye-transport-test/Release/TestDyeTransportSource.exe
 `TestDyeTransportSource.exe -bench-scheme [across]` 在同一套**四面体**直管上跑两种离散并打印未知量数、耗时、守恒量和质心（`across` 默认 30，即 54 万四面体）：这就是看 P1 收益的地方（54 万四面体：未知量 540,000 → 97,061，耗时约 2×）。`TestDyeTransportSource.exe -bench` 额外跑一次 32 万单元的后端对比（Sequential vs TBB），不计入 ctest 的通过/失败判定。`TestDyeTransportSource.exe -bench-flux [samples] [across]` 单独量一次**通量重建**：时变输入 + 逐子步采样（`samples` 默认 1000000，即比子步数还大，每个子步重建一次），`across` 给基准网格的横截面（默认 40，即 320k 单元；100 → 2.0M，160 → 5.12M）。它把"几乎不重建"（`samples=1`）和"逐子步重建"跑两遍，两者之差除以重建次数就是一次重建的边际成本；两次都会打印 `FluxBackend`，可以用它确认设备侧的路径真的在跑。
 
 **注入球控件**：`ParaViewPlugin/Testing/DyeSource` 是独立 Qt/ParaView 程序（加载实际 `VESPAPlugin`，见该目录 README），用**真实鼠标事件**拖动里面的小球，断言松手只暂存（勾选值、节点 MTime 都不动）、Apply 才推给节点、Reset 丢掉暂存。改这个控件的“拖动 / Apply”语义后跑它。
+
+**缓存刻度条**：`ParaViewPlugin/Testing/DyeCacheTimeline` 是同类独立程序，按属性面板的路径创建 `shyx_dye_cache_timeline` 控件，跑几帧后拉一次 `CachedFrameTimes` / `CachedFrameMB`，断言帧数 > 0、已用 MB > 0 且小于预算，并把刻度条渲染成 PNG 供人工看排版。改标签、字号或刻度条布局后跑它——`<已用> / <预算> MB` 就是画面上的那个数。
 
 **踩过的两个坑**（改测试前先看）：
 - **单元体积按输入坐标算**。`vtkPoints` 默认是 `VTK_FLOAT`，0.1 存成 0.100000001490…，体积于是不等于解析的 0.001。测试若要按体积加权判守恒，要么把点设成 double，要么比较等体积单元的 `Σc`。这也意味着实际数据里 `DyeTotal` 的绝对值只取决于网格给出的几何，不要拿解析体积去对。

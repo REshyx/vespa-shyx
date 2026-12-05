@@ -1,7 +1,7 @@
 NAME
   vtkSIDyeCacheTimeline
 DESCRIPTION
-  "Server-manager information property that exposes the dye frame cache timeline."
+  "Server-manager information properties that expose the dye frame cache: the cached times and the memory they hold."
 GROUPS
   ParaView
 DEPENDS

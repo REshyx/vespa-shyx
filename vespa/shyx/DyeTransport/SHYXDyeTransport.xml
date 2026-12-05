@@ -249,7 +249,15 @@
           number_of_elements="0" information_only="1" panel_visibility="default"
           panel_widget="shyx_dye_cache_timeline"
           si_class="vtkSIDyeCacheTimelineProperty" repeatable="1">
-        <Documentation>Times currently held in the frame cache, drawn as a timeline by the panel widget: one tick per frame, a green block per cached frame and a playhead at the current animation time. Green means scrubbing there costs no integration.</Documentation>
+        <Documentation>Times currently held in the frame cache, drawn as a timeline by the panel widget: one tick per frame, a green block per cached frame and a playhead at the current animation time. Green means scrubbing there costs no integration. The widget also prints how much memory those frames hold against Frame Cache (MB).</Documentation>
+      </DoubleVectorProperty>
+      <!-- The footprint the timeline draws beside the frame count. panel_visibility is
+           never on purpose: the widget paints it, and a second read-only row would only
+           repeat it. Still an SM property, so scripts and describe_proxy can read it. -->
+      <DoubleVectorProperty name="CachedFrameMB" label="Frame Cache Used"
+          number_of_elements="1" information_only="1" panel_visibility="never"
+          default_values="0" si_class="vtkSIDyeCacheUsageProperty">
+        <Documentation>Memory the frame cache is holding right now, in MB: the kept frames added up, each one a field copy per mesh unknown plus its point-data copy when PointDyeArray was on. Compare it with CacheBudgetMB, the limit it is measured against; the panel shows both inside the frame-cache timeline. Refreshed together with the cached frame times, i.e. when the panel is rebuilt or the timeline widget pulls. The same number is published as the CachedFrameMB field-data array and logged on every store as "cache store ... mb=".</Documentation>
       </DoubleVectorProperty>
       <DoubleVectorProperty name="CacheBudgetMB" label="Frame Cache (MB)"
           command="SetCacheBudgetMB" number_of_elements="1" animateable="0"
